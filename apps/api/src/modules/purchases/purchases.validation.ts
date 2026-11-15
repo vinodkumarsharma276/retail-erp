@@ -157,6 +157,14 @@ export const purchaseImportSchema = z.object({
   period: z.string().max(100).optional(),
   sheetOwnerName: z.string().max(300).optional(),
   updateDistributors: z.boolean().optional(),
+  // Sheet supplier key → existing supplier id, or 'new' to create one.
+  distributorChoices: z.record(z.string().max(400), z.union([z.string().uuid(), z.literal('new')])).optional(),
+  // Supplier id → fields to replace with what the sheet says.
+  distributorOverwrites: z
+    .record(z.string().uuid(), z.array(z.enum(['gstNumber', 'panNumber', 'phone', 'addressLine1', 'city', 'state', 'pincode'])))
+    .optional(),
+  invoiceKeys: z.array(z.string().max(800)).max(20000).optional(),
+  batchId: z.string().uuid().optional(),
 });
 
 /** Item names from the sheet, to be identified before the preview. */
@@ -165,6 +173,7 @@ export const classifyItemsSchema = z.object({
     .array(z.string().min(1).max(300))
     .min(1, 'There are no item names to identify')
     .max(2000, 'At most 2,000 item names at a time'),
+  hsnCodes: z.record(z.string().max(300), z.string().max(20)).optional(),
   refresh: z.boolean().optional(),
 });
 

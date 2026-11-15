@@ -1,6 +1,7 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { Floating } from './ui/floating';
 
 /**
  * A mark on a stock row whose units are still missing details, with what is
@@ -22,6 +23,7 @@ export function IncompleteProductBadge({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
 
   if (!counts) return null;
   // Red is reserved for what stops the unit being used. A price or a
@@ -30,7 +32,7 @@ export function IncompleteProductBadge({
   const gaps = [
     { n: counts.model, label: 'no model number', important: true },
     { n: counts.price, label: 'no selling price yet', important: false },
-    { n: counts.specs, label: 'no specifications yet', important: false },
+    { n: counts.specs, label: 'specifications to fill in', important: false },
   ].filter((gap) => gap.n > 0);
   if (gaps.length === 0) return null;
 
@@ -44,6 +46,7 @@ export function IncompleteProductBadge({
       onMouseLeave={() => setOpen(false)}
     >
       <button
+        ref={trigger}
         type="button"
         aria-label={`${gaps.length} detail${gaps.length === 1 ? '' : 's'} still to fill in`}
         aria-describedby={open ? id : undefined}
@@ -63,10 +66,14 @@ export function IncompleteProductBadge({
       </button>
 
       {open && (
-        <span
+        <Floating
+          anchor={trigger}
+          align="center"
+          offset={6}
           id={id}
           role="tooltip"
-          className="absolute left-1/2 top-full z-30 mt-1.5 w-56 -translate-x-1/2 rounded-lg border border-border bg-popover p-3 text-left shadow-lg"
+          onClick={(event) => event.stopPropagation()}
+          className="w-56 rounded-lg border border-border bg-popover p-3 text-left shadow-lg"
         >
           <span className="block text-xs font-semibold">
             {important ? 'Needs attention' : 'Still to fill in'}
@@ -84,7 +91,7 @@ export function IncompleteProductBadge({
           <span className="mt-2 block text-[11px] text-muted-foreground">
             Open the row and edit a unit to fill these in.
           </span>
-        </span>
+        </Floating>
       )}
     </span>
   );

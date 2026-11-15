@@ -5,6 +5,7 @@ import { sendSuccess, sendError } from '../../utils/response.js';
 import { config } from '../../config/index.js';
 import { loadUsablePermissions } from '../../middleware/permissions.js';
 import { getTenantFeatureSnapshot } from '../../middleware/feature-gate.js';
+import { clearLoginFailures, loginBlockedFor, recordLoginFailure } from './login-throttle.js';
 
 export const authController = {
   async listShops(request: FastifyRequest, reply: FastifyReply) {
@@ -27,10 +28,19 @@ export const authController = {
     const tenantId = request.tenant.id;
     const { username, password } = request.body;
 
+    const waitMs = loginBlockedFor(tenantId, username, request.ip);
+    if (waitMs > 0) {
+      const minutes = Math.ceil(waitMs / 60_000);
+      reply.header('Retry-After', String(Math.ceil(waitMs / 1000)));
+      return sendError(reply, `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, 429);
+    }
+
     const user = await authService.validateCredentials(tenantId, username, password);
     if (!user) {
+      recordLoginFailure(tenantId, username, request.ip);
       return sendError(reply, 'Invalid username or password', 401);
     }
+    clearLoginFailures(tenantId, username, request.ip);
 
     const selectedShop =
       user.userShops.find((us) => us.isPrimary && us.shop.isActive)?.shop ??
@@ -232,11 +242,8 @@ export const authController = {
       return sendError(reply, 'No tenant context', 400);
     }
 
-    if (
-      request.currentUser.role !== 'owner' &&
-      request.currentUser.role !== 'admin' &&
-      request.currentUser.role !== 'accountant'
-    ) {
+    const usable = await loadUsablePermissions(request.currentUser.userId, request.tenant.id);
+    if (!usable.has('shop.switch')) {
       return sendError(reply, 'You cannot switch shops', 403);
     }
 

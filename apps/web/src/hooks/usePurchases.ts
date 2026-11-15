@@ -282,18 +282,19 @@ export function usePurchaseImportCommitMutation() {
  */
 export function useClassifyItemsQuery(
   names: string[],
-  options?: { enabled?: boolean; refreshToken?: number; forceReask?: boolean },
+  options?: { enabled?: boolean; refreshToken?: number; forceReask?: boolean; hsnCodes?: Record<string, string> },
 ) {
   const refreshToken = options?.refreshToken ?? 0;
   const forceReask = Boolean(options?.forceReask);
+  const hsnCodes = options?.hsnCodes;
   return useQuery({
-    queryKey: ['purchases', 'classify', names, refreshToken, forceReask] as const,
+    queryKey: ['purchases', 'classify', names, refreshToken, forceReask, hsnCodes ?? null] as const,
     queryFn: async () => {
       // Only an explicit "identify all again" re-asks about names already
       // answered. Raising the token alone just re-runs the step, so names
       // settled earlier come straight back from the store and only the
       // unresolved ones cost a call.
-      const payload: ClassifyItemsRequest = { names, refresh: forceReask };
+      const payload: ClassifyItemsRequest = { names, hsnCodes, refresh: forceReask };
       const { data } = await apiClient.post<ApiResponse<ClassifyItemsResponse>>('/purchases/import/classify', payload, {
         timeout: 300_000,
       });

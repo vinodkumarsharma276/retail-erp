@@ -23,7 +23,7 @@ export async function platformAuthenticate(request: FastifyRequest, reply: Fasti
     }>(token);
 
     // Reject tenant tokens (no scope claim, or scope !== 'platform').
-    if (decoded.scope !== 'platform') {
+    if (decoded.scope !== 'platform' || !decoded.platformUserId) {
       return reply.status(403).send({
         success: false,
         error: 'Platform admin token required',

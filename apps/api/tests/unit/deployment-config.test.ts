@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FastifyRequest } from 'fastify';
-import { parseTrustProxy, productionConfigProblems } from '../../src/config/index.js';
+import { parseRateLimitMax, parseTrustProxy, productionConfigProblems } from '../../src/config/index.js';
 import { extractTenantSlugFromRequest } from '../../src/middleware/tenant-resolver.js';
 import { createTenantSchema } from '../../src/modules/platform/platform.validation.js';
 
@@ -48,6 +48,15 @@ describe('parseTrustProxy', () => {
     expect(parseTrustProxy('true')).toBe(true);
     expect(parseTrustProxy('1')).toBe(1);
     expect(parseTrustProxy('172.16.0.0/12, 127.0.0.1')).toEqual(['172.16.0.0/12', '127.0.0.1']);
+  });
+});
+
+describe('parseRateLimitMax', () => {
+  it('is off locally, 100/min in production, and an explicit value always wins', () => {
+    expect(parseRateLimitMax({ NODE_ENV: 'development' } as NodeJS.ProcessEnv)).toBe(0);
+    expect(parseRateLimitMax({ NODE_ENV: 'production' } as NodeJS.ProcessEnv)).toBe(100);
+    expect(parseRateLimitMax({ NODE_ENV: 'production', RATE_LIMIT_MAX: '300' } as NodeJS.ProcessEnv)).toBe(300);
+    expect(parseRateLimitMax({ NODE_ENV: 'development', RATE_LIMIT_MAX: '50' } as NodeJS.ProcessEnv)).toBe(50);
   });
 });
 

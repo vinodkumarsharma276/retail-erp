@@ -14,6 +14,7 @@ import {
   Moon,
   Settings,
   Sliders,
+  KeyRound,
 } from 'lucide-react';
 import { useAuthStore } from '../../stores/auth-store';
 import { useShopStore, ALL_SHOPS_SENTINEL, isAllShops } from '../../stores/shop-store';
@@ -396,6 +397,18 @@ export function Header() {
                     >
                       <Sliders className="h-4 w-4 text-muted-foreground" />
                       Preferences
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      onClick={() => {
+                        setUserDropdownOpen(false);
+                        navigate('/preferences#password');
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-foreground hover:bg-muted transition-colors"
+                    >
+                      <KeyRound className="h-4 w-4 text-muted-foreground" />
+                      Change password
                     </button>
                   </li>
                   {showSettingsLink && (

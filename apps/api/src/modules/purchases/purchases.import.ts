@@ -1,11 +1,15 @@
 import { Prisma } from '@prisma/client';
 import type {
+  DistributorOverwriteField,
+  ImportAttributeDefinition,
   PurchaseImportPreview,
   PurchaseImportPreviewInvoice,
   PurchaseImportRequest,
   PurchaseImportResult,
   PurchaseImportRow,
+  SupplierLookAlike,
 } from '@retailerp/shared-types';
+import { describeGstin, nameSimilarity, normalizePhone, normalizeTaxId, SIMILAR_NAME_THRESHOLD } from '@retailerp/shared-utils';
 import { prisma } from '../../config/database.js';
 import { applySupplierAdvances } from '../distributors/supplier-advances.js';
 
@@ -43,6 +47,10 @@ function normalizeGst(gst: string | undefined): string | null {
   return /^[0-9]{2}[A-Z0-9]{13}$/.test(g) ? g : null;
 }
 
+/** The sheet's PAN, or — when that column is empty — the one inside the supplier's GSTIN. */
+const sheetPan = (row: PurchaseImportRow | undefined) =>
+  clean(row?.distributorPan).toUpperCase().slice(0, 10) || describeGstin(row?.distributorGst)?.pan || '';
+
 /**
  * Supplier details a sheet can fill in on a supplier already on file.
  *
@@ -52,7 +60,7 @@ function normalizeGst(gst: string | undefined): string | null {
  */
 const FILLABLE_FIELDS = [
   { field: 'gstNumber', label: 'GSTIN', from: (row: PurchaseImportRow) => normalizeGst(row.distributorGst) ?? '' },
-  { field: 'panNumber', label: 'PAN', from: (row: PurchaseImportRow) => clean(row.distributorPan).toUpperCase().slice(0, 10) },
+  { field: 'panNumber', label: 'PAN', from: sheetPan },
   { field: 'phone', label: 'Phone', from: (row: PurchaseImportRow) => clean(row.distributorPhone).replace(/\D/g, '').slice(-10) },
   { field: 'addressLine1', label: 'Address', from: (row: PurchaseImportRow) => clean(row.distributorAddress).slice(0, 255) },
   { field: 'city', label: 'City', from: (row: PurchaseImportRow) => clean(row.distributorCity).slice(0, 100) },
@@ -63,6 +71,85 @@ const FILLABLE_FIELDS = [
 interface PlanContext {
   tenantId: string;
   shopId: string;
+}
+
+interface CategoryWithAttributes {
+  attributes: Array<{
+    attributeName: string;
+    attributeLabel: string;
+    attributeType: string;
+    isRequired: boolean;
+    options: Prisma.JsonValue;
+  }>;
+}
+
+/**
+ * Attributes the import screen shows elsewhere, not among a product's details:
+ * the brand has its own column, IMEIs are per unit, the display flag is a tick.
+ */
+const NOT_A_DETAIL = new Set(['brand', IMEI_ATTRIBUTE, 'isDemoUnit']);
+
+const requiresImei = (category: CategoryWithAttributes) =>
+  category.attributes.some((a) => a.attributeName === IMEI_ATTRIBUTE && a.isRequired);
+
+function attributeDefinitions(category: CategoryWithAttributes): ImportAttributeDefinition[] {
+  return category.attributes
+    .filter((a) => !NOT_A_DETAIL.has(a.attributeName))
+    .map((a) => ({
+      name: a.attributeName,
+      label: a.attributeLabel,
+      type: String(a.attributeType),
+      required: a.isRequired,
+      options: Array.isArray(a.options) ? (a.options as unknown[]).map(String) : [],
+    }));
+}
+
+/** A supplier detail reduced for comparison, so "B-62, Sec 57" equals "b 62 sec-57". */
+function comparable(field: string, value: string | null | undefined): string {
+  if (field === 'phone') return normalizePhone(value);
+  if (field === 'gstNumber' || field === 'panNumber' || field === 'pincode') return normalizeTaxId(value);
+  return lower(value).replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** The PAN inside a GSTIN (characters 3–12): the same business across states. */
+const panOf = (gst: string | null | undefined) => {
+  const g = normalizeTaxId(gst);
+  return g.length === 15 ? g.slice(2, 12) : '';
+};
+
+type DistributorRow = {
+  id: string; companyName: string; gstNumber: string | null; panNumber: string | null; phone: string | null;
+  addressLine1: string | null; city: string | null; state: string | null; pincode: string | null;
+};
+
+/**
+ * Suppliers on file that might be the sheet's, when nothing matched outright.
+ *
+ * A supplier billing from another state has a different GSTIN but the same
+ * PAN; a renamed or mistyped one keeps its phone; a spelling slip keeps most
+ * of the name. Any of those is enough to ask rather than silently create a
+ * second record. The person decides.
+ */
+function findLookAlikes(
+  sheet: { name: string; gst: string | null; pan: string; phone: string },
+  distributors: DistributorRow[],
+): SupplierLookAlike[] {
+  const pan = normalizeTaxId(sheet.pan) || panOf(sheet.gst);
+  const phone = normalizePhone(sheet.phone);
+  const out: SupplierLookAlike[] = [];
+  for (const d of distributors) {
+    const reasons: string[] = [];
+    const theirPan = normalizeTaxId(d.panNumber) || panOf(d.gstNumber);
+    if (pan && theirPan === pan) reasons.push("same PAN (a GSTIN of another state or registration)");
+    if (phone && normalizePhone(d.phone) === phone) reasons.push('same phone');
+    const score = nameSimilarity(sheet.name, d.companyName);
+    if (score >= SIMILAR_NAME_THRESHOLD) reasons.push(`similar name (${Math.round(score * 100)}% alike)`);
+    if (reasons.length === 0) continue;
+    out.push({ id: d.id, name: d.companyName, gstNumber: d.gstNumber, phone: d.phone, city: d.city, score, reasons });
+  }
+  // A shared PAN or phone outranks a merely similar name.
+  const weight = (l: SupplierLookAlike) => (l.reasons.length - (l.reasons.some((r) => r.startsWith('similar')) ? 1 : 0)) * 2 + l.score;
+  return out.sort((a, b) => weight(b) - weight(a)).slice(0, 3);
 }
 
 async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
@@ -81,11 +168,12 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
         name: true,
         path: true,
         isLeaf: true,
-        // Which categories insist on an IMEI, so a phone without one is
-        // caught here rather than saved half-identified.
+        // Every active attribute: which details a product of this type has,
+        // which are required, and whether it insists on an IMEI.
         attributes: {
-          where: { isActive: true, isRequired: true, attributeName: IMEI_ATTRIBUTE },
-          select: { attributeName: true },
+          where: { isActive: true },
+          select: { attributeName: true, attributeLabel: true, attributeType: true, isRequired: true, options: true },
+          orderBy: { displayOrder: 'asc' },
         },
       },
     }),
@@ -118,6 +206,10 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     distributors.filter((d) => d.gstNumber).map((d) => [d.gstNumber!.toUpperCase(), d]),
   );
   const distributorByName = new Map(distributors.map((d) => [nameKey(d.companyName), d]));
+  const distributorById = new Map(distributors.map((d) => [d.id, d]));
+  const lookAlikesBySheetKey = new Map<string, SupplierLookAlike[]>();
+  /** Attribute definitions of the categories this sheet's products fall in. */
+  const categoryAttributes: Record<string, ImportAttributeDefinition[]> = {};
 
   // --- Group lines into invoices ----------------------------------------------
   const groups = new Map<string, PurchaseImportRow[]>();
@@ -145,35 +237,83 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     }
     if (!distributorName) errors.push('Supplier name is missing.');
 
-    // Supplier: GST number first, then name.
+    // Supplier: the person's choice first, then GST number, then name.
     const gst = normalizeGst(lines.find((l) => l.distributorGst)?.distributorGst);
+    const sheetKey = `${nameKey(distributorName)}|${gst ?? ''}`;
+    const choice = request.distributorChoices?.[sheetKey];
     let matched: (typeof distributors)[number] | undefined;
-    let matchedBy: 'gst' | 'name' | null = null;
-    if (gst && distributorByGst.has(gst)) {
+    let matchedBy: 'gst' | 'name' | 'user' | null = null;
+    let forcedNew = false;
+    if (choice && choice !== 'new' && distributorById.has(choice)) {
+      matched = distributorById.get(choice);
+      matchedBy = 'user';
+    } else if (gst && distributorByGst.has(gst)) {
+      // The same GSTIN is the same registration; "create new" cannot apply.
       matched = distributorByGst.get(gst);
       matchedBy = 'gst';
+    } else if (choice === 'new') {
+      forcedNew = true;
     } else if (distributorName && distributorByName.has(nameKey(distributorName))) {
       matched = distributorByName.get(nameKey(distributorName));
       matchedBy = 'name';
     }
-    if (!matched && distributorName) warnings.push(`New supplier "${distributorName}" will be created.`);
+    const sheetValue = (field: string) => FILLABLE_FIELDS.find((f) => f.field === field)!;
+    const fromSheet = (field: string) => lines.map(sheetValue(field).from).find(Boolean) ?? '';
+    const sheetDetails = {
+      panNumber: fromSheet('panNumber'),
+      phone: fromSheet('phone'),
+      address: fromSheet('addressLine1'),
+      city: fromSheet('city'),
+      state: fromSheet('state'),
+      pincode: fromSheet('pincode'),
+    };
+    let lookAlikes: SupplierLookAlike[] = [];
+    if (!matched && distributorName) {
+      if (!lookAlikesBySheetKey.has(sheetKey)) {
+        lookAlikesBySheetKey.set(
+          sheetKey,
+          findLookAlikes({ name: distributorName, gst, pan: sheetDetails.panNumber, phone: sheetDetails.phone }, distributors),
+        );
+      }
+      lookAlikes = forcedNew ? [] : lookAlikesBySheetKey.get(sheetKey)!;
+      warnings.push(
+        lookAlikes.length > 0
+          ? `New supplier "${distributorName}" will be created — unless it is ${lookAlikes.map((l) => `"${l.name}"`).join(' or ')} already on file.`
+          : `New supplier "${distributorName}" will be created.`,
+      );
+    }
     if (lines.some((l) => clean(l.distributorGst)) && !gst) {
       warnings.push(`GST number "${clean(lines.find((l) => l.distributorGst)?.distributorGst)}" doesn't look valid; it will be left blank.`);
     }
 
-    // Details the sheet can add to a supplier already on file.
+    // Details the sheet can add to a supplier already on file, and where the
+    // sheet and the record disagree — the person decides which stands.
     const fieldsToFill: PurchaseImportPreviewInvoice['distributor']['fieldsToFill'] = [];
-    if (matched && request.updateDistributors) {
+    const differences: PurchaseImportPreviewInvoice['distributor']['differences'] = [];
+    if (matched) {
+      const replacing = new Set(request.distributorOverwrites?.[matched.id] ?? []);
       for (const { field, label, from } of FILLABLE_FIELDS) {
-        const existing = clean((matched as Record<string, unknown>)[field] as string | null | undefined);
-        if (existing) continue;
+        const onFile = clean((matched as Record<string, unknown>)[field] as string | null | undefined);
         const value = lines.map(from).find(Boolean);
-        if (value) fieldsToFill.push({ field, label, value });
+        if (!value) continue;
+        if (!onFile) {
+          if (request.updateDistributors) fieldsToFill.push({ field, label, value });
+        } else if (comparable(field, onFile) !== comparable(field, value)) {
+          differences.push({
+            field: field as DistributorOverwriteField,
+            label,
+            sheet: value,
+            onFile,
+            replace: replacing.has(field as DistributorOverwriteField),
+          });
+        }
       }
     }
 
     // Lines → items
     const items: PurchaseImportPreviewInvoice['items'] = [];
+    const missingDetails = new Set<string>();
+    let linesMissingDetails = 0;
     for (const line of lines) {
       const at = `Row ${line.rowNumber}`;
       const modelNumber = clean(line.modelNumber);
@@ -211,7 +351,7 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       }
 
       // A phone has to arrive with its IMEI numbers, one set per unit.
-      if (category && category.attributes.length > 0) {
+      if (category && requiresImei(category)) {
         const supplied = line.unitImeis ?? [];
         const numbered = supplied.filter((unit) => unit.length > 0).length;
         if (numbered === 0) {
@@ -232,6 +372,25 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       const r = rate != null && !Number.isNaN(rate) ? round2(rate) : 0;
       const mrp = line.mrp != null && Number(line.mrp) > 0 ? round2(Number(line.mrp)) : r;
 
+      // Required details the sheet and lookups have not supplied. Sheets
+      // rarely carry a TV's screen size, so this warns rather than blocks:
+      // the units arrive and the product list shows what is left to fill.
+      const attributes = line.attributes ?? {};
+      const missingAttributes: Array<{ name: string; label: string }> = [];
+      if (category) {
+        const definitions = (categoryAttributes[category.id] ??= attributeDefinitions(category));
+        for (const definition of definitions) {
+          if (!definition.required || definition.type === 'checkbox') continue;
+          if (!String(attributes[definition.name] ?? '').trim()) {
+            missingAttributes.push({ name: definition.name, label: definition.label });
+          }
+        }
+        if (missingAttributes.length > 0) {
+          for (const m of missingAttributes) missingDetails.add(m.label);
+          linesMissingDetails += 1;
+        }
+      }
+
       items.push({
         rowNumber: line.rowNumber,
         categoryName,
@@ -245,13 +404,20 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
         discount: round2(Number(line.discount) || 0),
         gstAmount: round2(Number(line.gstAmount) || 0),
         mrp,
-        attributes: line.attributes ?? {},
+        attributes,
         isDemoUnit: Boolean(line.isDemoUnit),
         unitImeis: line.unitImeis ?? [],
+        requiresImei: Boolean(category && requiresImei(category)),
+        missingAttributes,
       });
     }
 
     const totalAmount = round2(items.reduce((s, i) => s + i.rate * i.quantity, 0));
+    if (linesMissingDetails > 0) {
+      warnings.push(
+        `${linesMissingDetails === 1 ? 'A line is' : `${linesMissingDetails} lines are`} missing ${[...missingDetails].join(', ')} — the units will show as needing details until filled in.`,
+      );
+    }
     const discountAmount = round2(items.reduce((s, i) => s + i.discount, 0));
     const gstAmount = round2(items.reduce((s, i) => s + i.gstAmount, 0));
     // Rounding the supplier applied, so the stored total is the printed
@@ -283,10 +449,15 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       distributor: {
         name: distributorName,
         gstNumber: gst,
+        sheetKey,
         matchedId: matched?.id ?? null,
         matchedName: matched?.companyName ?? null,
         matchedBy,
+        forcedNew,
+        sheetDetails,
+        lookAlikes,
         fieldsToFill,
+        differences,
       },
       items,
       unitCount: items.reduce((s, i) => s + i.quantity, 0),
@@ -332,16 +503,24 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
   invoices.sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.invoiceNumber.localeCompare(b.invoiceNumber));
 
   const newSuppliers = new Set(
-    invoices.filter((i) => !i.distributor.matchedId && i.distributor.name).map((i) => nameKey(i.distributor.name)),
+    invoices.filter((i) => !i.distributor.matchedId && i.distributor.name).map((i) => i.distributor.sheetKey),
   );
 
-  // Supplier updates, collected once per supplier rather than per invoice.
+  // Supplier updates, collected once per supplier rather than per invoice:
+  // blanks the sheet fills, and values the person chose to replace.
   const updatesById = new Map<string, PurchaseImportPreview['distributorUpdates'][number]>();
   for (const inv of invoices) {
     const id = inv.distributor.matchedId;
-    if (!id || inv.distributor.fieldsToFill.length === 0) continue;
+    if (!id) continue;
+    const changes = [
+      ...inv.distributor.fieldsToFill,
+      ...inv.distributor.differences
+        .filter((d) => d.replace)
+        .map((d) => ({ field: d.field, label: d.label, value: d.sheet, replace: true })),
+    ];
+    if (changes.length === 0) continue;
     const entry = updatesById.get(id) ?? { distributorId: id, name: inv.distributor.matchedName ?? inv.distributor.name, fields: [] };
-    for (const field of inv.distributor.fieldsToFill) {
+    for (const field of changes) {
       if (!entry.fields.some((f) => f.field === field.field)) entry.fields.push(field);
     }
     updatesById.set(id, entry);
@@ -367,6 +546,7 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     invoices,
     unknownCategories: [...unknownCategoryRows.values()].sort((a, b) => b.rows - a.rows),
     distributorUpdates: [...updatesById.values()],
+    categoryAttributes,
     summary: {
       invoices: invoices.length,
       ready: invoices.filter((i) => i.errors.length === 0 && !i.duplicateOf).length,
@@ -392,12 +572,23 @@ export const purchaseImportService = {
   async commit(request: PurchaseImportRequest, ctx: PlanContext & { userId: string }): Promise<PurchaseImportResult> {
     const { preview, rows } = await plan(request, ctx);
     const rowByNumber = new Map(rows.map((r) => [r.rowNumber, r]));
-    const createdSuppliers = new Map<string, string>(); // nameKey → id, for invoices later in this run
+    const createdSuppliers = new Map<string, string>(); // sheetKey → id, for invoices later in this run
     const results: PurchaseImportResult['results'] = [];
+    // Importing invoice by invoice: only these are saved, though the whole
+    // sheet was planned (so cross-invoice checks still see every line).
+    const wanted = request.invoiceKeys?.length ? new Set(request.invoiceKeys) : null;
+    const chosen = wanted ? preview.invoices.filter((inv) => wanted.has(inv.key)) : preview.invoices;
 
-    // One record per import run, so every invoice it brought in can be traced
-    // back to the file it came from — and shown as imported on the list.
-    const batch = await prisma.purchaseImportBatch.create({
+    // One record per uploaded file, so every invoice it brought in can be
+    // traced back to it — and shown as imported on the list. Importing one
+    // invoice at a time adds to the same record rather than starting another.
+    const existingBatch = request.batchId
+      ? await prisma.purchaseImportBatch.findFirst({
+          where: { id: request.batchId, tenantId: ctx.tenantId, shopId: ctx.shopId },
+          select: { id: true },
+        })
+      : null;
+    const batch = existingBatch ?? await prisma.purchaseImportBatch.create({
       data: {
         tenantId: ctx.tenantId,
         shopId: ctx.shopId,
@@ -424,7 +615,9 @@ export const purchaseImportService = {
      * Supplier details have nothing to do with whether a particular bill is
      * new, so they are applied once per supplier, for the whole sheet.
      */
+    const suppliersInvolved = new Set(chosen.map((inv) => inv.distributor.matchedId).filter(Boolean));
     for (const update of preview.distributorUpdates) {
+      if (!suppliersInvolved.has(update.distributorId)) continue;
       try {
         // Read it again here: what gets filled is what is still blank now,
         // not what was blank when the preview was built.
@@ -437,9 +630,10 @@ export const purchaseImportService = {
         });
         if (!current) continue;
         const data: Record<string, string> = {};
-        for (const { field, value } of update.fields) {
+        for (const { field, value, replace } of update.fields) {
           const existing = clean((current as Record<string, unknown>)[field] as string | null | undefined);
-          if (!existing) data[field] = value;
+          // A blank is filled; a value on file changes only when the person said so.
+          if (!existing || replace) data[field] = value;
         }
         if (Object.keys(data).length === 0) continue;
         await prisma.distributor.update({
@@ -453,7 +647,7 @@ export const purchaseImportService = {
       }
     }
 
-    for (const inv of preview.invoices) {
+    for (const inv of chosen) {
       const base = { key: inv.key, invoiceNumber: inv.invoiceNumber, distributorName: inv.distributor.name };
       if (inv.duplicateOf) {
         results.push({ ...base, status: 'skipped', purchaseId: inv.duplicateOf.purchaseId, message: 'Already recorded' });
@@ -467,7 +661,7 @@ export const purchaseImportService = {
       try {
         const outcome = await prisma.$transaction(async (tx) => {
           // Supplier: matched, created earlier in this run, or new.
-          let distributorId = inv.distributor.matchedId ?? createdSuppliers.get(nameKey(inv.distributor.name)) ?? null;
+          let distributorId = inv.distributor.matchedId ?? createdSuppliers.get(inv.distributor.sheetKey) ?? null;
           if (!distributorId) {
             const firstRow = rowByNumber.get(inv.rowNumbers[0]);
             const d = await tx.distributor.create({
@@ -477,7 +671,8 @@ export const purchaseImportService = {
                 contactPerson: inv.distributor.name,
                 phone: clean(firstRow?.distributorPhone).replace(/\D/g, '').slice(-10),
                 gstNumber: inv.distributor.gstNumber,
-                panNumber: clean(firstRow?.distributorPan).toUpperCase().slice(0, 10) || null,
+                panNumber:
+                  sheetPan(firstRow) || describeGstin(inv.distributor.gstNumber)?.pan || null,
                 addressLine1: clean(firstRow?.distributorAddress).slice(0, 255),
                 city: clean(firstRow?.distributorCity).slice(0, 100),
                 state: clean(firstRow?.distributorState).slice(0, 100),
@@ -487,7 +682,7 @@ export const purchaseImportService = {
               },
             });
             distributorId = d.id;
-            createdSuppliers.set(nameKey(inv.distributor.name), d.id);
+            createdSuppliers.set(inv.distributor.sheetKey, d.id);
           } else {
             // Re-check inside the transaction: an earlier invoice in this run
             // may have recorded the same supplier invoice.
@@ -619,18 +814,19 @@ export const purchaseImportService = {
 
     const created = results.filter((r) => r.status === 'created');
     const createdKeys = new Set(created.map((r) => r.key));
-    const importedInvoices = preview.invoices.filter((i) => createdKeys.has(i.key));
+    const importedInvoices = chosen.filter((i) => createdKeys.has(i.key));
 
+    // Added to, not overwritten: one invoice at a time builds up one record.
     await prisma.purchaseImportBatch.update({
       where: { id: batch.id },
       data: {
-        invoiceCount: created.length,
-        unitCount: importedInvoices.reduce((s, i) => s + i.unitCount, 0),
-        netAmount: round2(importedInvoices.reduce((s, i) => s + i.netAmount, 0)),
-        skippedCount: results.filter((r) => r.status === 'skipped').length,
-        failedCount: results.filter((r) => r.status === 'failed').length,
-        distributorsCreated: createdSuppliers.size,
-        distributorsUpdated: updatedDistributors.size,
+        invoiceCount: { increment: created.length },
+        unitCount: { increment: importedInvoices.reduce((s, i) => s + i.unitCount, 0) },
+        netAmount: { increment: round2(importedInvoices.reduce((s, i) => s + i.netAmount, 0)) },
+        skippedCount: { increment: results.filter((r) => r.status === 'skipped').length },
+        failedCount: { increment: results.filter((r) => r.status === 'failed').length },
+        distributorsCreated: { increment: createdSuppliers.size },
+        distributorsUpdated: { increment: updatedDistributors.size },
       },
     });
 

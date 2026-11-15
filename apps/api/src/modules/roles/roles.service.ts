@@ -7,6 +7,23 @@ import crypto from 'node:crypto';
 
 const SEED_DEFAULT_PASSWORD = 'RetailERP@2026';
 
+/**
+ * passwordHash → "is it the seed default?". bcrypt is slow on purpose (~90 ms
+ * per check), so checking every user on each list load took seconds. A hash
+ * changes whenever the password does, so a cached answer never goes stale.
+ */
+const seedDefaultByHash = new Map<string, boolean>();
+const SEED_DEFAULT_CACHE_MAX = 10_000;
+
+async function isSeedDefaultPassword(passwordHash: string): Promise<boolean> {
+  const cached = seedDefaultByHash.get(passwordHash);
+  if (cached !== undefined) return cached;
+  const result = await bcrypt.compare(SEED_DEFAULT_PASSWORD, passwordHash);
+  if (seedDefaultByHash.size >= SEED_DEFAULT_CACHE_MAX) seedDefaultByHash.clear();
+  seedDefaultByHash.set(passwordHash, result);
+  return result;
+}
+
 /** Generate a memorable random password: e.g. "Brave-Otter-7421". */
 function generatePassword(): string {
   const adj = ['Brave', 'Quick', 'Calm', 'Bold', 'Bright', 'Lucky', 'Swift', 'Wise', 'Eager', 'Royal'];
@@ -73,10 +90,18 @@ export const rolesService = {
   },
 
   async updateRole(id: string, input: { name?: string; description?: string; isActive?: boolean }) {
-    return prisma.role.update({
+    const role = await prisma.role.findUnique({ where: { id } });
+    if (!role) throw new Error('Role not found');
+    // Switching a system role off would lock its holders out (Owner included).
+    if (role.isSystem && input.isActive === false) throw new Error('System roles cannot be switched off');
+    const updated = await prisma.role.update({
       where: { id },
-      data: input,
+      data: { name: input.name, description: input.description, isActive: input.isActive },
     });
+    if (input.isActive !== undefined && input.isActive !== role.isActive) {
+      invalidatePermissionCache({ roleId: id });
+    }
+    return updated;
   },
 
   async deleteRole(id: string) {
@@ -162,12 +187,10 @@ export const rolesService = {
       },
     });
 
-    // Detect users still on the seeded default password so the Owner can see
-    // it. We compare each hash once — bcrypt is slow so this is a small per-
-    // request cost; the user list is bounded (<100 in this product).
+    // Detect users still on the seeded default password so the Owner can see it.
     return Promise.all(
       users.map(async (u) => {
-        const stillDefault = await bcrypt.compare(SEED_DEFAULT_PASSWORD, u.passwordHash);
+        const stillDefault = await isSeedDefaultPassword(u.passwordHash);
         const { passwordHash, ...rest } = u;
         return {
           ...rest,
@@ -200,8 +223,8 @@ export const rolesService = {
   },
 
   async resetPassword(userId: string, newPasswordOverride?: string) {
-    if (newPasswordOverride !== undefined && newPasswordOverride.length < 4) {
-      throw new Error('Password must be at least 4 characters');
+    if (newPasswordOverride !== undefined && newPasswordOverride.length < 8) {
+      throw new Error('Password must be at least 8 characters');
     }
 
     const newPassword = newPasswordOverride ?? generatePassword();

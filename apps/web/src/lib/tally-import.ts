@@ -109,6 +109,8 @@ export function applyClassifications(
     const categoryFromSheet = Boolean(row.categoryId);
     return {
       ...row,
+      // The sheet's own wording, before the model below replaces it.
+      itemName: row.itemName ?? row.modelNumber,
       categoryId: categoryFromSheet ? row.categoryId : match.categoryId,
       categoryName: categoryFromSheet ? row.categoryName : match.categoryLabel ?? row.categoryName,
       brand: match.brand || row.brand,

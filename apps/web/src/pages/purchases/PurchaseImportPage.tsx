@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -7,10 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   FileSpreadsheet,
+  Globe,
   Loader2,
   Upload,
 } from 'lucide-react';
 import type {
+  DistributorOverwriteField,
+  ImportAttributeDefinition,
   PurchaseImportPreview,
   PurchaseImportPreviewInvoice,
   PurchaseImportRequest,
@@ -37,6 +40,7 @@ import {
   applyClassifications,
   checkAgainstGrandTotal,
   describeTallyRead,
+  itemNameKey,
   looksLikeTallyRegister,
   readTallyRegister,
   type TallyRead,
@@ -53,7 +57,13 @@ import {
   type UnbilledRead,
 } from '../../lib/unbilled-import';
 import { ItemIdentifyStep, type IdentifyInvoice } from './ItemIdentifyStep';
-import { usePurchaseImportCommitMutation, usePurchaseImportPreviewMutation } from '../../hooks/usePurchases';
+import {
+  useLookupItemMutation,
+  usePurchaseImportCommitMutation,
+  usePurchaseImportPreviewMutation,
+  useSaveClassificationsMutation,
+} from '../../hooks/usePurchases';
+import { ItemEditor, ProductDetails, SupplierPanel, type ItemPatch, type SupplierActions } from './ImportInvoiceParts';
 import {
   useCategoryTreeQuery,
   useEnrichBatchMutation,
@@ -135,9 +145,24 @@ export function PurchaseImportPage() {
   const [unbilled, setUnbilled] = useState<UnbilledRead | null>(null);
   const [fileName, setFileName] = useState<string>("");
   const [updateDistributors, setUpdateDistributors] = useState(true);
+  /** The person's answers on the review: which supplier is which, and what to change on file. */
+  const [distributorChoices, setDistributorChoices] = useState<Record<string, string>>({});
+  const [distributorOverwrites, setDistributorOverwrites] = useState<Record<string, DistributorOverwriteField[]>>({});
+  /** The import record every invoice from this file goes into, once the first is imported. */
+  const [batchId, setBatchId] = useState<string | null>(null);
+  /** Every import made from this file so far, latest outcome per invoice. */
+  const [importRuns, setImportRuns] = useState<PurchaseImportResult[]>([]);
+  const [importingKey, setImportingKey] = useState<string | null>(null);
+  /** What each web lookup found, by sheet row. */
+  const [lookupNotes, setLookupNotes] = useState<Record<number, string>>({});
+  const [findingRows, setFindingRows] = useState<Set<number>>(new Set());
+  /** One invoice chosen on the identify step, shown alone on the review. */
+  const [reviewFocus, setReviewFocus] = useState<{ supplier: string; invoiceNumber: string } | null>(null);
 
   const previewMutation = usePurchaseImportPreviewMutation();
   const commitMutation = usePurchaseImportCommitMutation();
+  const lookupMutation = useLookupItemMutation();
+  const saveCorrections = useSaveClassificationsMutation();
   const { data: categoryTree } = useCategoryTreeQuery();
   const categoryOptions = useMemo(() => flattenCategories(categoryTree), [categoryTree]);
   const topLevelCategories = useMemo(
@@ -194,6 +219,16 @@ export function PurchaseImportPage() {
       });
     }
     return [...byKey.values()];  }, [tally, purchaseSheet, unbilled]);
+
+  /** The HSN code the sheet gives each item name, for the classifier to check against. */
+  const itemHsnCodes = useMemo(() => {
+    const codes: Record<string, string> = {};
+    for (const row of tally?.rows ?? purchaseSheet?.rows ?? unbilled?.rows ?? []) {
+      const hsn = row.hsnCode?.trim();
+      if (hsn && !(row.modelNumber in codes)) codes[row.modelNumber] = hsn;
+    }
+    return codes;
+  }, [tally, purchaseSheet, unbilled]);
 
 
   const sheet = workbook?.sheets[sheetIndex];
@@ -313,17 +348,20 @@ export function PurchaseImportPage() {
     updateDistributors,
   });
 
-  const runPreview = (
-    nextRows: PurchaseImportRow[],
-    nextMap: Record<string, string>,
-    topUpSuppliers = updateDistributors,
-  ) => {
-    const body: PurchaseImportRequest = {
-      rows: nextRows,
-      categoryMap: nextMap,
-      ...importMeta(),
-      updateDistributors: topUpSuppliers,
-    };
+  interface PreviewInputs {
+    rows: PurchaseImportRow[];
+    categoryMap: Record<string, string>;
+    updateDistributors: boolean;
+    distributorChoices: Record<string, string>;
+    distributorOverwrites: Record<string, DistributorOverwriteField[]>;
+  }
+  /** Everything the server plans from, with any just-changed part passed in before state catches up. */
+  const inputs = (changes: Partial<PreviewInputs> = {}): PreviewInputs => ({
+    rows, categoryMap, updateDistributors, distributorChoices, distributorOverwrites, ...changes,
+  });
+
+  const runPreview = (changes: Partial<PreviewInputs> = {}) => {
+    const body: PurchaseImportRequest = { ...importMeta(), ...inputs(changes) };
     previewMutation.mutate(body, {
       onSuccess: (data) => {
         setPreview(data);
@@ -337,7 +375,7 @@ export function PurchaseImportPage() {
     const mapped = mapRows(sheet, { headerRow, mapping, fillDown });
     setRows(mapped.rows);
     setSkippedRows(mapped.skipped);
-    runPreview(mapped.rows, categoryMap);
+    runPreview({ rows: mapped.rows });
   };
 
   const setCategoryFor = (name: string, categoryId: string) => {
@@ -345,21 +383,182 @@ export function PurchaseImportPage() {
     if (categoryId) next[name.toLowerCase()] = categoryId;
     else delete next[name.toLowerCase()];
     setCategoryMap(next);
-    runPreview(rows, next);
+    runPreview({ categoryMap: next });
   };
 
   // --- Step 3 → 4: save -----------------------------------------------------------
-  const doImport = () => {
-    setConfirmOpen(false);
+  /** All runs so far as one result: the latest outcome per invoice, counts added up. */
+  const combine = (runs: PurchaseImportResult[]): PurchaseImportResult => {
+    const byKey = new Map<string, PurchaseImportResult['results'][number]>();
+    for (const run of runs) for (const r of run.results) byKey.set(r.key, r);
+    const results = [...byKey.values()];
+    return {
+      results,
+      created: results.filter((r) => r.status === 'created').length,
+      skipped: results.filter((r) => r.status === 'skipped').length,
+      failed: results.filter((r) => r.status === 'failed').length,
+      distributorsCreated: runs.reduce((n, run) => n + run.distributorsCreated, 0),
+      distributorsUpdated: runs.reduce((n, run) => n + run.distributorsUpdated, 0),
+      batchId: runs[runs.length - 1]?.batchId ?? null,
+    };
+  };
+  const sessionResults = useMemo(() => new Map(combine(importRuns).results.map((r) => [r.key, r])), [importRuns]);
+
+  /**
+   * Import some invoices — one from its own button, or every ready one —
+   * into this file's single import record. The whole sheet is still sent,
+   * so the checks that span invoices see all of it.
+   */
+  const importInvoices = (keys: string[], finish: boolean) => {
     commitMutation.mutate(
-      { rows, categoryMap, markPaid: markPaid ? { paymentMode } : null, ...importMeta() },
+      {
+        ...importMeta(),
+        ...inputs(),
+        markPaid: markPaid ? { paymentMode } : null,
+        invoiceKeys: keys,
+        batchId: batchId ?? undefined,
+      },
       {
         onSuccess: (data) => {
-          setResult(data);
-          setStep('done');
+          const runs = [...importRuns, data];
+          setImportRuns(runs);
+          if (data.batchId) setBatchId(data.batchId);
+          if (finish) {
+            setResult(combine(runs));
+            setStep('done');
+          } else {
+            // Re-check: the invoice is now on file, and a supplier it created
+            // is now the match for that supplier's other invoices.
+            runPreview();
+          }
         },
+        onSettled: () => setImportingKey(null),
       },
     );
+  };
+  const readyKeys = (preview?.invoices ?? [])
+    .filter((i) => !i.errors.length && !i.duplicateOf && sessionResults.get(i.key)?.status !== 'created')
+    .map((i) => i.key);
+  const doImport = () => {
+    setConfirmOpen(false);
+    importInvoices(readyKeys, true);
+  };
+  const importOne = (key: string) => {
+    setImportingKey(key);
+    importInvoices([key], false);
+  };
+  const finish = () => {
+    setResult(combine(importRuns));
+    setStep('done');
+  };
+
+  // --- Review answers ---------------------------------------------------------------
+  const supplierActions: SupplierActions = {
+    choose: (sheetKey, choice) => {
+      const next = { ...distributorChoices };
+      if (choice) next[sheetKey] = choice;
+      else delete next[sheetKey];
+      setDistributorChoices(next);
+      runPreview({ distributorChoices: next });
+    },
+    replace: (distributorId, field, replace) => {
+      const current = new Set(distributorOverwrites[distributorId] ?? []);
+      if (replace) current.add(field);
+      else current.delete(field);
+      const next = { ...distributorOverwrites, [distributorId]: [...current] };
+      setDistributorOverwrites(next);
+      runPreview({ distributorOverwrites: next });
+    },
+  };
+
+  /** The item as the sheet words it: lines with the same wording are one product. */
+  const itemOf = (row: PurchaseImportRow) => itemNameKey(row.itemName ?? row.modelNumber);
+
+  /**
+   * Lines of invoices already on file — imported from this screen or before.
+   * Their units are saved, so a later edit or lookup must not change how they
+   * read here as if it had reached them.
+   */
+  const lockedRows = useMemo(() => {
+    const locked = new Set<number>();
+    for (const inv of preview?.invoices ?? []) {
+      if (inv.duplicateOf || sessionResults.get(inv.key)?.status === 'created') {
+        for (const n of inv.rowNumbers) locked.add(n);
+      }
+    }
+    return locked;
+  }, [preview, sessionResults]);
+
+  const editItem = (rowNumber: number, patch: ItemPatch) => {
+    const target = rows.find((r) => r.rowNumber === rowNumber);
+    if (!target) return;
+    const key = itemOf(target);
+    const next = rows.map((r) =>
+      r.rowNumber === rowNumber
+        ? { ...r, ...patch.item, ...patch.line }
+        : itemOf(r) === key && !lockedRows.has(r.rowNumber)
+          ? { ...r, ...patch.item }
+          : r,
+    );
+    setRows(next);
+    runPreview({ rows: next });
+    // Kept for the next import of the same item, as corrections on the identify step are.
+    if (target.itemName) {
+      saveCorrections.mutate({
+        classifications: [{
+          nameKey: key,
+          rawName: target.itemName,
+          categoryId: patch.item.categoryId ?? null,
+          brand: patch.item.brand,
+          modelNumber: patch.item.modelNumber,
+          color: patch.item.color ?? null,
+          attributes: patch.item.attributes,
+          isDemoUnit: patch.item.isDemoUnit,
+        }],
+      });
+    }
+  };
+
+  /**
+   * Look products up on the web and fill the details still blank. One
+   * lookup per distinct item, then one re-check for all of them.
+   */
+  const findDetails = async (rowNumbers: number[]) => {
+    const wanted = rows.filter((r) => rowNumbers.includes(r.rowNumber) && r.categoryId && r.brand && r.modelNumber);
+    const byItem = new Map<string, PurchaseImportRow>();
+    for (const r of wanted) if (!byItem.has(itemOf(r))) byItem.set(itemOf(r), r);
+    if (byItem.size === 0) return;
+    setFindingRows((set) => new Set([...set, ...rowNumbers]));
+    const found = new Map<string, Record<string, string>>();
+    const notes: Record<number, string> = {};
+    for (const [key, r] of byItem) {
+      try {
+        const res = await lookupMutation.mutateAsync({
+          nameKey: key,
+          rawName: r.itemName ?? r.modelNumber,
+          brand: r.brand ?? '',
+          modelNumber: r.modelNumber,
+          categoryId: r.categoryId!,
+        });
+        found.set(key, res.attributes);
+        const message = res.filled.length ? `Found ${res.filled.join(', ')}.` : res.message ?? 'Nothing was found.';
+        for (const line of rows) if (itemOf(line) === key && !lockedRows.has(line.rowNumber)) notes[line.rowNumber] = message;
+      } catch (error) {
+        for (const line of rows) if (itemOf(line) === key && !lockedRows.has(line.rowNumber)) notes[line.rowNumber] = apiError(error);
+      }
+    }
+    // Only blanks are filled: what the sheet or a person said stands.
+    const next = rows.map((r) => {
+      const add = found.get(itemOf(r));
+      if (!add || lockedRows.has(r.rowNumber)) return r;
+      const attributes = { ...(r.attributes ?? {}) };
+      for (const [name, value] of Object.entries(add)) if (!String(attributes[name] ?? '').trim()) attributes[name] = value;
+      return { ...r, attributes };
+    });
+    setLookupNotes((n) => ({ ...n, ...notes }));
+    setFindingRows((set) => new Set([...set].filter((n) => !rowNumbers.includes(n))));
+    setRows(next);
+    runPreview({ rows: next });
   };
 
   const reset = () => {
@@ -373,6 +572,11 @@ export function PurchaseImportPage() {
     setResult(null);
     setRows([]);
     setCategoryMap({});
+    setDistributorChoices({});
+    setDistributorOverwrites({});
+    setBatchId(null);
+    setImportRuns([]);
+    setLookupNotes({});
     previewMutation.reset();
     commitMutation.reset();
   };
@@ -552,14 +756,16 @@ export function PurchaseImportPage() {
             itemNames={unbilled.itemNames}
             modelFromSheet
             invoices={identifyInvoices}
+            hsnCodes={itemHsnCodes}
             categoryOptions={categoryOptions}
             topLevelCategories={topLevelCategories}
             onBack={() => setStep('upload')}
             continuing={previewMutation.isPending}
-            onContinue={({ classifications }) => {
+            onContinue={({ classifications, focus }) => {
+              setReviewFocus(focus ?? null);
               const next = applyClassifications(unbilled.rows, classifications);
               setRows(next);
-              runPreview(next, categoryMap);
+              runPreview({ rows: next });
             }}
           />
           {previewMutation.isError && (
@@ -574,14 +780,16 @@ export function PurchaseImportPage() {
           <ItemIdentifyStep
             itemNames={purchaseSheet.itemNames}
             invoices={identifyInvoices}
+            hsnCodes={itemHsnCodes}
             categoryOptions={categoryOptions}
             topLevelCategories={topLevelCategories}
             onBack={() => setStep('upload')}
             continuing={previewMutation.isPending}
-            onContinue={({ classifications }) => {
+            onContinue={({ classifications, focus }) => {
+              setReviewFocus(focus ?? null);
               const next = applyClassifications(purchaseSheet.rows, classifications);
               setRows(next);
-              runPreview(next, categoryMap);
+              runPreview({ rows: next });
             }}
           />
           {previewMutation.isError && (
@@ -596,14 +804,16 @@ export function PurchaseImportPage() {
           <ItemIdentifyStep
             itemNames={tally.itemNames}
             invoices={identifyInvoices}
+            hsnCodes={itemHsnCodes}
             categoryOptions={categoryOptions}
             topLevelCategories={topLevelCategories}
             onBack={() => setStep('upload')}
             continuing={previewMutation.isPending}
-            onContinue={({ classifications }) => {
+            onContinue={({ classifications, focus }) => {
+              setReviewFocus(focus ?? null);
               const next = applyClassifications(tally.rows, classifications);
               setRows(next);
-              runPreview(next, categoryMap);
+              runPreview({ rows: next });
             }}
           />
           {previewMutation.isError && (
@@ -620,7 +830,7 @@ export function PurchaseImportPage() {
           setUpdateDistributors={(value: boolean) => {
             setUpdateDistributors(value);
             // The preview reports which blanks would be filled, so recheck.
-            runPreview(rows, categoryMap, value);
+            runPreview({ updateDistributors: value });
           }}
           categoryOptions={categoryOptions}
           categoryMap={categoryMap}
@@ -633,8 +843,28 @@ export function PurchaseImportPage() {
           onBack={() => setStep(tally || purchaseSheet || unbilled ? 'identify' : 'map')}
           backLabel={tally || purchaseSheet || unbilled ? 'Back to items' : 'Back to columns'}
           onImport={() => setConfirmOpen(true)}
-          importing={commitMutation.isPending}
+          importing={commitMutation.isPending && importingKey === null}
           importError={commitMutation.isError ? apiError(commitMutation.error) : null}
+          readyCount={readyKeys.length}
+          readyValue={(preview.invoices ?? [])
+            .filter((i) => readyKeys.includes(i.key))
+            .reduce((s, i) => s + i.netAmount, 0)}
+          sessionResults={sessionResults}
+          onImportOne={importOne}
+          importingKey={importingKey}
+          onFinish={importRuns.length > 0 ? finish : undefined}
+          supplierActions={supplierActions}
+          rowByNumber={new Map(rows.map((r) => [r.rowNumber, r]))}
+          lineCountOfItem={(rowNumber: number) => {
+            const target = rows.find((r) => r.rowNumber === rowNumber);
+            return target ? rows.filter((r) => itemOf(r) === itemOf(target) && !lockedRows.has(r.rowNumber)).length : 1;
+          }}
+          onEditItem={editItem}
+          onFindDetails={findDetails}
+          findingRows={findingRows}
+          lookupNotes={lookupNotes}
+          focus={reviewFocus}
+          onClearFocus={() => setReviewFocus(null)}
         />
       )}
 
@@ -648,8 +878,8 @@ export function PurchaseImportPage() {
         title="Import purchases?"
         message={
           preview
-            ? `${preview.summary.ready} invoice(s) with ${preview.invoices
-                .filter((i) => !i.errors.length && !i.duplicateOf)
+            ? `${readyKeys.length} invoice(s) with ${preview.invoices
+                .filter((i) => readyKeys.includes(i.key))
                 .reduce((s, i) => s + i.unitCount, 0)} unit(s) will be added to ${shopName ?? 'this shop'}` +
               (markPaid ? ', marked as paid.' : ', with the full amount still owed.') +
               ' Invoices with problems are left out.'
@@ -791,8 +1021,34 @@ function Review(props: {
   onImport: () => void;
   importing: boolean;
   importError: string | null;
+  /** Ready invoices not yet imported from this file, and what they come to. */
+  readyCount: number;
+  readyValue: number;
+  /** Outcomes of imports already made from this file, by invoice. */
+  sessionResults: Map<string, PurchaseImportResult['results'][number]>;
+  onImportOne: (key: string) => void;
+  importingKey: string | null;
+  /** Shown once something has been imported: go to the summary. */
+  onFinish?: () => void;
+  supplierActions: SupplierActions;
+  rowByNumber: Map<number, PurchaseImportRow>;
+  lineCountOfItem: (rowNumber: number) => number;
+  onEditItem: (rowNumber: number, patch: ItemPatch) => void;
+  onFindDetails: (rowNumbers: number[]) => void;
+  findingRows: Set<number>;
+  lookupNotes: Record<number, string>;
+  /** Show only this invoice — the one picked on the identify step. */
+  focus: { supplier: string; invoiceNumber: string } | null;
+  onClearFocus: () => void;
 }) {
   const { preview } = props;
+  const invoicesPerSupplier = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const inv of preview.invoices) counts.set(inv.distributor.sheetKey, (counts.get(inv.distributor.sheetKey) ?? 0) + 1);
+    return counts;
+  }, [preview.invoices]);
+  const definitionsFor = (categoryId: string | null) =>
+    categoryId ? preview.categoryAttributes[categoryId] : undefined;
   const [filter, setFilter] = useState<InvoiceFilter>('all');
   const [page, setPage] = useState(0);
   // Invoices show their items by default: what is about to be saved is the
@@ -800,7 +1056,11 @@ function Review(props: {
   // most were never looked at. The set now holds the ones collapsed.
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
-  const filtered = preview.invoices.filter((inv) =>
+  const isFocused = (inv: PurchaseImportPreviewInvoice) =>
+    !!props.focus &&
+    inv.distributor.name.trim().toLowerCase() === props.focus.supplier.trim().toLowerCase() &&
+    inv.invoiceNumber.trim().toLowerCase() === props.focus.invoiceNumber.trim().toLowerCase();
+  const filtered = props.focus ? preview.invoices.filter(isFocused) : preview.invoices.filter((inv) =>
     filter === 'ready'
       ? !inv.errors.length && !inv.duplicateOf
       : filter === 'problems'
@@ -810,10 +1070,8 @@ function Review(props: {
           : true,
   );
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const shown = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-  const readyValue = preview.invoices
-    .filter((i) => !i.errors.length && !i.duplicateOf)
-    .reduce((s, i) => s + i.netAmount, 0);
+  const shown = props.focus ? filtered : filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
+  const readyValue = props.readyValue;
 
   const toggle = (key: string) =>
     setCollapsed((prev) => {
@@ -882,16 +1140,22 @@ function Review(props: {
             </span>
           </span>
         </label>
-        {props.updateDistributors && preview.distributorUpdates.length > 0 && (
+        {preview.distributorUpdates.length > 0 && (
           <ul className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm">
             {preview.distributorUpdates.map((update) => (
               <li key={update.distributorId}>
                 <span className="font-medium">{update.name}</span>
-                <span className="text-muted-foreground"> — {update.fields.map((f) => f.label).join(", ")}</span>
+                <span className="text-muted-foreground">
+                  {' '}— {update.fields.map((f) => (f.replace ? `${f.label} (replaced, as you chose)` : f.label)).join(", ")}
+                </span>
               </li>
             ))}
           </ul>
         )}
+        <p className="mt-2 text-xs text-muted-foreground">
+          Where the sheet and a supplier on file disagree, each invoice shows the difference so you can choose
+          whether the record changes.
+        </p>
         {props.updateDistributors && preview.distributorUpdates.length === 0 && (
           <p className="mt-2 border-t border-border pt-3 text-xs text-muted-foreground">
             No supplier on file has a blank this sheet can fill.
@@ -935,6 +1199,18 @@ function Review(props: {
 
       <div className="rounded-lg border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5">
+          {props.focus ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <span>
+                Showing invoice <span className="font-mono font-medium">{props.focus.invoiceNumber}</span> from{' '}
+                <span className="font-semibold">{props.focus.supplier}</span> on its own
+                {filtered.length === 0 && ' — it is not in the checked sheet'}.
+              </span>
+              <Button size="xs" variant="outline" onClick={props.onClearFocus}>
+                Show all {preview.invoices.length} invoices
+              </Button>
+            </div>
+          ) : (
           <Tabs
             aria-label="Filter invoices"
             size="sm"
@@ -950,6 +1226,7 @@ function Review(props: {
               { value: 'duplicates', label: 'Already recorded', count: preview.summary.duplicates },
             ]}
           />
+          )}
           {props.rechecking && (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Re-checking…
@@ -971,7 +1248,28 @@ function Review(props: {
             </thead>
             <tbody>
               {shown.map((inv) => (
-                <InvoiceRow key={inv.key} inv={inv} open={!collapsed.has(inv.key)} onToggle={() => toggle(inv.key)} />
+                <InvoiceRow
+                  key={inv.key}
+                  inv={inv}
+                  open={!collapsed.has(inv.key)}
+                  onToggle={() => toggle(inv.key)}
+                  ctx={{
+                    sessionResult: props.sessionResults.get(inv.key),
+                    importing: props.importingKey === inv.key,
+                    busy: props.importing || props.importingKey !== null || props.rechecking,
+                    invoicesFromSupplier: invoicesPerSupplier.get(inv.distributor.sheetKey) ?? 1,
+                    supplierActions: props.supplierActions,
+                    definitionsFor,
+                    categoryOptions: props.categoryOptions,
+                    rowByNumber: props.rowByNumber,
+                    lineCountOfItem: props.lineCountOfItem,
+                    onEditItem: props.onEditItem,
+                    onFindDetails: props.onFindDetails,
+                    findingRows: props.findingRows,
+                    lookupNotes: props.lookupNotes,
+                    onImport: () => props.onImportOne(inv.key),
+                  }}
+                />
               ))}
               {shown.length === 0 && (
                 <tr>
@@ -981,7 +1279,7 @@ function Review(props: {
             </tbody>
           </table>
         </div>
-        {pages > 1 && (
+        {pages > 1 && !props.focus && (
           <div className="flex items-center justify-end gap-2 border-t px-4 py-2 text-sm">
             <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
             <span className="text-muted-foreground">Page {page + 1} of {pages}</span>
@@ -1024,12 +1322,17 @@ function Review(props: {
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={props.onBack}>{props.backLabel}</Button>
+          {props.onFinish && (
+            <Button variant="outline" onClick={props.onFinish} disabled={props.importingKey !== null}>
+              Finish ({props.sessionResults.size} done)
+            </Button>
+          )}
           <Button
             onClick={props.onImport}
-            disabled={preview.summary.ready === 0 || props.rechecking}
+            disabled={props.readyCount === 0 || props.rechecking || props.importingKey !== null}
             loading={props.importing}
           >
-            Import {preview.summary.ready} invoice{preview.summary.ready === 1 ? '' : 's'} · {formatINR(readyValue)}
+            Import all {props.readyCount} ready invoice{props.readyCount === 1 ? '' : 's'} · {formatINR(readyValue)}
           </Button>
         </div>
         {props.importError && <p className="w-full text-sm text-destructive">{props.importError}</p>}
@@ -1038,18 +1341,69 @@ function Review(props: {
   );
 }
 
-function InvoiceRow({ inv, open, onToggle }: { inv: PurchaseImportPreviewInvoice; open: boolean; onToggle: () => void }) {
-  const status = inv.duplicateOf ? (
+interface InvoiceRowContext {
+  sessionResult?: PurchaseImportResult['results'][number];
+  importing: boolean;
+  /** Something is importing or re-checking: decisions wait for it. */
+  busy: boolean;
+  invoicesFromSupplier: number;
+  supplierActions: SupplierActions;
+  definitionsFor: (categoryId: string | null) => ImportAttributeDefinition[] | undefined;
+  categoryOptions: Array<{ id: string; label: string }>;
+  rowByNumber: Map<number, PurchaseImportRow>;
+  lineCountOfItem: (rowNumber: number) => number;
+  onEditItem: (rowNumber: number, patch: ItemPatch) => void;
+  onFindDetails: (rowNumbers: number[]) => void;
+  findingRows: Set<number>;
+  lookupNotes: Record<number, string>;
+  onImport: () => void;
+}
+
+/**
+ * One invoice, complete in itself: who it is from and what to decide about
+ * them, every product with all the details its type asks for, and its own
+ * Import button — so each bill can be checked and brought in on its own.
+ */
+function InvoiceRow({
+  inv,
+  open,
+  onToggle,
+  ctx,
+}: {
+  inv: PurchaseImportPreviewInvoice;
+  open: boolean;
+  onToggle: () => void;
+  ctx: InvoiceRowContext;
+}) {
+  const [editingRow, setEditingRow] = useState<number | null>(null);
+  const imported = ctx.sessionResult?.status === 'created' ? ctx.sessionResult : null;
+  const failedNow = ctx.sessionResult?.status === 'failed' ? ctx.sessionResult : null;
+  const ready = !inv.errors.length && !inv.duplicateOf && !imported;
+  const status = imported ? (
+    <Badge tone="success" dot>Imported</Badge>
+  ) : inv.duplicateOf ? (
     <Badge tone="neutral">Already recorded</Badge>
   ) : inv.errors.length > 0 ? (
     <Badge tone="danger" dot>{inv.errors.length} problem{inv.errors.length === 1 ? '' : 's'}</Badge>
   ) : (
     <Badge tone="success" dot>Ready{inv.warnings.length ? ` · ${inv.warnings.length} note${inv.warnings.length === 1 ? '' : 's'}` : ''}</Badge>
   );
+  // A rail in the status colour runs down the invoice and its items, so it is
+  // plain where one invoice ends and the next begins.
+  const rail = imported
+    ? 'border-l-success'
+    : inv.duplicateOf
+      ? 'border-l-muted-foreground/40'
+      : inv.errors.length > 0
+        ? 'border-l-destructive'
+        : 'border-l-success';
+  const purchaseId = imported?.purchaseId ?? inv.duplicateOf?.purchaseId;
+  const lacking = inv.items.filter((it) => it.missingAttributes.length > 0 && it.categoryId && it.brand && it.modelNumber);
+  const finding = inv.items.some((it) => ctx.findingRows.has(it.rowNumber));
   return (
     <>
-      <tr className="cursor-pointer border-b hover:bg-subtle" onClick={onToggle}>
-        <td className="px-3 py-2 text-muted-foreground">
+      <tr className={cn('cursor-pointer border-b hover:bg-subtle', open && 'bg-muted hover:bg-muted')} onClick={onToggle}>
+        <td className={cn('border-l-4 px-3 py-2 text-muted-foreground', rail)}>
           {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
         </td>
         <td className="whitespace-nowrap px-3 py-2">{/^\d{4}-\d{2}-\d{2}$/.test(inv.invoiceDate) ? formatDateIN(inv.invoiceDate) : inv.invoiceDate || '—'}</td>
@@ -1062,23 +1416,62 @@ function InvoiceRow({ inv, open, onToggle }: { inv: PurchaseImportPreviewInvoice
           )}
         </td>
         <td className="px-3 py-2">
-          <span className="font-medium">{inv.distributor.name || '—'}</span>{' '}
+          <span className="font-semibold">{inv.distributor.name || '—'}</span>{' '}
           {inv.distributor.matchedId ? (
             inv.distributor.matchedName !== inv.distributor.name && (
               <span className="text-xs text-muted-foreground">→ {inv.distributor.matchedName}</span>
             )
           ) : (
-            inv.distributor.name && <Badge tone="info" className="ml-1">New</Badge>
+            inv.distributor.name && (
+              <Badge tone={inv.distributor.lookAlikes.length ? 'warning' : 'info'} className="ml-1">
+                {inv.distributor.lookAlikes.length ? 'New?' : 'New'}
+              </Badge>
+            )
           )}
         </td>
         <td className="px-3 py-2 text-right font-mono">{inv.unitCount}</td>
         <td className="px-3 py-2 text-right font-mono">{formatINR(inv.netAmount)}</td>
-        <td className="px-3 py-2">{status}</td>
+        <td className="px-3 py-2">
+          <span className="flex flex-wrap items-center gap-2">
+            {status}
+            {ready && (
+              <Button
+                size="xs"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  ctx.onImport();
+                }}
+                loading={ctx.importing}
+                disabled={ctx.busy}
+              >
+                Import
+              </Button>
+            )}
+            {purchaseId && (
+              <Link
+                to={`/purchases/${purchaseId}`}
+                onClick={(e) => e.stopPropagation()}
+                className="text-xs text-primary underline"
+              >
+                View
+              </Link>
+            )}
+          </span>
+        </td>
       </tr>
       {open && (
-        <tr className="border-b bg-subtle/60">
-          <td />
-          <td colSpan={6} className="px-3 py-3">
+        <tr className="border-b">
+          <td className={cn('border-l-4', rail)} />
+          <td colSpan={6} className="px-3 pb-4 pt-2">
+            {!imported && !inv.duplicateOf && (
+              <SupplierPanel
+                inv={inv}
+                invoicesFromSupplier={ctx.invoicesFromSupplier}
+                actions={ctx.supplierActions}
+                busy={ctx.busy}
+              />
+            )}
+            {failedNow && <p className="mb-2 text-sm text-destructive">Import failed: {failedNow.message}</p>}
             {inv.errors.length > 0 && (
               <ul className="mb-2 space-y-0.5 text-sm text-destructive">
                 {inv.errors.map((e) => <li key={e}>• {e}</li>)}
@@ -1089,37 +1482,100 @@ function InvoiceRow({ inv, open, onToggle }: { inv: PurchaseImportPreviewInvoice
                 {inv.warnings.map((w) => <li key={w}>• {w}</li>)}
               </ul>
             )}
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-muted-foreground">
-                  <th className="py-1 pr-3 font-medium">Row</th>
-                  <th className="py-1 pr-3 font-medium">Category</th>
-                  <th className="py-1 pr-3 font-medium">Brand</th>
-                  <th className="py-1 pr-3 font-medium">Item</th>
-                  <th className="py-1 pr-3 text-right font-medium">Qty</th>
-                  <th className="py-1 pr-3 text-right font-medium">Rate</th>
-                  <th className="py-1 pr-3 text-right font-medium">GST</th>
-                  <th className="py-1 text-right font-medium">MRP</th>
-                </tr>
-              </thead>
-              <tbody>
-                {inv.items.map((it) => (
-                  <tr key={it.rowNumber} className="border-t border-border/60">
-                    <td className="py-1 pr-3 font-mono text-muted-foreground">{it.rowNumber}</td>
-                    <td className="py-1 pr-3">
-                      {it.categoryLabel ?? <span className="text-destructive">{it.categoryName || 'none'}?</span>}
-                    </td>
-                    <td className="py-1 pr-3">{it.brand}</td>
-                    <td className="py-1 pr-3">{it.modelNumber}{it.serialNumber ? <span className="text-muted-foreground"> · {it.serialNumber}</span> : null}</td>
-                    <td className="py-1 pr-3 text-right font-mono">{it.quantity}</td>
-                    <td className="py-1 pr-3 text-right font-mono">{formatINR(it.rate)}</td>
-                    <td className="py-1 pr-3 text-right font-mono">{formatINR(it.gstAmount)}</td>
-                    <td className="py-1 text-right font-mono">{formatINR(it.mrp)}</td>
+            <div className="overflow-hidden rounded-md border bg-card">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-subtle text-left text-muted-foreground">
+                    <th className="py-1.5 pl-3 pr-3 font-medium">Row</th>
+                    <th className="py-1.5 pr-3 font-medium">Category</th>
+                    <th className="py-1.5 pr-3 font-medium">Brand</th>
+                    <th className="py-1.5 pr-3 font-medium">Item</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">Qty</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">Rate</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">GST</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">MRP</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {inv.items.map((it) => (
+                    <Fragment key={it.rowNumber}>
+                      <tr className="border-t border-border/60">
+                        <td className="py-1.5 pl-3 pr-3 font-mono text-muted-foreground">{it.rowNumber}</td>
+                        <td className="py-1.5 pr-3">
+                          {it.categoryLabel ?? <span className="text-destructive">{it.categoryName || 'none'}?</span>}
+                        </td>
+                        <td className="py-1.5 pr-3">{it.brand || <span className="text-destructive">none?</span>}</td>
+                        <td className="py-1.5 pr-3 font-medium">
+                          {it.modelNumber}
+                          {it.serialNumber ? <span className="font-normal text-muted-foreground"> · {it.serialNumber}</span> : null}
+                          {it.isDemoUnit && <Badge tone="neutral" className="ml-1">Display</Badge>}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right font-mono">{it.quantity}</td>
+                        <td className="py-1.5 pr-3 text-right font-mono">{formatINR(it.rate)}</td>
+                        <td className="py-1.5 pr-3 text-right font-mono">{formatINR(it.gstAmount)}</td>
+                        <td className="py-1.5 pr-3 text-right font-mono">{formatINR(it.mrp)}</td>
+                      </tr>
+                      <tr>
+                        <td />
+                        <td colSpan={7} className="pb-2 pr-3">
+                          {editingRow === it.rowNumber && !imported ? (
+                            <ItemEditor
+                              item={it}
+                              row={ctx.rowByNumber.get(it.rowNumber)}
+                              definitionsFor={ctx.definitionsFor}
+                              categoryOptions={ctx.categoryOptions}
+                              sameItemLines={ctx.lineCountOfItem(it.rowNumber)}
+                              onCancel={() => setEditingRow(null)}
+                              onSave={(patch) => {
+                                setEditingRow(null);
+                                ctx.onEditItem(it.rowNumber, patch);
+                              }}
+                            />
+                          ) : (
+                            <ProductDetails
+                              item={it}
+                              definitions={(it.categoryId && ctx.definitionsFor(it.categoryId)) || []}
+                              note={ctx.lookupNotes[it.rowNumber]}
+                              finding={ctx.findingRows.has(it.rowNumber)}
+                              readOnly={Boolean(imported || inv.duplicateOf)}
+                              onEdit={() => setEditingRow(it.rowNumber)}
+                              onFind={() => ctx.onFindDetails([it.rowNumber])}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                    </Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!imported && !inv.duplicateOf && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={ctx.onImport} loading={ctx.importing} disabled={!ready || ctx.busy}>
+                  Import this invoice · {formatINR(inv.netAmount)}
+                </Button>
+                {lacking.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={finding}
+                    disabled={finding || ctx.busy}
+                    onClick={() => ctx.onFindDetails(lacking.map((it) => it.rowNumber))}
+                  >
+                    <Globe className="mr-1.5 h-3.5 w-3.5" /> Fill missing details from the web
+                  </Button>
+                )}
+                {!ready && (
+                  <span className="text-xs text-muted-foreground">Fix the problems above to import this invoice.</span>
+                )}
+              </div>
+            )}
           </td>
+        </tr>
+      )}
+      {open && (
+        <tr aria-hidden className="bg-background">
+          <td colSpan={7} className="h-3 p-0" />
         </tr>
       )}
     </>

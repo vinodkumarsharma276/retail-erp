@@ -27,8 +27,8 @@ domain, change existing tenant apexes or provision any hosting. Legacy Expo rema
   handling, last-updated banner, Account → update interval (15/30/60 min or app open only),
   Android background updates via WorkManager.
 
-Other business screens, offline writes, push delivery and password changes are **not
-implemented**. Release signing is set up (below); iOS is untested.
+Other business screens, offline writes and push delivery are **not implemented**. Account →
+Change password works online. Release signing is set up (below); iOS is untested.
 
 ## Run on a LAN-connected Android device
 

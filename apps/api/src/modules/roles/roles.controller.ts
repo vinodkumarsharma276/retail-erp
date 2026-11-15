@@ -31,7 +31,12 @@ export const rolesController = {
     }>,
     reply: FastifyReply,
   ) {
-    return sendSuccess(reply, await rolesService.updateRole(request.params.id, request.body));
+    try {
+      return sendSuccess(reply, await rolesService.updateRole(request.params.id, request.body ?? {}));
+    } catch (e) {
+      const message = (e as Error).message;
+      return sendError(reply, message, message === 'Role not found' ? 404 : 400);
+    }
   },
 
   async deleteRole(

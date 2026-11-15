@@ -6,6 +6,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useDebounce } from '../hooks/useDebounce';
 import { useModelsQuery } from '../hooks/useLookup';
 import { brandKey, canonicalBrand } from '@retailerp/shared-utils';
+import { Floating } from './ui/floating';
 
 /**
  * Shape returned by `/products/search`. Note `brand` is a top-level column on
@@ -55,6 +56,7 @@ export function ModelAutocomplete({
   const [isOpen, setIsOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(-1);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Only the chosen type and make, plus that make's saved model numbers.
@@ -75,10 +77,11 @@ export function ModelAutocomplete({
     setQuery(value);
   }, [value]);
 
-  // Close dropdown on outside click
+  // Close dropdown on outside click (the list floats outside the wrapper, so it counts as inside)
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (wrapperRef.current && !wrapperRef.current.contains(target) && !listRef.current?.contains(target)) {
         setIsOpen(false);
       }
     }
@@ -190,7 +193,12 @@ export function ModelAutocomplete({
 
       {/* Dropdown */}
       {isOpen && rowCount > 0 && (
-        <div className="absolute z-50 mt-1 w-full max-h-60 overflow-y-auto rounded-md border border-border bg-card shadow-xl ring-1 ring-black/5">
+        <Floating
+          ref={listRef}
+          anchor={wrapperRef}
+          matchAnchorWidth
+          className="max-h-60 overflow-y-auto rounded-md border border-border bg-card shadow-xl ring-1 ring-black/5"
+        >
           {stockRows.map((product, idx) => (
             <button
               key={product.id}
@@ -239,7 +247,7 @@ export function ModelAutocomplete({
               </button>
             );
           })}
-        </div>
+        </Floating>
       )}
     </div>
   );

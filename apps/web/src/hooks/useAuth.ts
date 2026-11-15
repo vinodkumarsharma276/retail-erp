@@ -85,3 +85,12 @@ export function useSwitchShopMutation() {
     },
   });
 }
+
+// PUT /api/v1/auth/change-password — signs the user out everywhere else.
+export function useChangePasswordMutation() {
+  return useMutation({
+    mutationFn: async (payload: { currentPassword: string; newPassword: string }) => {
+      await apiClient.put('/auth/change-password', payload);
+    },
+  });
+}

@@ -31,6 +31,12 @@ export interface PurchaseImportRow {
   brand?: string;
   /** Item / model name. */
   modelNumber: string;
+  /**
+   * The item exactly as the sheet words it, kept when the classifier replaces
+   * `modelNumber` with a cleaned model. Lines with the same wording are the
+   * same product, so a detail corrected on one applies to all of them.
+   */
+  itemName?: string;
   serialNumber?: string;
   quantity: number;
   /** Price per unit before GST. Worked out from `amount` when not given. */
@@ -102,6 +108,40 @@ export interface PurchaseImportRequest {
    * overwritten.
    */
   updateDistributors?: boolean;
+  /**
+   * The person's answer to "which supplier is this?", keyed by the invoice's
+   * `distributor.sheetKey`: an existing supplier's id, or `'new'` to create
+   * one even though a look-alike exists. Absent = matched automatically.
+   */
+  distributorChoices?: Record<string, string>;
+  /**
+   * Supplier id → fields whose value on file should be replaced by what the
+   * sheet says (a new phone or address). Blanks are filled separately, by
+   * `updateDistributors`.
+   */
+  distributorOverwrites?: Record<string, DistributorOverwriteField[]>;
+  /** Import only these invoices (by `key`); the rest of the sheet is still checked. */
+  invoiceKeys?: string[];
+  /** Add to this import run instead of starting a new one — one run per uploaded file. */
+  batchId?: string;
+}
+
+export type DistributorOverwriteField =
+  | 'gstNumber'
+  | 'panNumber'
+  | 'phone'
+  | 'addressLine1'
+  | 'city'
+  | 'state'
+  | 'pincode';
+
+/** A category attribute as the import screen needs it, to show and edit a product's details. */
+export interface ImportAttributeDefinition {
+  name: string;
+  label: string;
+  type: string;
+  required: boolean;
+  options: string[];
 }
 
 export interface PurchaseImportPreviewItem {
@@ -123,6 +163,27 @@ export interface PurchaseImportPreviewItem {
   isDemoUnit: boolean;
   /** IMEI numbers for each unit of this line, in order. */
   unitImeis: string[][];
+  /** Its category insists on an IMEI for every unit. */
+  requiresImei: boolean;
+  /**
+   * Required details of its category the sheet and the lookups have not
+   * supplied (a TV's screen size). Not a block: the units are imported and
+   * show on the product list as still needing them. IMEIs are checked apart.
+   */
+  missingAttributes: Array<{ name: string; label: string }>;
+}
+
+/** An existing supplier that might be the one this invoice is from. */
+export interface SupplierLookAlike {
+  id: string;
+  name: string;
+  gstNumber: string | null;
+  phone: string | null;
+  city: string | null;
+  /** Name similarity, 0 to 1. */
+  score: number;
+  /** Plain reasons: "same PAN (another state's GSTIN)", "same phone", "similar name". */
+  reasons: string[];
 }
 
 export interface PurchaseImportPreviewInvoice {
@@ -136,11 +197,32 @@ export interface PurchaseImportPreviewInvoice {
   distributor: {
     name: string;
     gstNumber: string | null;
+    /**
+     * The sheet's supplier, as `distributorChoices` keys it: one key for
+     * every invoice the sheet shows from that supplier.
+     */
+    sheetKey: string;
     matchedId: string | null;
     matchedName: string | null;
-    matchedBy: 'gst' | 'name' | null;
+    /** `user` = chosen in the preview rather than matched automatically. */
+    matchedBy: 'gst' | 'name' | 'user' | null;
+    /** The person chose to create a new supplier despite a look-alike. */
+    forcedNew: boolean;
+    /** What the sheet says about the supplier, shown when it is new. */
+    sheetDetails: { panNumber: string; phone: string; address: string; city: string; state: string; pincode: string };
+    /** Existing suppliers it might really be, when nothing matched outright. */
+    lookAlikes: SupplierLookAlike[];
     /** Blank fields on the matched supplier that the sheet can fill in. */
     fieldsToFill: Array<{ field: string; label: string; value: string }>;
+    /** Fields where the sheet and the supplier on file disagree. */
+    differences: Array<{
+      field: DistributorOverwriteField;
+      label: string;
+      sheet: string;
+      onFile: string;
+      /** The person chose to replace the value on file with the sheet's. */
+      replace: boolean;
+    }>;
   };
   items: PurchaseImportPreviewItem[];
   unitCount: number;
@@ -171,12 +253,15 @@ export interface PurchaseImportPreview {
   invoices: PurchaseImportPreviewInvoice[];
   /** Product types in the sheet that match no category. `""` = blank. */
   unknownCategories: Array<{ name: string; rows: number }>;
-  /** Suppliers on file whose blank details this sheet would fill in. */
+  /** Suppliers on file whose details this import would change. */
   distributorUpdates: Array<{
     distributorId: string;
     name: string;
-    fields: Array<{ field: string; label: string; value: string }>;
+    /** `replace` = overwrite the value on file; otherwise only a blank is filled. */
+    fields: Array<{ field: string; label: string; value: string; replace?: boolean }>;
   }>;
+  /** Attribute definitions of every category the sheet's products fall in, by category id. */
+  categoryAttributes: Record<string, ImportAttributeDefinition[]>;
   summary: {
     invoices: number;
     ready: number;

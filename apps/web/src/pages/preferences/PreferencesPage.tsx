@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import {
   DEFAULT_USER_PREFERENCES,
   type UserPreferences,
@@ -12,6 +13,7 @@ import {
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useUpdatePreferencesMutation } from '../../hooks/usePreferences';
 import { useToastStore } from '../../stores/toast-store';
+import { ChangePasswordSection } from './ChangePasswordSection';
 
 const FIELD_CLS =
   'w-full rounded-md border border-input bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring';
@@ -32,6 +34,12 @@ export default function PreferencesPage() {
   useEffect(() => {
     setForm({ ...DEFAULT_USER_PREFERENCES, ...stored });
   }, [stored]);
+
+  // The header's "Change password" link lands on /preferences#password.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === '#password') document.getElementById('password')?.scrollIntoView({ behavior: 'smooth' });
+  }, [hash]);
 
   const update = <K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -225,6 +233,10 @@ export default function PreferencesPage() {
           <Save className="h-4 w-4" />
           {updatePrefs.isPending ? 'Saving…' : 'Save preferences'}
         </button>
+      </div>
+
+      <div className="mt-8">
+        <ChangePasswordSection />
       </div>
     </div>
   );

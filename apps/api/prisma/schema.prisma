@@ -2123,7 +2123,8 @@ model ImportItemClassification {
 
   /// How sure the classifier was, 0 to 1.
   confidence Decimal @default(0) @db.Decimal(3, 2)
-  /// "ai" when the model decided, "user" once someone corrected it. A user
+  /// "ai" when the model decided, "web" when a web search settled it against
+  /// the supplier's HSN code, "user" once someone corrected it. A user
   /// decision is never overwritten by a later run.
   decidedBy  String  @default("ai") @map("decided_by") @db.VarChar(10)
 

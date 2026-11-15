@@ -45,9 +45,15 @@ authority; a visible control or permission-catalog entry is not proof of API sup
   Cloning copies grants into a new non-system role. Saving role permissions replaces the set.
   Per-user overrides replace all grants/denies; omitted keys revert to inheritance.
   A key in both arrays is rejected; unknown catalog keys are ignored.
-- Password reset accepts an override of at least four characters or generates a password,
+- Password reset accepts an override of at least eight characters or generates a password,
   returns the new plaintext once in the response and revokes refresh tokens. User
-  deactivation also revokes refresh tokens; this is not immediate access-JWT revocation.
+  deactivation (`DELETE /users/:id` or `PUT /users/:id` with `isActive: false`) also revokes
+  refresh tokens, and authentication refuses a switched-off user on their next request.
+- A role switched off (`PUT /roles/:id` `{ isActive: false }`) grants nothing to its users;
+  system roles cannot be switched off. `PUT /roles/:id` changes only name, description and
+  the switch. Users' grants come from `roleId`; `PUT /users/:id` refuses `role`, and
+  `POST /users` links the tenant role with the given code
+  ([authentication and access](authentication-and-access.md#decisions-and-review-checkpoint)).
 
 ## Access, tenancy, and shop scope
 
@@ -110,9 +116,9 @@ Controllers generally return `{ success, data }`; `/users` list is paginated.
 | `/roles/:id/permissions` PUT; `/roles/:id/clone` POST | `roles.edit_permissions`, `{ permissions }`; `roles.create`, `{ code, name }`. |
 | `/roles/users` GET | `users.list`; includes role, shops, active/mobile state, last login and known-seed-password indicator. |
 | `/roles/users/:userId/role` PUT | `users.change_role`; `{ roleId: UUID or null }`. |
-| `/roles/users/:userId/reset-password` POST | `users.reset_password`; optional `{ password }`; returns `{ newPassword }`. |
+| `/roles/users/:userId/reset-password` POST | `users.reset_password`; optional `{ password }` (8+ characters); returns `{ newPassword }`. |
 | `/roles/users/:userId/permissions` GET / PUT | `users.edit_permissions`; baseline/grants/denies/raw effective set; PUT `{ grants, denies }`. |
-| `/users` GET / POST; `/users/:id` GET / PUT / DELETE | `users.list` / `users.create`; then `users.list` / `users.edit` / `users.deactivate`. DELETE deactivates. |
+| `/users` GET / POST; `/users/:id` GET / PUT / DELETE | `users.list` / `users.create`; then `users.list` / `users.edit` / `users.deactivate`. DELETE deactivates; PUT `isActive: false` also ends sessions; PUT refuses `role`. |
 | `/users/:id/assign-shops` PUT | `users.assign_to_shops`; nonempty `{ shopIds: UUID[] }`. |
 | `/shops` GET; `/shops/:id` GET / PUT | Either `shops.list` or `shop.switch`; then authentication only / `shops.edit`. No shop-create route here. |
 | `/lookup/cities?q=...` GET | Authentication only; tenant-wide customer/distributor cities, substring case-insensitive query, trimmed/deduplicated/sorted, up to 500 rows per source. |
@@ -219,14 +225,14 @@ Acceptance cases for a later verification:
 - Reject deletion of system/assigned roles, empty shop assignments and conflicting overrides.
 - Test two tenants with similarly named users/categories; selected-shop changes must not
   be mistaken for isolation of tenant-wide management lists.
-- Test reset/deactivation, remaining access-token lifetime, and the difference between
-  four-character administrative reset and six-character self-service password validation.
+- Test reset/deactivation, remaining access-token lifetime after a password change, and that
+  administrative reset and self-service change both require eight characters.
 
 ## Known gaps and next work
 
-The legacy `/users` create/update role enum is separate from permission-bearing `roleId`;
-do not assume creating/updating that enum provisions effective grants. Roles endpoints
-lack route-level Zod body schemas. Shop-assignment IDs have UUID validation but the reviewed
+User creation and updates no longer touch only the legacy role enum (fixed 2026-11-15).
+Roles endpoints lack route-level Zod body schemas (role update now ignores fields other than
+name, description and `isActive`). Shop-assignment IDs have UUID validation but the reviewed
 service does not explicitly validate every referenced shop's tenant/active state.
 Replacing shop assignments deletes old rows before inserting new ones without a shared
 transaction; a failed replacement must not be assumed to preserve prior assignments.
@@ -235,6 +241,32 @@ Capacity enforcement, shop creation, a full user lifecycle UI and fine-grained b
 are not supplied by these Settings tabs.
 
 ## Decisions and review checkpoint
+
+2026-11-15 ([authentication and access](authentication-and-access.md#decisions-and-review-checkpoint)):
+switched-off roles grant nothing and system roles cannot be switched off; role updates accept
+only name/description/`isActive`; user edits refuse `role` and deactivation ends sessions; user
+creation links the role record; resets need 8+ characters (API and the Roles & users dialog).
+`vn` accountants were granted the all-shops view (`shops.view_all` + `shops.list`) through the
+accounts file, applied locally. Roles & users UX: the Users tab shows a spinner while loading
+(and an error with *Try again*) instead of a premature "No users"; users are prefetched when
+the page opens. `GET /roles/users` caches the seed-default-password check per password hash
+(bcrypt made each load ~5 s for 61 users; now ~50 ms after the first load since an API start).
+
+2026-11-14 (hosted tenant accounts, [deployment and release](deployment-and-release.md)): people,
+roles and shops can be provisioned from a JSON file kept outside the repository with
+[apply-tenant-accounts.ts](../../apps/api/prisma/seed/apply-tenant-accounts.ts) (core
+[tenant-accounts.ts](../../apps/api/prisma/seed/tenant-accounts.ts)): dry run by default; creates
+or updates users (role, legacy role, shops with the first as primary), creates/adjusts tenant
+roles (`copyFrom`, `grant`, `revoke`), generates `xxxx-xxxx-xxxx` passwords written only to a CSV
+outside the repo, and with `--deactivate-unlisted` switches off everyone else. For `vn` (owner
+decision): a custom **Collector** role = the employee role's EMI-collection grants + Customer
+Searching (list/detail/create), customers (list/create) and `shop.switch`, legacy role `others`,
+not mobile-only, **no sales permissions** (so the sanitized-viewer rule does not strip its
+installment access); accountants lost `distributors.clear_payments` so it is owner-only, giving
+Owner ⊇ Admin ⊇ Accountant ⊇ Collector. Shared default roles are unchanged. Applied to the local
+database on 2026-11-14 (19 people). On 2026-11-15 the 42 seeded `vn` test users were deleted
+locally; `vn` now has only those 19
+([authentication and access](authentication-and-access.md#roles-and-tenant-accounts)).
 
 2026-11-14 (type cleanup for CI, [deployment and release](deployment-and-release.md)): user
 creation checked duplicate usernames with `findUnique` on `username`, which is unique only per

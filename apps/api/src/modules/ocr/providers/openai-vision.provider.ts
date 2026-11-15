@@ -434,6 +434,10 @@ export async function identifyProductByWebSearch(args: {
   modelNumber?: string | null;
   /** The allowed category paths, exactly as the answer must be spelled. */
   categoryPaths: string[];
+  /** The HSN code the supplier printed for this item, when known. */
+  hsnCode?: string | null;
+  /** Why a first reading is in doubt, e.g. its category contradicts the HSN. */
+  doubt?: string | null;
   model?: string;
 }): Promise<{ categoryPath: string | null; productType: string | null; note: string | null }> {
   if (!config.ocr.openAiApiKey) return { categoryPath: null, productType: null, note: null };
@@ -444,8 +448,9 @@ export async function identifyProductByWebSearch(args: {
 
   const systemPrompt = [
     'You identify products for an Indian electronics, appliance, furniture and mobile retailer.',
-    'You are given one line copied from a shop purchase book. Somebody already tried to read it and could not tell what the product is, because the line is mostly a model code.',
+    'You are given one line copied from a shop purchase book. Somebody already tried to read it and either could not tell what the product is, because the line is mostly a model code, or read it in a way that contradicts the supplier\'s HSN code.',
     'You MUST call the web_search_preview tool. A model code is precisely what a search settles and guessing from memory is what already went wrong.',
+    'When an HSN code is given, it is the GST tariff code the supplier printed on the bill; its first four digits (8418 refrigerators and freezers, 8518 speakers, 8516 irons/ovens/kettles, 8421 water purifiers, 8504 inverters/UPS…) are strong evidence of what the product is. Use it together with the search.',
     'Work out what the product IS — a sound bar, a refrigerator, a washing machine — from the search results.',
     'Then return ONLY a JSON object, no prose and no markdown:',
     '  {"product_type": "<what it is, in plain words>", "category_path": "<one path copied EXACTLY from the allowed list, or null>", "note": "<one short sentence on what you found, or null>"}',
@@ -458,6 +463,8 @@ export async function identifyProductByWebSearch(args: {
     `Purchase book line: "${args.rawName}"`,
     args.brand ? `Brand already read from it: ${args.brand}` : '',
     args.modelNumber ? `Model code already read from it: ${args.modelNumber}` : '',
+    args.hsnCode ? `HSN code on the supplier's bill: ${args.hsnCode}` : '',
+    args.doubt ? `Why the first reading is in doubt: ${args.doubt}` : '',
     '',
     'Allowed categories, to copy from exactly:',
     ...args.categoryPaths.map((path) => `  ${path}`),

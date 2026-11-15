@@ -114,7 +114,12 @@ export async function buildApp() {
   });
   await app.register(jwt, { secret: config.jwt.secret });
   await app.register(cookie);
-  await app.register(rateLimit, { max: config.rateLimitMax, timeWindow: '1 minute' });
+  // `global: false` keeps only the per-route caps when the API-wide limit is off.
+  await app.register(rateLimit, {
+    global: config.rateLimitMax > 0,
+    max: config.rateLimitMax || 1000,
+    timeWindow: '1 minute',
+  });
   await app.register(multipart, {
     limits: {
       files: 1,

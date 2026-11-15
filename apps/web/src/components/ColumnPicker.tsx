@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Columns3, RotateCcw } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { Floating } from './ui/floating';
 
 export interface ColumnPickerItem {
   key: string;
@@ -29,6 +30,7 @@ export function ColumnPicker({ items, onToggle, onReset, customised }: ColumnPic
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEscapeKey(open, () => {
     setOpen(false);
@@ -38,7 +40,8 @@ export function ColumnPicker({ items, onToggle, onReset, customised }: ColumnPic
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!wrapRef.current?.contains(target) && !panelRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -71,12 +74,13 @@ export function ColumnPicker({ items, onToggle, onReset, customised }: ColumnPic
       </button>
 
       {open && (
-        <div
+        <Floating
+          ref={panelRef}
+          anchor={triggerRef}
+          align="end"
           role="group"
           aria-label="Show or hide columns"
-          className={cn(
-            'absolute right-0 z-30 mt-1 w-60 overflow-hidden rounded-lg border bg-popover shadow-lg',
-          )}
+          className="w-60 overflow-hidden rounded-lg border bg-popover shadow-lg"
         >
           <div className="max-h-[320px] overflow-y-auto py-1">
             {items.map((item) => (
@@ -115,7 +119,7 @@ export function ColumnPicker({ items, onToggle, onReset, customised }: ColumnPic
               </button>
             </div>
           )}
-        </div>
+        </Floating>
       )}
     </div>
   );

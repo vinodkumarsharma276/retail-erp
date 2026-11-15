@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Shield, Users, Plus, Save, Trash2, Copy, Search, X, Eye, EyeOff, RefreshCw, Check, ChevronRight, ChevronDown, ListChecks, Store, ShieldCheck, ShieldAlert, ShieldOff, KeyRound } from 'lucide-react';
+import { Shield, Users, Plus, Save, Trash2, Copy, Search, X, Eye, EyeOff, RefreshCw, Check, ChevronRight, ChevronDown, ListChecks, Store, ShieldCheck, ShieldAlert, ShieldOff, KeyRound, Loader2 } from 'lucide-react';
 import { rolesApi, type RoleSummary, type UserSummary } from '../../api/roles-api';
 import type { PermissionGroup } from '@retailerp/shared-types';
 import { dependentsOf, prerequisitesFor } from '@retailerp/shared-types';
@@ -13,6 +13,13 @@ type Tab = 'roles' | 'users';
 
 export default function RolesUsersPage() {
   const [tab, setTab] = useState<Tab>('roles');
+  const qc = useQueryClient();
+  const canListUsers = usePermission('users.list');
+
+  // Start loading users while the Roles tab is shown, so switching tabs is usually instant.
+  useEffect(() => {
+    if (canListUsers) qc.prefetchQuery({ queryKey: ['rbac', 'users'], queryFn: rolesApi.listUsers });
+  }, [canListUsers, qc]);
 
   return (
     <div className="space-y-6">
@@ -163,7 +170,11 @@ function RolesPanel() {
   };
 
   if (rolesQ.isLoading || catalogQ.isLoading) {
-    return <div className="text-sm text-muted-foreground">Loading…</div>;
+    return (
+      <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin text-primary" /> Loading roles…
+      </div>
+    );
   }
 
   return (
@@ -636,7 +647,7 @@ function UsersPanel() {
 
   const passwordError = (() => {
     if (!resetTarget) return '';
-    if (newPassword.length < 4) return 'Password must be at least 4 characters.';
+    if (newPassword.length < 8) return 'Password must be at least 8 characters.';
     if (newPassword !== confirmPassword) return 'Passwords do not match.';
     return '';
   })();
@@ -665,7 +676,9 @@ function UsersPanel() {
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          {filtered.length} of {usersQ.data?.length ?? 0} user{(usersQ.data?.length ?? 0) === 1 ? '' : 's'}
+          {usersQ.data
+            ? `${filtered.length} of ${usersQ.data.length} user${usersQ.data.length === 1 ? '' : 's'}`
+            : ''}
         </p>
       </div>
 
@@ -785,10 +798,29 @@ function UsersPanel() {
                 </tr>
               );
             })}
-            {filtered.length === 0 && (
+            {usersQ.isLoading && (
+              <tr>
+                <td colSpan={6} className="px-3 py-10">
+                  <div className="flex items-center justify-center gap-2 text-muted-foreground">
+                    <Loader2 className="h-5 w-5 animate-spin text-primary" /> Loading users…
+                  </div>
+                </td>
+              </tr>
+            )}
+            {usersQ.isError && (
               <tr>
                 <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
-                  No users
+                  Couldn't load users.{' '}
+                  <button type="button" onClick={() => usersQ.refetch()} className="font-medium text-primary hover:underline">
+                    Try again
+                  </button>
+                </td>
+              </tr>
+            )}
+            {usersQ.isSuccess && filtered.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
+                  {search ? 'No users match your search' : 'No users'}
                 </td>
               </tr>
             )}

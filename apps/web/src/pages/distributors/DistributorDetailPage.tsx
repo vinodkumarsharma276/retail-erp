@@ -89,7 +89,14 @@ export function DistributorDetailPage() {
     allShops: true,
   });
   const allPurchases = allPurchasesQuery.data?.data ?? [];
-  const pendingPurchases = allPurchases.filter((p) => p.paymentStatus !== 'paid' && p.paymentStatus !== 'settled');
+  // A payment made with one shop in the header pays only that shop's bills; All Shops pays any.
+  const currentShopId = useShopStore((s) => s.currentShopId);
+  const pendingPurchases = allPurchases.filter(
+    (p) =>
+      p.paymentStatus !== 'paid' &&
+      p.paymentStatus !== 'settled' &&
+      (allShopsMode || p.shopId === currentShopId),
+  );
   const totalPending = pendingPurchases.reduce(
     (sum, p) => sum + (Number(p.netAmount) - Number(p.amountPaid)),
     0,
@@ -194,7 +201,7 @@ export function DistributorDetailPage() {
           {(totalPending > 0 || !allShopsMode) && can('purchases.record_payment') && (
             <button
               onClick={() => setShowPaymentDialog(true)}
-              title={totalPending > 0 ? undefined : `Nothing is owed; money paid now is held as an advance for ${advanceShopName}`}
+              title={totalPending > 0 ? undefined : `Nothing is owed at ${advanceShopName}; money paid now is held there as an advance`}
               className={cn(
                 'flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium',
                 'bg-primary text-primary-foreground hover:bg-primary/90 transition-colors',
@@ -216,7 +223,7 @@ export function DistributorDetailPage() {
           {can('distributors.clear_payments') && (
             <button
               onClick={() => setShowClear(true)}
-              title="Delete every payment and advance and mark every bill settled, in all shops: Total paid and Pending go to ₹0"
+              title="Delete every payment and advance and mark every bill settled, in every shop you belong to: Total paid and Pending go to ₹0 there"
               className={cn(
                 'flex items-center gap-2 rounded-md border border-destructive/40 px-4 py-2 text-sm font-medium text-destructive',
                 'hover:bg-destructive/10 transition-colors',
@@ -895,6 +902,7 @@ function LumpsumPaymentDialog({
               <span className="font-semibold text-red-600">{formatINR(totalPending)}</span>
               <span className="text-muted-foreground"> across </span>
               <span className="font-medium">{pendingInvoiceCount} invoice(s)</span>
+              <span className="text-muted-foreground">{advanceShopName ? ` at ${advanceShopName}` : ' in all shops'}</span>
             </div>
 
             {/* How the money was made up. One line is the usual case; a

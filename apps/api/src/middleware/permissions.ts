@@ -92,6 +92,7 @@ export async function loadEffectivePermissionsForUser(userId: string): Promise<S
     where: { id: userId },
     select: {
       roleId: true,
+      customRole: { select: { isActive: true } },
       permissionOverrides: {
         select: {
           effect: true,
@@ -102,7 +103,8 @@ export async function loadEffectivePermissionsForUser(userId: string): Promise<S
   });
 
   const set = new Set<string>();
-  if (user?.roleId) {
+  // A switched-off role grants nothing; per-user grants still apply.
+  if (user?.roleId && user.customRole?.isActive) {
     const rolePerms = await loadPermissionsForRole(user.roleId);
     rolePerms.forEach((k) => set.add(k));
   }

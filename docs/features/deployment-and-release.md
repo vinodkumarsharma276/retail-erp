@@ -14,9 +14,12 @@ It does **not** own feature behavior. Tenant routing rules live in
 
 ## Implementation status
 
-Reviewed 2026-11-14 from source and local verification. **Nothing is deployed yet**: no cloud
-account, server, DNS record or hosted database exists. Phase 1 (everything that can be built and
-tested on the PC) is done; Phase 2 (accounts, server, data copy, first release) needs the owner.
+Reviewed 2026-11-14 from source and local verification. **Nothing is deployed yet**: no server,
+app DNS record or hosted database exists. Phase 1 (everything that can be built and tested on
+the PC) is done. Phase 2 progress: the Cloudflare account exists and `retailerpai.com` is
+**active on Cloudflare** (Free plan, nameservers `coby`/`danica.ns.cloudflare.com` set at GoDaddy
+on 2026-11-14); the Oracle account exists, but the free server could not be created (Mumbai out of
+Ampere capacity) and setup is paused at step 3 below. Server, data copy and first release are pending.
 
 | Surface | Status | Evidence / limits |
 |---|---|---|
@@ -63,27 +66,52 @@ tested on the PC) is done; Phase 2 (accounts, server, data copy, first release) 
 - Only tenant `vn` is live; `star` (demo) is copied but **suspended** (the resolver answers 403).
 - CORS: exact origins `https://vn.retailerpai.com,https://admin.retailerpai.com`; dev
   `localhost`/LAN origins are rejected in production (verified).
-- Rate limit is per client IP (`TRUST_PROXY=1` behind Caddy so the real IP is used); default 300/min
-  in production because a shop's devices share one IP.
-- Test accounts: the owner supplies the list of users and roles. Every other copied user is
-  disabled, every kept user gets a new password (local dev passwords such as `1234` must not reach
-  the server), and copied refresh tokens are deleted. Hosting grants no access by itself.
+- Rate limit is per client IP (`TRUST_PROXY=1` behind Caddy so the real IP is used); 300/min
+  in the production template because a shop's devices share one IP (code default 100 when
+  `NODE_ENV=production` and unset; off locally unless `RATE_LIMIT_MAX` is set — per-route OCR
+  and statement-upload caps always apply).
+- Test accounts (owner's list, 2026-11-14): 19 people — 5 owners, 5 admins, 3 accountants, 6
+  collectors — with per-person shops. They are kept in `%USERPROFILE%\.retailerp\accounts\vn-accounts.json`
+  (outside the repo) and applied with
+  [apply-tenant-accounts.ts](../../apps/api/prisma/seed/apply-tenant-accounts.ts); see
+  [settings](settings.md) for the Collector role and the role chain. Each person has a generated
+  password (from the CSV next to the accounts file; the owner hands them out and deletes the file)
+  and can change it in web Preferences or the app's Account tab. Login locks a username for 15
+  minutes after 10 wrong passwords. On the hosted copy every other user is switched off and old
+  sessions are ended. Hosting grants no access by itself.
 
 ## User workflows
 
-### One-time setup (owner, guided; nothing here is done yet)
+### One-time setup (owner, guided; step 1 done 2026-11-14)
 
-1. **Cloudflare (free)**: create an account, *Add a site* `retailerpai.com` (Free plan). Cloudflare
+1. **Cloudflare (free)** — *done*: create an account, *Add a domain* `retailerpai.com` (Free plan). Cloudflare
    shows two nameservers. **GoDaddy** → My Products → retailerpai.com → DNS → Nameservers →
    *Change* → *I'll use my own nameservers* → enter both → save. The domain stays registered and
-   billed at GoDaddy; only DNS answers move. Wait until Cloudflare shows *Active*.
-2. **Oracle Cloud**: sign up (card needed for identity), home region **India West (Mumbai)** or
+   billed at GoDaddy; only DNS answers move. Wait until Cloudflare shows *Active*. The imported
+   GoDaddy parking records (two `A` records, `www`, `_domainconnect`, `_dmarc`) are replaced when the
+   app records are created. A setup API token (Zone DNS Write, account Pages Edit and R2 Storage
+   Edit; it cannot add zones) is kept in `%USERPROFILE%\.retailerp\cloudflare-token.txt`, outside
+   the repo; revoke it in Cloudflare → Profile → API Tokens when setup is finished. CI gets its own
+   narrower tokens.
+2. **Oracle Cloud** — *account created 2026-11-14 (free trial, home region India West (Mumbai))*:
+   sign up (card needed for identity), home region **India West (Mumbai)** or
    **India South (Hyderabad)** — it cannot be changed later. Upgrade to *Pay As You Go* (Always Free
    shapes stay free; idle free-tier instances are otherwise reclaimed) and add a ₹ budget alert.
-3. **VM**: Compute → Instance → Ubuntu 24.04, shape `VM.Standard.A1.Flex` (e.g. 2 OCPU / 12 GB),
+3. **VM** — *paused 2026-11-14*: Compute → Instance → Ubuntu 24.04, shape `VM.Standard.A1.Flex` (e.g. 2 OCPU / 12 GB),
    your SSH public key only. Networking → the subnet's security list: allow TCP 80 and 443 from
    `0.0.0.0/0` (UDP 443 optional) and TCP 22 only from your own IP. If A1 capacity is unavailable,
    use the same steps on a paid India VM (Lightsail Mumbai / DigitalOcean Bangalore, ~₹800–1,000/mo).
+   State when paused: creating `retailerp-prod` (1 OCPU / 6 GB, 100 GB boot) failed with
+   *Out of capacity for VM.Standard.A1.Flex in AD-1* — Mumbai has a single availability domain.
+   Console quirks seen: with *Create new public subnet* the public-IPv4 switch stays disabled; create
+   without it, then add an ephemeral public IP on the VNIC (Networking → VNIC → IP administration →
+   ⋮ Edit → Ephemeral public IP). Paste the SSH key exactly once. The failed attempt may have left a
+   VCN `retailerp-prod-vnic` behind — reuse or delete it. Owner's choice for next time: automatic
+   retries from the PC via the Oracle API (needs an API key added in the console; alternatives are
+   upgrading to Pay As You Go, which usually frees A1 capacity, or a paid India VM). Prepared on the
+   PC, outside the repo: SSH key `%USERPROFILE%\.retailerp\ssh\retailerp-vm` (public key comment
+   `retailerp-admin`) and an unused Oracle API key pair in `%USERPROFILE%\.retailerp\oci\`
+   (fingerprint `ef:e2:07:3b:d0:2b:42:99:4a:57:5c:66:5e:e7:8c:aa`, not yet added to Oracle).
 4. On the VM: `curl -fsSL https://raw.githubusercontent.com/vinodkumarsharma276/retail-erp/main/infra/vm/bootstrap.sh -o bootstrap.sh && sudo bash bootstrap.sh <your-email>`
    (installs Docker etc., opens the host firewall, clones to `/opt/retailerp/src`, generates
    secrets into `/opt/retailerp/{.env,api.env,backup.env}` with mode 600, installs the 02:30 IST
@@ -116,11 +144,25 @@ tested on the PC) is done; Phase 2 (accounts, server, data copy, first release) 
 
 10. Set `DEPLOY_ENABLED=true`, run *Actions → CI/CD → Run workflow* on `main`: image → VM deploy
     (empty schema) → Pages.
-11. Copy data: on the PC `docker exec retailerp-db pg_dump -U retailerp -d retailerp -Fc >
-    %USERPROFILE%\.retailerp\transfer\retailerp.dump`; `scp` it to the VM; `sudo
-    /opt/retailerp/src/infra/vm/restore.sh <file> --yes`; re-run `deploy.sh <sha>` (applies any newer
-    migrations). Then: suspend `star`, delete refresh tokens, apply the owner's user/role list with
-    new passwords, compare row counts with local, and delete both dump copies.
+11. Copy data (the local `vn` users are exactly the 19 people since the seeded test users were
+    deleted on 2026-11-15; `--deactivate-unlisted` below is now a safety net). On the PC, make a
+    transfer copy so the local dev database keeps `star` active and its sessions:
+    ```powershell
+    $t = "$env:USERPROFILE\.retailerp\transfer"; New-Item -ItemType Directory -Force $t | Out-Null
+    docker exec retailerp-db pg_dump -U retailerp -d retailerp -Fc -f /tmp/local.dump
+    docker exec retailerp-db sh -c "dropdb -U retailerp --if-exists retailerp_transfer && createdb -U retailerp retailerp_transfer && pg_restore -U retailerp -d retailerp_transfer --no-owner /tmp/local.dump"
+    cd apps\api
+    $env:DATABASE_URL = 'postgresql://retailerp:retailerp@localhost:5432/retailerp_transfer'
+    npx tsx prisma/seed/apply-tenant-accounts.ts --config "$env:USERPROFILE\.retailerp\accounts\vn-accounts.json" --deactivate-unlisted --reset-passwords --apply
+    docker exec retailerp-db psql -U retailerp -d retailerp_transfer -c "UPDATE tenants SET status='suspended' WHERE slug='star'; UPDATE refresh_tokens SET revoked_at=now() WHERE revoked_at IS NULL;"
+    docker exec retailerp-db pg_dump -U retailerp -d retailerp_transfer -Fc -f /tmp/transfer.dump
+    docker cp retailerp-db:/tmp/transfer.dump "$t\retailerp-transfer.dump"
+    docker exec retailerp-db sh -c "rm /tmp/local.dump /tmp/transfer.dump && dropdb -U retailerp retailerp_transfer"
+    ```
+    `scp` the dump to the VM, `sudo /opt/retailerp/src/infra/vm/restore.sh <file> --yes`, re-run
+    `deploy.sh <sha>` (applies any newer migrations), compare row counts with local, then delete
+    the dump on both machines. (No new passwords are made on the transfer copy, so the CSV from the
+    local run stays valid.)
 12. Smoke test: login on `vn.` and `admin.`, shop switch, Customer Searching, a user without
     `sales.view_real` sees no finance data, `star` login refused, CORS rejects other origins,
     scheduler registered in `stack.sh logs api`.

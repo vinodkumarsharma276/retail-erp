@@ -18,6 +18,17 @@ export function parseTrustProxy(value: string | undefined): boolean | number | s
   return raw.split(',').map((part) => part.trim()).filter(Boolean);
 }
 
+/**
+ * Requests per client IP per minute across the API. Off (0) unless set or in
+ * production: on a developer's machine it only gets in the way. Per-route
+ * caps (OCR, statement upload) still apply, since they guard AI spend.
+ */
+export function parseRateLimitMax(env: NodeJS.ProcessEnv): number {
+  const raw = env.RATE_LIMIT_MAX?.trim();
+  if (raw) return Math.max(0, parseInt(raw, 10) || 0);
+  return env.NODE_ENV === 'production' ? 100 : 0;
+}
+
 const DEV_JWT_SECRETS = new Set(['dev-secret', 'dev-refresh-secret']);
 
 /** Settings that must be real before the API may start with NODE_ENV=production. */
@@ -48,7 +59,7 @@ export const config = {
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5180',
   nodeEnv: process.env.NODE_ENV || 'development',
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
-  rateLimitMax: parseInt(process.env.RATE_LIMIT_MAX || '100', 10),
+  rateLimitMax: parseRateLimitMax(process.env),
   jwt: {
     secret: process.env.JWT_SECRET || 'dev-secret',
     refreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret',

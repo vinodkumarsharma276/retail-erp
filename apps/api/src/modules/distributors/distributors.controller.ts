@@ -218,13 +218,15 @@ export const distributorsController = {
   ) {
     try {
       const userId = request.currentUser!.userId;
-      // A single shop in the header holds any excess as an advance; "All Shops" can't say which.
+      // One shop in the header: that shop's bills are paid and it holds any excess as an advance.
+      // "All Shops" pays every shop's bills, and has no single shop to hold an advance.
       const sf = request.shopFilter;
+      const single = sf && !sf.allShops ? sf.shopId : undefined;
       const result = await distributorsService.recordLumpsumPayment(
         request.params.id,
         request.body,
         userId,
-        { advanceShopId: sf && !sf.allShops ? sf.shopId : undefined },
+        { shopId: single, advanceShopId: single },
       );
       return sendSuccess(reply, result);
     } catch (error) {
@@ -254,7 +256,12 @@ export const distributorsController = {
 
   async clearPaymentsImpactMany(request: FastifyRequest<{ Body: { ids: string[] } }>, reply: FastifyReply) {
     const shops = await distributorsController.clearScope(request);
-    return sendSuccess(reply, await distributorsService.clearPaymentsImpactMany(request.body.ids, shops));
+    // The tenant's other shops: balances there stay after clearing, and the preview says so.
+    const outside = await prisma.shop.findMany({ where: { id: { notIn: shops } }, select: { id: true } });
+    return sendSuccess(
+      reply,
+      await distributorsService.clearPaymentsImpactMany(request.body.ids, shops, outside.map((s) => s.id)),
+    );
   },
 
   async clearPaymentsMany(request: FastifyRequest<{ Body: { ids: string[] } }>, reply: FastifyReply) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/session_controller.dart';
+import '../features/auth/change_password_page.dart';
 import '../features/customer_search/customer_search_controller.dart';
 import '../features/customer_search/customer_search_page.dart';
 import '../features/customer_search/sync_settings.dart';
@@ -178,6 +179,20 @@ class _AppShellState extends State<AppShell> {
                             'Feature screens are being delivered incrementally.',
                           ),
                           const SizedBox(height: 24),
+                          OutlinedButton.icon(
+                            key: const Key('change-password'),
+                            onPressed: session.busy || session.offline
+                                ? null
+                                : () => Navigator.of(context).push(
+                                    MaterialPageRoute<bool>(
+                                      builder: (_) =>
+                                          ChangePasswordPage(session: session),
+                                    ),
+                                  ),
+                            icon: const Icon(Icons.key),
+                            label: const Text('Change password'),
+                          ),
+                          const SizedBox(height: 12),
                           OutlinedButton.icon(
                             onPressed: session.busy ? null : session.signOut,
                             icon: const Icon(Icons.logout),

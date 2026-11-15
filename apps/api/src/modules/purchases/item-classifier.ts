@@ -69,13 +69,15 @@ export function itemNameKey(name: string): string {
 
 // --- Category context handed to the model --------------------------------------
 
-interface CategoryNode {
+export interface CategoryNode {
   id: string;
   name: string;
   parentId: string | null;
   isLeaf: boolean;
   /** "Mobile > Smartphone" */
   label: string;
+  /** The category's own HSN code as entered in Settings; may be blank or free text. */
+  hsnCode: string | null;
   attributes: Array<{ name: string; label: string; type: string; options: string[] }>;
 }
 
@@ -87,6 +89,7 @@ async function loadCategories(tenantId: string): Promise<CategoryNode[]> {
       name: true,
       parentId: true,
       isLeaf: true,
+      hsnCode: true,
       attributes: {
         where: { isActive: true },
         select: { attributeName: true, attributeLabel: true, attributeType: true, options: true },
@@ -116,6 +119,7 @@ async function loadCategories(tenantId: string): Promise<CategoryNode[]> {
     parentId: row.parentId,
     isLeaf: row.isLeaf,
     label: labelOf(row),
+    hsnCode: row.hsnCode,
     attributes: row.attributes.map((attribute) => ({
       name: attribute.attributeName,
       label: attribute.attributeLabel,
@@ -139,18 +143,89 @@ function describeCategories(categories: CategoryNode[]): string {
         return attribute.name;
       })
       .join('; ');
-    lines.push(`- ${category.label}${attributes ? `  [attributes: ${attributes}]` : ''}`);
+    const heading = hsnHeading(category.hsnCode);
+    lines.push(
+      `- ${category.label}${heading ? `  (HSN ${heading})` : ''}${attributes ? `  [attributes: ${attributes}]` : ''}`,
+    );
   }
   return lines.join('\n');
 }
+
+// --- HSN cross-check -------------------------------------------------------------
+
+/** "84183010" → "8418". Anything not starting with four digits ("HSN345", "") → null. */
+export function hsnHeading(code: string | null | undefined): string | null {
+  const compact = String(code ?? '').replace(/\s+/g, '');
+  return /^\d{4}/.test(compact) ? compact.slice(0, 4) : null;
+}
+
+/**
+ * Whether a category contradicts the HSN code the supplier printed for an item.
+ *
+ * The supplier's HSN is the one machine-readable statement of what a product
+ * is, so it catches confident misreadings of the shop's shorthand ("HT" read
+ * as home theatre on a hard-top deep freezer). The tenant's categories carry
+ * HSN codes only patchily, so this objects only when it has grounds: some
+ * category owns the item's heading and the choice is outside that family, or
+ * the chosen category's own heading is a different one. Returns the reason,
+ * or null when there is nothing to object to.
+ */
+export function hsnConflict(
+  category: CategoryNode | null,
+  itemHsn: string | null | undefined,
+  categories: CategoryNode[],
+): string | null {
+  const heading = hsnHeading(itemHsn);
+  if (!category || !heading) return null;
+  const byId = new Map(categories.map((c) => [c.id, c]));
+  const ancestorsOf = (node: CategoryNode): string[] => {
+    const ids: string[] = [];
+    let parentId = node.parentId;
+    for (let depth = 0; parentId && depth < 10; depth += 1) {
+      ids.push(parentId);
+      parentId = byId.get(parentId)?.parentId ?? null;
+    }
+    return ids;
+  };
+  // The chosen category, its parents and its sub-categories.
+  const family = new Set([category.id, ...ancestorsOf(category)]);
+  for (const other of categories) {
+    if (ancestorsOf(other).includes(category.id)) family.add(other.id);
+  }
+
+  const owners = categories.filter((c) => hsnHeading(c.hsnCode) === heading);
+  if (owners.some((owner) => family.has(owner.id))) return null;
+  const own = hsnHeading(category.hsnCode);
+  if (owners.length === 0) {
+    return own && own !== heading
+      ? `The supplier's HSN ${heading} does not match ${category.label} (HSN ${own}).`
+      : null;
+  }
+  // Name the top of each owning family, not every sub-category under it.
+  const ownerIds = new Set(owners.map((owner) => owner.id));
+  const tops = owners.filter((owner) => !ancestorsOf(owner).some((id) => ownerIds.has(id)));
+  return `The supplier's HSN ${heading} is for ${tops.map((t) => t.label).join(' or ')}, not ${category.label}.`;
+}
+
+/**
+ * Confidence given to an answer that still contradicts the HSN after a second
+ * look. At or below it a stored answer is not re-asked on the next import
+ * (it already was), but it stays flagged for a person.
+ */
+const HSN_CONFLICT_CONFIDENCE = 0.5;
 
 // --- Prompt ---------------------------------------------------------------------
 
 const SYSTEM_PROMPT = `You identify products from the shorthand an Indian retail shop writes in its own accounting books.
 
-The shop sells consumer electronics, home appliances, mobile phones and furniture. Each input is one line copied from the "Particulars" column of a Tally purchase register: the whole product description squeezed into a single cell by a shop employee, in no fixed format. Your job is to say what each one is.
+The shop sells consumer electronics, home appliances, mobile phones and furniture. Each input is one line copied from the "Particulars" column of a Tally purchase register: the whole product description squeezed into a single cell by a shop employee, in no fixed format. Some lines end with "[HSN 84183010]" — the GST tariff code the supplier printed on the bill for that item. Your job is to say what each one is.
 
 For every input, return one object with its index.
+
+HSN CODES
+- When a line carries an HSN code, its first four digits are the supplier's own statement of what the product is. They outrank anything you infer from the trade's abbreviations: if the name seems to say one thing and the HSN another, follow the HSN and say so in "note".
+- Allowed categories that have an HSN show it as "(HSN 8418)". An item whose HSN starts with that heading belongs in that category or one of its sub-categories.
+- Common headings: 8418 refrigerators and freezers (deep / chest freezers too); 8415 air conditioners; 8450 washing machines; 8528 televisions; 8517 mobile phones; 8518 speakers, sound bars, headphones, earbuds and microphones; 8519 / 8527 audio players and radios; 8509 mixer grinders and other motorised kitchen appliances; 8516 irons, geysers, kettles, induction cooktops, microwave ovens, room heaters and hair dryers; 8414 fans and kitchen chimneys; 8479 air coolers; 8421 water purifiers; 8507 batteries; 8504 inverters, UPS, stabilisers and chargers; 8471 laptops; 8452 sewing machines; 8510 trimmers and shavers; 7321 gas stoves; 9401 chairs and sofas; 9403 furniture, almirahs and wardrobes; 9404 mattresses.
 
 CATEGORY
 - "category_path" must be copied EXACTLY from the allowed category list, including the " > " separators. Choose the most specific entry that fits — prefer a child over its parent when the name makes the sub-type clear ("W/M- T80KMMB3Z" is a top loader, "FRONT LOAD" or "PX900H9SO4Z" a front loader).
@@ -168,10 +243,11 @@ BRAND
 
 PRODUCT-TYPE ABBREVIATIONS the trade uses
   W/M, WM = washing machine        REF = refrigerator          LED = LED television
-  MW, MWO = microwave oven         DF = deep freezer           HT = home theatre
+  MW, MWO = microwave oven         DF = deep freezer           HT = home theatre (but see below)
   JMG = juicer mixer grinder       MG = mixer grinder           SM = sewing machine
   SPK = speaker                    AC = air conditioner         ALMIRAH = steel wardrobe
   MOB = mobile phone               PBC = plastic base cover     HA = hand attachment
+  On a freezer line — DF, a model such as HFC-…, or an HSN of 8418 — "HT" means hard top, not home theatre: "HAIER HFC-500 DPW5 HT DF" is a Haier 500 L hard-top deep freezer.
 
 MODEL NUMBER
 - The manufacturer's model designation only, with the brand, the colour and any RAM/storage figures removed.
@@ -278,8 +354,17 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out;
 }
 
-async function askModel(names: string[], categoryList: string): Promise<ModelItem[]> {
-  const numbered = names.map((name, index) => `${index}. ${name}`).join('\n');
+async function askModel(
+  names: string[],
+  categoryList: string,
+  hsnOf: (name: string) => string | undefined,
+): Promise<ModelItem[]> {
+  const numbered = names
+    .map((name, index) => {
+      const hsn = hsnOf(name);
+      return `${index}. ${name}${hsn ? `  [HSN ${hsn}]` : ''}`;
+    })
+    .join('\n');
   const response = await openai().chat.completions.create({
     model: appConfig.statements.model,
     temperature: 0,
@@ -407,6 +492,13 @@ export const itemClassifier = {
       if (key && !byKey.has(key)) byKey.set(key, String(name).replace(/\s+/g, ' ').trim());
     }
     const keys = [...byKey.keys()];
+    // The sheet's HSN code for each name, keyed the same way.
+    const hsnByKey = new Map<string, string>();
+    for (const [name, code] of Object.entries(request.hsnCodes ?? {})) {
+      const key = itemNameKey(name);
+      const value = String(code ?? '').trim();
+      if (key && value && !hsnByKey.has(key)) hsnByKey.set(key, value);
+    }
     if (keys.length === 0) {
       return {
         classifications: [],
@@ -440,6 +532,15 @@ export const itemClassifier = {
       // A correction made by hand always stands, even on a refresh.
       if (request.refresh && row.decidedBy !== 'user') continue;
       const category = row.categoryId ? categoryById.get(row.categoryId) ?? null : null;
+      const confidence = Number(row.confidence);
+      // Only a plain model answer is checked: a person's choice stands, and a
+      // "web" answer was already settled against this HSN.
+      const hsnMismatch =
+        row.decidedBy === 'ai' ? hsnConflict(category, hsnByKey.get(row.nameKey), categories) : null;
+      // A stored answer the bill's HSN contradicts gets one second look. One
+      // that already had it was stored at the capped confidence, so it is not
+      // asked about again — it just stays flagged.
+      if (hsnMismatch && confidence > HSN_CONFLICT_CONFIDENCE && classifierEnabled()) continue;
       results.set(row.nameKey, {
         rawName: row.rawName,
         nameKey: row.nameKey,
@@ -450,12 +551,14 @@ export const itemClassifier = {
         color: row.color,
         attributes: (row.attributes ?? {}) as Record<string, string>,
         isDemoUnit: row.isDemoUnit,
-        confidence: Number(row.confidence),
+        confidence,
         decidedBy: row.decidedBy === 'user' ? 'user' : 'cache',
         suggestedCategory: null,
         note: null,
+        hsnMismatch,
       });
     }
+    const fromCache = results.size;
 
     const pending = keys.filter((key) => !results.has(key));
     let error: string | undefined;
@@ -474,14 +577,17 @@ export const itemClassifier = {
       const answers = await mapLimit(batches, CONCURRENCY, async (batch) => {
         const names = batch.map((key) => byKey.get(key)!);
         try {
-          return { batch, items: await askModel(names, categoryList) };
+          return { batch, items: await askModel(names, categoryList, (name) => hsnByKey.get(itemNameKey(name))) };
         } catch (cause) {
           console.warn('[purchase-import] item classification failed:', cause);
           return { batch, items: null, cause };
         }
       });
 
-      const toStore: ItemClassification[] = [];
+      // Keyed by name, so an answer revised by the web search is stored once.
+      const toStore = new Map<string, ItemClassification>();
+      /** Names a web search settled against the bill's HSN; stored as "web". */
+      const settledByWeb = new Set<string>();
       for (const answer of answers) {
         if (!answer.items) {
           error ??=
@@ -538,41 +644,78 @@ export const itemClassifier = {
                 : !category && !suggestion
                   ? 'No category could be worked out from this name.'
                   : null,
+            hsnMismatch: hsnConflict(category, hsnByKey.get(key), categories),
           };
           results.set(key, classification);
           // Only answers that settled on a category are worth remembering;
           // a suggestion becomes storable once the category exists.
-          if (classification.categoryId) toStore.push(classification);
+          if (classification.categoryId) toStore.set(key, classification);
           fromModel += 1;
         });
       }
 
       // Whatever the model could not place, search for. A name that is only
       // a model code is the case it reads worst and a search engine reads
-      // best, and it is a handful of items, not the whole sheet.
-      const unplaced = [...results.values()].filter(
-        (item) => !item.categoryId && item.decidedBy === 'ai' && !item.suggestedCategory,
+      // best, and it is a handful of items, not the whole sheet. So is an
+      // answer the supplier's HSN contradicts: "HT DF" read as a home theatre
+      // when the bill says 8418, refrigerators and freezers.
+      const toSearch = [...results.values()].filter(
+        (item) =>
+          item.decidedBy === 'ai' && (item.hsnMismatch || (!item.categoryId && !item.suggestedCategory)),
       );
-      if (unplaced.length > 0) {
+      if (toSearch.length > 0) {
         const paths = categories.map((category) => category.label);
-        await mapLimit(unplaced, CONCURRENCY, async (item) => {
+        await mapLimit(toSearch, CONCURRENCY, async (item) => {
+          const contradicted = item.hsnMismatch ?? null;
           try {
             const found = await identifyProductByWebSearch({
               rawName: item.rawName,
               brand: item.brand || null,
               modelNumber: item.modelNumber === item.rawName ? null : item.modelNumber,
               categoryPaths: paths,
+              hsnCode: hsnByKey.get(item.nameKey) ?? null,
+              doubt: contradicted,
             });
             const category = found.categoryPath
               ? categoryByLabel.get(found.categoryPath.toLowerCase().replace(/\s*>\s*/g, ' > ')) ?? null
               : null;
+            if (contradicted) {
+              if (category) {
+                // Given the bill's HSN, the search's answer stands — even
+                // where the tenant's own category HSNs disagree with it.
+                const changed = category.id !== item.categoryId;
+                if (changed) {
+                  const allowed = new Set(category.attributes.map((attribute) => attribute.name));
+                  item.attributes = Object.fromEntries(
+                    Object.entries(item.attributes).filter(([name]) => allowed.has(name)),
+                  );
+                }
+                item.categoryId = category.id;
+                item.categoryLabel = category.label;
+                item.suggestedCategory = null;
+                item.hsnMismatch = null;
+                // Changed from the first reading: still worth a glance.
+                item.confidence = changed ? 0.7 : Math.max(item.confidence, 0.8);
+                item.note = changed
+                  ? found.note ?? `Identified from the web as ${found.productType ?? category.name}.`
+                  : null;
+                settledByWeb.add(item.nameKey);
+                toStore.set(item.nameKey, item);
+              } else {
+                // The web could not settle it either: keep the answer, flagged,
+                // at a confidence that stops it being asked about again.
+                item.confidence = Math.min(item.confidence, HSN_CONFLICT_CONFIDENCE);
+                if (found.productType) item.note = `The web says this is a ${found.productType}.`;
+              }
+              return;
+            }
             if (category) {
               item.categoryId = category.id;
               item.categoryLabel = category.label;
               // Found, not deduced: still worth a glance before it is kept.
               item.confidence = Math.max(item.confidence, 0.7);
               item.note = found.note ?? `Identified from the web as ${found.productType ?? category.name}.`;
-              toStore.push(item);
+              toStore.set(item.nameKey, item);
             } else if (found.productType) {
               // Known product, nowhere to put it: that is a category to add.
               item.suggestedCategory = { name: titleCase(found.productType).slice(0, 100), parentName: null };
@@ -582,11 +725,12 @@ export const itemClassifier = {
             }
           } catch (cause) {
             console.warn('[purchase-import] web identification failed:', cause);
+            if (contradicted) item.confidence = Math.min(item.confidence, HSN_CONFLICT_CONFIDENCE);
           }
         });
       }
 
-      await this.remember(toStore, ctx);
+      await this.remember([...toStore.values()], ctx, settledByWeb);
     }
 
     // Categories the classifier asked for that the tenant does not have.
@@ -616,7 +760,7 @@ export const itemClassifier = {
 
     return {
       classifications: keys.map((key) => results.get(key)!),
-      fromCache: cached.length,
+      fromCache,
       fromModel,
       suggestedCategories: [...suggestions.values()]
         .map(({ parents, ...entry }) => entry)
@@ -627,7 +771,11 @@ export const itemClassifier = {
   },
 
   /** Store classifications, leaving anything a person decided untouched. */
-  async remember(classifications: ItemClassification[], ctx: ClassifierContext): Promise<void> {
+  async remember(
+    classifications: ItemClassification[],
+    ctx: ClassifierContext,
+    settledByWeb: ReadonlySet<string> = new Set(),
+  ): Promise<void> {
     for (const classification of classifications) {
       const data = {
         rawName: classification.rawName.slice(0, 300),
@@ -638,7 +786,8 @@ export const itemClassifier = {
         attributes: classification.attributes,
         isDemoUnit: classification.isDemoUnit,
         confidence: classification.confidence,
-        decidedBy: classification.decidedBy === 'user' ? 'user' : 'ai',
+        decidedBy:
+          classification.decidedBy === 'user' ? 'user' : settledByWeb.has(classification.nameKey) ? 'web' : 'ai',
       };
       try {
         // A stored decision made by a person outranks anything a later run

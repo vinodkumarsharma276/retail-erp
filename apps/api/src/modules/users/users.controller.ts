@@ -76,6 +76,9 @@ export const usersController = {
       if (message === 'Username already exists') {
         return sendError(reply, message, 409);
       }
+      if (message.startsWith('Role ') && message.endsWith(' not found')) {
+        return sendError(reply, message, 400);
+      }
       return sendError(reply, message, 500);
     }
   },
@@ -87,7 +90,6 @@ export const usersController = {
         fullName?: string;
         email?: string | null;
         phone?: string;
-        role?: string;
         isMobileOnly?: boolean;
         isActive?: boolean;
       };

@@ -58,10 +58,15 @@ export const distributorProductsQuerySchema = z.object({
   dateTo: z.string().optional(),
 });
 
+const PAYMENT_MODES = ['cash', 'credit_card', 'debit_card', 'upi', 'bank_transfer', 'cheque'] as const;
+const paymentModeSchema = z.enum(PAYMENT_MODES, {
+  errorMap: () => ({ message: `Payment mode must be one of: ${PAYMENT_MODES.join(', ')}` }),
+});
+
 /** One part of a payment: what was handed over, and how. */
 const tenderSchema = z.object({
   amount: z.number().positive('Each amount must be a positive number'),
-  paymentMode: z.string().min(1, 'Payment mode is required'),
+  paymentMode: paymentModeSchema,
   referenceNumber: z.string().max(100).nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
 });
@@ -77,7 +82,7 @@ export const lumpsumPaymentSchema = z
   .object({
     tenders: z.array(tenderSchema).min(1).max(10, 'At most 10 parts to one payment').optional(),
     amount: z.number().positive('Amount must be a positive number').optional(),
-    paymentMode: z.string().min(1).optional(),
+    paymentMode: paymentModeSchema.optional(),
     paymentDate: z.string().min(1, 'Payment date is required'),
     referenceNumber: z.string().max(100).optional(),
     notes: z.string().optional(),

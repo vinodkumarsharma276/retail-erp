@@ -1,6 +1,6 @@
-import { Fragment, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Database, Globe, Loader2, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
-import type { ItemClassification } from '@retailerp/shared-types';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import type { ClassifyItemsResponse, ItemClassification } from '@retailerp/shared-types';
 import { formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { cn } from '../../lib/utils';
 import { itemNameKey } from '../../lib/tally-import';
@@ -40,6 +40,8 @@ export interface IdentifyInvoice {
 
 export interface IdentifyResult {
   classifications: ItemClassification[];
+  /** Open the review on this one invoice, rather than on the whole sheet. */
+  focus?: { supplier: string; invoiceNumber: string };
 }
 
 interface Props {
@@ -65,6 +67,8 @@ interface Props {
    * "TRIVENI GT3D-PF" into a brand and a model — and that refinement stands.
    */
   modelFromSheet?: boolean;
+  /** HSN code per item name, when the sheet has an HSN column. */
+  hsnCodes?: Record<string, string>;
   onBack: () => void;
   onContinue: (result: IdentifyResult) => void;
   continuing: boolean;
@@ -86,9 +90,21 @@ type Edited = Record<
  */
 const LOW_CONFIDENCE = 0.75;
 
+/**
+ * Invoices drawn per page of the table. A seven-month sheet is 600+ invoices
+ * and thousands of rows of inputs; drawing them all made every click on the
+ * page wait for the browser to lay the whole table out again.
+ */
+const INVOICES_PER_PAGE = 50;
+
 /** Whether a make is known. Required: every unit is stored under one. */
 function hasBrand(item: ItemClassification): boolean {
   return item.brand.trim().length > 0;
+}
+
+/** A machine answer worth a person's glance: a shaky guess, or one the bill's HSN contradicts. */
+function isUnsure(item: ItemClassification): boolean {
+  return (item.decidedBy === 'ai' && item.confidence <= LOW_CONFIDENCE) || Boolean(item.hsnMismatch);
 }
 
 /**
@@ -108,17 +124,14 @@ export function ItemIdentifyStep(props: Props) {
     props.modelFromSheet === true || modelFoundInName(item);
   const [refreshToken, setRefreshToken] = useState(0);
   const [forceReask, setForceReask] = useState(false);
-  const classify = useClassifyItemsQuery(props.itemNames, { refreshToken, forceReask });
+  const classify = useClassifyItemsQuery(props.itemNames, { refreshToken, forceReask, hsnCodes: props.hsnCodes });
   const saveCorrections = useSaveClassificationsMutation();
   const lookup = useLookupItemMutation();
   const forget = useForgetClassificationsMutation();
-  const createCategory = useCreateCategoryMutation();
 
   const [edited, setEdited] = useState<Edited>({});
-  const [approved, setApproved] = useState<Record<string, boolean>>({});
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
   const [onlyProblems, setOnlyProblems] = useState(false);
+  const [shownInvoices, setShownInvoices] = useState(INVOICES_PER_PAGE);
   /** The row a web lookup is running for, and what each lookup reported. */
   const [lookingUp, setLookingUp] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<string | null>(null);
@@ -140,10 +153,10 @@ export function ItemIdentifyStep(props: Props) {
    * what is wanted after new categories are added, when only the items that
    * had nowhere to go need looking at again.
    */
-  const recheck = () => {
+  const recheck = useCallback(() => {
     setForceReask(false);
     setRefreshToken((token) => token + 1);
-  };
+  }, []);
 
   /** An item as it now stands, with any correction applied. */
   const resolve = (item: ItemClassification): ItemClassification => {
@@ -158,6 +171,8 @@ export function ItemIdentifyStep(props: Props) {
         change.categoryId !== undefined
           ? props.categoryOptions.find((option) => option.id === change.categoryId)?.label ?? null
           : item.categoryLabel,
+      // A category picked by hand answers the HSN doubt.
+      hsnMismatch: change.categoryId !== undefined ? null : item.hsnMismatch,
     };
   };
 
@@ -178,7 +193,7 @@ export function ItemIdentifyStep(props: Props) {
       if (!hasModel(item)) noModel += 1;
       if (item.categoryId && hasBrand(item) && hasModel(item)) {
         ready += 1;
-        if (item.decidedBy === 'ai' && item.confidence <= LOW_CONFIDENCE) lowConfidence += 1;
+        if (isUnsure(item)) lowConfidence += 1;
       }
       if (item.isDemoUnit) demo += 1;
     }
@@ -201,10 +216,7 @@ export function ItemIdentifyStep(props: Props) {
 
   /** An item still wanting a person: no category, make, model, or a shaky guess. */
   const needsAttention = (item: ItemClassification) =>
-    !item.categoryId ||
-    !hasBrand(item) ||
-    !hasModel(item) ||
-    (item.decidedBy === 'ai' && item.confidence <= LOW_CONFIDENCE);
+    !item.categoryId || !hasBrand(item) || !hasModel(item) || isUnsure(item);
 
   /** The item names the table should show at all. */
   const visibleKeys = useMemo(() => {
@@ -225,8 +237,12 @@ export function ItemIdentifyStep(props: Props) {
       ),
     [props.invoices, visibleKeys],
   );
-  const change = (nameKey: string, patch: Edited[string]) =>
-    setEdited((current) => ({ ...current, [nameKey]: { ...current[nameKey], ...patch } }));
+  const pagedInvoices = useMemo(() => visibleInvoices.slice(0, shownInvoices), [visibleInvoices, shownInvoices]);
+  const change = useCallback(
+    (nameKey: string, patch: Edited[string]) =>
+      setEdited((current) => ({ ...current, [nameKey]: { ...current[nameKey], ...patch } })),
+    [],
+  );
 
   /**
    * Drop the stored answer for this name and work it out again.
@@ -304,37 +320,25 @@ export function ItemIdentifyStep(props: Props) {
     );
   };
 
-  /** Create the categories ticked for approval, then re-identify. */
-  const createApproved = async () => {
-    const wanted = suggestions.filter((suggestion) => approved[suggestion.name]);
-    if (wanted.length === 0) return;
-    setCreating(true);
-    setCreateError(null);
-    try {
-      for (const suggestion of wanted) {
-        const parent = suggestion.parentName
-          ? props.topLevelCategories.find(
-              (category) => category.name.toLowerCase() === suggestion.parentName!.toLowerCase(),
-            )
-          : undefined;
-        await createCategory.mutateAsync({
-          name: suggestion.name,
-          // A new category added here holds products directly.
-          isLeaf: true,
-          parentId: parent?.id ?? null,
-        });
-      }
-      setApproved({});
-      recheck();
-    } catch (error) {
-      const e = error as { response?: { data?: { error?: string } }; message?: string };
-      setCreateError(e?.response?.data?.error ?? e?.message ?? 'Could not create the categories.');
-    } finally {
-      setCreating(false);
-    }
-  };
+  /**
+   * The row callbacks, kept the same object across renders so a memoised row
+   * re-renders only when its own item changes. Typing in one row's brand must
+   * not redraw every other line of a sheet with thousands of them.
+   */
+  const latest = useRef({ reaskOne, findDetails });
+  useEffect(() => {
+    latest.current = { reaskOne, findDetails };
+  });
+  const rowActions = useMemo<RowActions>(
+    () => ({
+      change,
+      reaskOne: (item) => latest.current.reaskOne(item),
+      findDetails: (item) => latest.current.findDetails(item),
+    }),
+    [change],
+  );
 
-  const continueOn = async () => {
+  const continueOn = async (focus?: IdentifyResult['focus']) => {
     // Keep every correction so these names come back right next time.
     const corrections = resolved.filter((item) => edited[item.nameKey] && item.categoryId);
     if (corrections.length > 0) {
@@ -355,8 +359,17 @@ export function ItemIdentifyStep(props: Props) {
         // Not worth stopping the import over; the choice still applies to it.
       }
     }
-    props.onContinue({ classifications: resolved });
+    props.onContinue({ classifications: resolved, focus });
   };
+  // Stable for the memoised invoice headings, always calling the latest version.
+  const continueRef = useRef(continueOn);
+  useEffect(() => {
+    continueRef.current = continueOn;
+  });
+  const reviewInvoice = useCallback(
+    (invoice: IdentifyInvoice) => continueRef.current({ supplier: invoice.supplier, invoiceNumber: invoice.invoiceNumber }),
+    [],
+  );
 
   if (classify.isPending) {
     return (
@@ -395,9 +408,11 @@ export function ItemIdentifyStep(props: Props) {
   }
 
 // A missing category stops the import, because a product has nowhere to go
-// without one. A missing model does not: the unit is real, it was bought,
-// and the gap is carried onto the product list to be filled in later.
-  const blocked = counts.noCategory > 0 || counts.noBrand > 0;
+// without one — but only that product's invoices: the rest of the sheet can
+// go ahead, and the unfinished ones are fixed on the next screen. A missing
+// model blocks nothing: the unit is real, and the gap is carried onto the
+// product list to be filled in later.
+  const unfinished = counts.noCategory > 0 || counts.noBrand > 0;
 
   return (
     <div className="space-y-5">
@@ -432,51 +447,11 @@ export function ItemIdentifyStep(props: Props) {
       )}
 
       {suggestions.length > 0 && (
-        <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
-          <div>
-            <p className="text-sm font-medium">
-              {suggestions.length} product type{suggestions.length === 1 ? '' : 's'} in this sheet have no category yet
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Tick the ones to add to your categories. Nothing is created until you press Add.
-            </p>
-          </div>
-          <ul className="space-y-2">
-            {suggestions.map((suggestion) => (
-              <li key={suggestion.name} className="flex items-start gap-3 text-sm">
-                <input
-                  type="checkbox"
-                  id={`new-cat-${suggestion.name}`}
-                  checked={Boolean(approved[suggestion.name])}
-                  onChange={(event) =>
-                    setApproved((current) => ({ ...current, [suggestion.name]: event.target.checked }))
-                  }
-                  className="mt-1 h-4 w-4 rounded border-border"
-                />
-                <label htmlFor={`new-cat-${suggestion.name}`} className="cursor-pointer">
-                  <span className="font-medium">{suggestion.name}</span>
-                  {suggestion.parentName && (
-                    <span className="text-muted-foreground"> under {suggestion.parentName}</span>
-                  )}
-                  <span className="text-muted-foreground">
-                    {' '}
-                    — {suggestion.items} item{suggestion.items === 1 ? '' : 's'}
-                  </span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">{suggestion.examples.join(', ')}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          {createError && <p className="text-sm text-destructive">{createError}</p>}
-          <Button
-            size="sm"
-            onClick={createApproved}
-            loading={creating}
-            disabled={!Object.values(approved).some(Boolean)}
-          >
-            Add the ticked categories
-          </Button>
-        </div>
+        <NewCategoriesPanel
+          suggestions={suggestions}
+          topLevelCategories={props.topLevelCategories}
+          onCreated={recheck}
+        />
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -487,15 +462,21 @@ export function ItemIdentifyStep(props: Props) {
           {' · '}
           {resolved.length} distinct product{resolved.length === 1 ? '' : 's'} to identify
         </p>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={onlyProblems}
-            onChange={(event) => setOnlyProblems(event.target.checked)}
-            className="h-4 w-4 rounded border-border"
-          />
-          Only those needing attention
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={onlyProblems}
+              onChange={(event) => setOnlyProblems(event.target.checked)}
+              className="h-4 w-4 rounded border-border"
+            />
+            Only those needing attention
+          </label>
+          {/* Also at the foot of the table; on a long sheet that is a long scroll away. */}
+          <Button size="sm" onClick={() => continueOn()} loading={props.continuing || saveCorrections.isPending}>
+            Check the invoices
+          </Button>
+        </div>
       </div>
 
       {/* One table, with each invoice announced by a heading row. Separate
@@ -514,152 +495,33 @@ export function ItemIdentifyStep(props: Props) {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {visibleInvoices.map((invoice) => (
+            {pagedInvoices.map((invoice, index) => (
               <Fragment key={invoice.key}>
-                <tr className="border-t-2 border-border bg-muted/40">
-                  <td colSpan={7} className="px-3 py-2.5">
-                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-                      <span>
-                        <span className="font-medium">{invoice.supplier || '(no supplier named)'}</span>
-                        <span className="ml-2 font-mono text-xs text-muted-foreground">{invoice.invoiceNumber}</span>
-                        {invoice.voucherNumber && (
-                          <span className="ml-2 text-xs text-muted-foreground">bill {invoice.voucherNumber}</span>
-                        )}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {/^\d{4}-\d{2}-\d{2}$/.test(invoice.date) ? formatDateIN(invoice.date) : invoice.date}
-                        {' · '}
-                        {invoice.lines.length} line{invoice.lines.length === 1 ? '' : 's'}
-                        {' · '}
-                        {invoice.units} unit{invoice.units === 1 ? '' : 's'}
-                        {invoice.amount > 0 && <> · {formatINR(invoice.amount)}</>}
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-                {invoice.lines
-                  .filter((line) => visibleKeys.has(itemNameKey(line.itemName)))
-                  .map((line) => {
-                    const item = resolvedByKey.get(itemNameKey(line.itemName));
+                <InvoiceHeaderRow
+                  invoice={invoice}
+                  first={index === 0}
+                  onReview={reviewInvoice}
+                  busy={props.continuing}
+                />
+                {invoice.lines.map((line) => {
+                    const nameKey = itemNameKey(line.itemName);
+                    if (!visibleKeys.has(nameKey)) return null;
+                    const item = resolvedByKey.get(nameKey);
                     if (!item) return null;
-                    const units = line.quantity;
-                    const unsure = item.decidedBy === 'ai' && item.confidence <= LOW_CONFIDENCE;
                     return (
-                <tr key={`${invoice.key}-${line.rowNumber}`} className={cn(!item.categoryId && 'bg-destructive/5')}>
-                  <td className="max-w-[22rem] px-3 py-2 align-top">
-                    <p className="font-medium leading-snug">{item.rawName}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {units} unit{units === 1 ? '' : 's'}
-                      {item.modelNumber && item.modelNumber !== item.rawName && <> · model {item.modelNumber}</>}
-                    </p>
-                    {item.note && <p className="mt-0.5 text-xs text-warning">{item.note}</p>}
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <Select
-                      value={item.categoryId ?? ''}
-                      onChange={(event) => change(item.nameKey, { categoryId: event.target.value || null })}
-                      className={cn('min-w-[13rem]', !item.categoryId && 'border-destructive')}
-                    >
-                      <option value="">Choose a category…</option>
-                      {props.categoryOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </Select>
-                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                      {item.decidedBy === 'user' && <Badge tone="neutral">Your choice</Badge>}
-                      {item.decidedBy === 'cache' && <Badge tone="neutral">From an earlier import</Badge>}
-                      {edited[item.nameKey]?.categoryId !== undefined && <Badge tone="neutral">Changed</Badge>}
-                      {unsure && <Badge tone="warning">Please check</Badge>}
-                      {/* A stored answer can be plainly wrong. Correcting it above is
-                          kept as your decision; this instead throws the stored one away
-                          so it is worked out afresh. */}
-                      {(item.decidedBy === 'cache' || item.decidedBy === 'user') && (
-                        <button
-                          type="button"
-                          onClick={() => reaskOne(item)}
-                          disabled={forgetting === item.nameKey}
-                          className="inline-flex items-center gap-1 text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50"
-                          title="Forget the stored answer and work this name out again"
-                        >
-                          <RotateCcw className={cn('h-3 w-3', forgetting === item.nameKey && 'animate-spin')} />
-                          Work out again
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <Input
-                      value={item.brand}
-                      onChange={(event) => change(item.nameKey, { brand: event.target.value })}
-                      className="min-w-[8rem]"
-                      placeholder="Brand"
-                    />
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <Input
-                      value={hasModel(item) ? item.modelNumber : ''}
-                      onChange={(event) => change(item.nameKey, { modelNumber: event.target.value })}
-                      className={cn('min-w-[9rem]', !hasModel(item) && 'border-warning')}
-                      placeholder="Model number"
-                    />
-                    {!hasModel(item) && (
-                      <p className="mt-1 text-xs text-warning">
-                        The sheet does not say — type it in to look the details up.
-                      </p>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <Input
-                      value={item.color ?? ''}
-                      onChange={(event) => change(item.nameKey, { color: event.target.value || null })}
-                      className="min-w-[8rem]"
-                      placeholder="—"
-                    />
-                  </td>
-                  <td className="px-3 py-2 text-center align-top">
-                    <input
-                      type="checkbox"
-                      checked={item.isDemoUnit}
-                      onChange={(event) => change(item.nameKey, { isDemoUnit: event.target.checked })}
-                      className="mt-2 h-4 w-4 rounded border-border"
-                      aria-label={`${item.rawName} is a display piece`}
-                    />
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => findDetails(item)}
-                      disabled={
-                        !item.categoryId || !hasBrand(item) || !hasModel(item) || lookingUp === item.nameKey
-                      }
-                      loading={lookingUp === item.nameKey}
-                      title={
-                        !hasModel(item)
-                          ? 'Enter the model number first'
-                          : !hasBrand(item)
-                            ? 'Enter the brand first'
-                            : !item.categoryId
-                              ? 'Choose a category first'
-                              : 'Search the web for this product’s details'
-                      }
-                    >
-                      <Globe className="mr-1 h-3 w-3" />
-                      Find details
-                    </Button>
-                    {Object.keys(item.attributes).length > 0 && (
-                      <p className="mt-1 max-w-[12rem] text-xs text-muted-foreground">
-                        {Object.entries(item.attributes).map(([k, v]) => `${k}: ${v}`).join(', ')}
-                      </p>
-                    )}
-                    {lookupNotes[item.nameKey] && (
-                      <p className="mt-1 max-w-[12rem] text-xs text-muted-foreground">{lookupNotes[item.nameKey]}</p>
-                    )}
-                  </td>
-                </tr>
-              );
+                      <IdentifyRow
+                        key={`${invoice.key}-${line.rowNumber}`}
+                        item={item}
+                        units={line.quantity}
+                        categoryOptions={props.categoryOptions}
+                        modelFromSheet={props.modelFromSheet === true}
+                        categoryChanged={edited[item.nameKey]?.categoryId !== undefined}
+                        forgetting={forgetting === item.nameKey}
+                        lookingUp={lookingUp === item.nameKey}
+                        lookupNote={lookupNotes[item.nameKey]}
+                        actions={rowActions}
+                      />
+                    );
                   })}
               </Fragment>
             ))}
@@ -675,25 +537,54 @@ export function ItemIdentifyStep(props: Props) {
         </table>
       </div>
 
+      {visibleInvoices.length > pagedInvoices.length && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="text-muted-foreground">
+            Showing {pagedInvoices.length} of {visibleInvoices.length} invoices.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShownInvoices((shown) => shown + INVOICES_PER_PAGE)}
+          >
+            Show {Math.min(INVOICES_PER_PAGE, visibleInvoices.length - pagedInvoices.length)} more
+          </Button>
+          <button
+            type="button"
+            onClick={() => setShownInvoices(visibleInvoices.length)}
+            className="text-xs text-muted-foreground underline hover:text-foreground"
+            title="Every invoice at once — the page gets slow on a large sheet"
+          >
+            Show all
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" onClick={props.onBack}>
           Back
         </Button>
-        <Button onClick={continueOn} loading={props.continuing || saveCorrections.isPending} disabled={blocked}>
+        <Button onClick={() => continueOn()} loading={props.continuing || saveCorrections.isPending}>
           Check the invoices
         </Button>
         {counts.noCategory > 0 && (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-warning">
             {counts.noCategory} item name{counts.noCategory === 1 ? '' : 's'} still need a category.
           </p>
         )}
         {counts.noBrand > 0 && (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-warning">
             {counts.noBrand} item name{counts.noBrand === 1 ? '' : 's'} still need a brand. Every unit is stored
             under its make, so this one is not guessed from the item name.
           </p>
         )}
-        {!blocked && counts.noModel > 0 && (
+        {unfinished && (
+          <p className="w-full text-xs text-muted-foreground">
+            You can carry on: the invoices with these items are listed with problems and can be completed on the
+            next screen, and every other invoice can be imported meanwhile.
+          </p>
+        )}
+        {!unfinished && counts.noModel > 0 && (
           <p className="text-sm text-muted-foreground">
             {counts.noModel} item{counts.noModel === 1 ? '' : 's'} have no model number. They will be imported and
             marked as needing one, so you can fill them in from the product list.
@@ -703,3 +594,317 @@ export function ItemIdentifyStep(props: Props) {
     </div>
   );
 }
+
+/**
+ * An invoice's heading in the table, and the gap that separates it from the
+ * invoice above. Memoised: it never changes while the step is open.
+ */
+const InvoiceHeaderRow = memo(function InvoiceHeaderRow({
+  invoice,
+  first,
+  onReview,
+  busy,
+}: {
+  invoice: IdentifyInvoice;
+  first: boolean;
+  /** Check just this invoice and open it on the review, where it is imported on its own. */
+  onReview: (invoice: IdentifyInvoice) => void;
+  busy: boolean;
+}) {
+  return (
+    <>
+      {!first && (
+        <tr aria-hidden className="bg-background">
+          <td colSpan={7} className="h-4 p-0" />
+        </tr>
+      )}
+      <tr className="bg-primary/10">
+        <td colSpan={7} className="border-l-4 border-l-primary px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <Receipt className="h-4 w-4 shrink-0 text-primary" />
+              <span className="text-[15px] font-semibold">{invoice.supplier || '(no supplier named)'}</span>
+              <span className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs">
+                {invoice.invoiceNumber}
+              </span>
+              {invoice.voucherNumber && (
+                <span className="text-xs text-muted-foreground">bill {invoice.voucherNumber}</span>
+              )}
+              {/* Beside the invoice number, so a wide table never scrolls it out of view. */}
+              <Button
+                size="xs"
+                className="ml-1 shadow-sm"
+                disabled={busy}
+                onClick={() => onReview(invoice)}
+                title="Check this invoice and open it on the review, where it can be imported on its own"
+              >
+                Review &amp; import <ArrowRight className="ml-1 h-3 w-3" />
+              </Button>
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {/^\d{4}-\d{2}-\d{2}$/.test(invoice.date) ? formatDateIN(invoice.date) : invoice.date}
+              {' · '}
+              {invoice.lines.length} line{invoice.lines.length === 1 ? '' : 's'}
+              {' · '}
+              {invoice.units} unit{invoice.units === 1 ? '' : 's'}
+              {invoice.amount > 0 && <> · {formatINR(invoice.amount)}</>}
+            </span>
+          </div>
+        </td>
+      </tr>
+    </>
+  );
+});
+
+interface RowActions {
+  change: (nameKey: string, patch: Edited[string]) => void;
+  reaskOne: (item: ItemClassification) => void;
+  findDetails: (item: ItemClassification) => void;
+}
+
+interface IdentifyRowProps {
+  item: ItemClassification;
+  units: number;
+  categoryOptions: Array<{ id: string; label: string }>;
+  modelFromSheet: boolean;
+  categoryChanged: boolean;
+  forgetting: boolean;
+  lookingUp: boolean;
+  lookupNote: string | undefined;
+  actions: RowActions;
+}
+
+/** One line of the sheet. Memoised: only lines whose item changed redraw. */
+const IdentifyRow = memo(function IdentifyRow({
+  item,
+  units,
+  categoryOptions,
+  modelFromSheet,
+  categoryChanged,
+  forgetting,
+  lookingUp,
+  lookupNote,
+  actions,
+}: IdentifyRowProps) {
+  const modelKnown = modelFromSheet || modelFoundInName(item);
+  const unsure = isUnsure(item);
+  return (
+    <tr className={cn(!item.categoryId && 'bg-destructive/5')}>
+      <td className="max-w-[22rem] border-l-4 border-l-primary/25 py-2 pl-6 pr-3 align-top">
+        <p className="text-[13px] font-medium leading-snug">{item.rawName}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {units} unit{units === 1 ? '' : 's'}
+          {item.modelNumber && item.modelNumber !== item.rawName && <> · model {item.modelNumber}</>}
+        </p>
+        {item.note && <p className="mt-0.5 text-xs text-warning">{item.note}</p>}
+        {item.hsnMismatch && <p className="mt-0.5 text-xs text-warning">{item.hsnMismatch}</p>}
+      </td>
+      <td className="px-3 py-2 align-top">
+        <Select
+          value={item.categoryId ?? ''}
+          onChange={(event) => actions.change(item.nameKey, { categoryId: event.target.value || null })}
+          className={cn('min-w-[13rem]', !item.categoryId && 'border-destructive')}
+        >
+          <option value="">Choose a category…</option>
+          {categoryOptions.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+        <div className="mt-1 flex flex-wrap items-center gap-1">
+          {item.decidedBy === 'user' && <Badge tone="neutral">Your choice</Badge>}
+          {item.decidedBy === 'cache' && <Badge tone="neutral">From an earlier import</Badge>}
+          {categoryChanged && <Badge tone="neutral">Changed</Badge>}
+          {unsure && <Badge tone="warning">Please check</Badge>}
+          {/* A stored answer can be plainly wrong. Correcting it above is
+              kept as your decision; this instead throws the stored one away
+              so it is worked out afresh. */}
+          {(item.decidedBy === 'cache' || item.decidedBy === 'user') && (
+            <button
+              type="button"
+              onClick={() => actions.reaskOne(item)}
+              disabled={forgetting}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50"
+              title="Forget the stored answer and work this name out again"
+            >
+              <RotateCcw className={cn('h-3 w-3', forgetting && 'animate-spin')} />
+              Work out again
+            </button>
+          )}
+        </div>
+      </td>
+      <td className="px-3 py-2 align-top">
+        <Input
+          value={item.brand}
+          onChange={(event) => actions.change(item.nameKey, { brand: event.target.value })}
+          className="min-w-[8rem]"
+          placeholder="Brand"
+        />
+      </td>
+      <td className="px-3 py-2 align-top">
+        <Input
+          value={modelKnown ? item.modelNumber : ''}
+          onChange={(event) => actions.change(item.nameKey, { modelNumber: event.target.value })}
+          className={cn('min-w-[9rem]', !modelKnown && 'border-warning')}
+          placeholder="Model number"
+        />
+        {!modelKnown && (
+          <p className="mt-1 text-xs text-warning">
+            The sheet does not say — type it in to look the details up.
+          </p>
+        )}
+      </td>
+      <td className="px-3 py-2 align-top">
+        <Input
+          value={item.color ?? ''}
+          onChange={(event) => actions.change(item.nameKey, { color: event.target.value || null })}
+          className="min-w-[8rem]"
+          placeholder="—"
+        />
+      </td>
+      <td className="px-3 py-2 text-center align-top">
+        <input
+          type="checkbox"
+          checked={item.isDemoUnit}
+          onChange={(event) => actions.change(item.nameKey, { isDemoUnit: event.target.checked })}
+          className="mt-2 h-4 w-4 rounded border-border"
+          aria-label={`${item.rawName} is a display piece`}
+        />
+      </td>
+      <td className="px-3 py-2 align-top">
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => actions.findDetails(item)}
+          disabled={
+            !item.categoryId || !hasBrand(item) || !modelKnown || lookingUp
+          }
+          loading={lookingUp}
+          title={
+            !modelKnown
+              ? 'Enter the model number first'
+              : !hasBrand(item)
+                ? 'Enter the brand first'
+                : !item.categoryId
+                  ? 'Choose a category first'
+                  : 'Search the web for this product’s details'
+          }
+        >
+          <Globe className="mr-1 h-3 w-3" />
+          Find details
+        </Button>
+        {Object.keys(item.attributes).length > 0 && (
+          <p className="mt-1 max-w-[12rem] text-xs text-muted-foreground">
+            {Object.entries(item.attributes).map(([k, v]) => `${k}: ${v}`).join(', ')}
+          </p>
+        )}
+        {lookupNote && (
+          <p className="mt-1 max-w-[12rem] text-xs text-muted-foreground">{lookupNote}</p>
+        )}
+      </td>
+    </tr>
+  );
+});
+
+interface NewCategoriesPanelProps {
+  suggestions: ClassifyItemsResponse['suggestedCategories'];
+  topLevelCategories: Array<{ id: string; name: string }>;
+  /** Called once the ticked categories exist, to re-identify the items. */
+  onCreated: () => void;
+}
+
+/**
+ * Product types the classifier found no category for.
+ *
+ * Its ticks are its own state: held in the step, every tick redrew the whole
+ * item table — thousands of rows on a seven-month sheet — and took seconds.
+ */
+const NewCategoriesPanel = memo(function NewCategoriesPanel({
+  suggestions,
+  topLevelCategories,
+  onCreated,
+}: NewCategoriesPanelProps) {
+  const createCategory = useCreateCategoryMutation();
+  const [approved, setApproved] = useState<Record<string, boolean>>({});
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  /** Create the categories ticked for approval, then re-identify. */
+  const createApproved = async () => {
+    const wanted = suggestions.filter((suggestion) => approved[suggestion.name]);
+    if (wanted.length === 0) return;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      for (const suggestion of wanted) {
+        const parent = suggestion.parentName
+          ? topLevelCategories.find(
+              (category) => category.name.toLowerCase() === suggestion.parentName!.toLowerCase(),
+            )
+          : undefined;
+        await createCategory.mutateAsync({
+          name: suggestion.name,
+          // A new category added here holds products directly.
+          isLeaf: true,
+          parentId: parent?.id ?? null,
+        });
+      }
+      setApproved({});
+      onCreated();
+    } catch (error) {
+      const e = error as { response?: { data?: { error?: string } }; message?: string };
+      setCreateError(e?.response?.data?.error ?? e?.message ?? 'Could not create the categories.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+      <div>
+        <p className="text-sm font-medium">
+          {suggestions.length} product type{suggestions.length === 1 ? '' : 's'} in this sheet have no category yet
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Tick the ones to add to your categories. Nothing is created until you press Add.
+        </p>
+      </div>
+      <ul className="space-y-2">
+        {suggestions.map((suggestion) => (
+          <li key={suggestion.name} className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              id={`new-cat-${suggestion.name}`}
+              checked={Boolean(approved[suggestion.name])}
+              onChange={(event) =>
+                setApproved((current) => ({ ...current, [suggestion.name]: event.target.checked }))
+              }
+              className="mt-1 h-4 w-4 rounded border-border"
+            />
+            <label htmlFor={`new-cat-${suggestion.name}`} className="cursor-pointer">
+              <span className="font-medium">{suggestion.name}</span>
+              {suggestion.parentName && (
+                <span className="text-muted-foreground"> under {suggestion.parentName}</span>
+              )}
+              <span className="text-muted-foreground">
+                {' '}
+                — {suggestion.items} item{suggestion.items === 1 ? '' : 's'}
+              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{suggestion.examples.join(', ')}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      {createError && <p className="text-sm text-destructive">{createError}</p>}
+      <Button
+        size="sm"
+        onClick={createApproved}
+        loading={creating}
+        disabled={!Object.values(approved).some(Boolean)}
+      >
+        Add the ticked categories
+      </Button>
+    </div>
+  );
+});

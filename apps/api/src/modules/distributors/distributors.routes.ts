@@ -73,8 +73,8 @@ export async function distributorRoutes(app: FastifyInstance) {
   // Get products from this distributor
   app.get('/:id/products', { preHandler: [authenticate, requirePermission('distributors.detail')] }, distributorsController.getProducts as any);
 
-  // Record lumpsum payment for this distributor. Shop-scoped so money beyond the open bills can be
-  // kept as an advance for the shop in the header.
+  // Record lumpsum payment for this distributor. Shop-scoped: with one shop in the header only
+  // that shop's bills are paid and any excess is kept as its advance; "All Shops" pays every shop.
   app.post('/:id/payments', {
     preHandler: [authenticate, shopScope, requirePermission('purchases.record_payment'), validate(lumpsumPaymentSchema)],
   }, distributorsController.recordLumpsumPayment as any);

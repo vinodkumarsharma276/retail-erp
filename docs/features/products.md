@@ -116,7 +116,10 @@ as strings; UI code converts for arithmetic/formatting.
   its name and retains an otherwise unregistered create branch.
 - List stores filters in URL parameters (`rootCategoryId`, `subCategoryId`, `statusFilter`,
   `searchText`, dates, page), debounces search and uses the common DataTable.
-- Grouped rows show missing pricing/details, expandable physical units and a unit picker
+- Grouped rows show missing pricing/details, expandable physical units and a unit picker.
+  A unit counts under "specifications to fill in" when it has no specification attributes
+  **or** lacks a required, non-checkbox attribute of its category (brand and IMEIs excluded;
+  computed at read time, 2026-11-15, so filling the field clears it)
   before selling/transferring. All Shops adds shop context.
 - Detail requests history even when the caller lacks its separate permission. Server
   denial remains authoritative; a permission-restricted timeline is not proof of no history.

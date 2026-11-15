@@ -48,7 +48,7 @@ const FIELD_LABELS: Record<string, string> = {
   paymentTerms: 'Payment terms',
   creditLimit: 'Credit limit',
 };
-import { duplicateFieldLabel } from '@retailerp/shared-utils';
+import { describeGstin, duplicateFieldLabel } from '@retailerp/shared-utils';
 import { Link } from 'react-router-dom';
 
 // ---------------------------------------------------------------------------
@@ -236,6 +236,8 @@ export function DistributorForm({
 
   const watchedIdentity = watch(['companyName', 'phone', 'gstNumber', 'panNumber']);
   const identityKey = watchedIdentity.join('|');
+  const watchedPan = watchedIdentity[3];
+  const derivedPan = describeGstin(watchedIdentity[2])?.pan ?? null;
   // Change any of the four and the last answer no longer applies.
   useEffect(() => {
     setDismissedSimilar(false);
@@ -574,11 +576,16 @@ export function DistributorForm({
                   message: 'Enter a valid 10-character PAN number',
                 },
               })}
-              placeholder="e.g. AAAAA1234A"
+              placeholder={derivedPan ? `${derivedPan} (from GSTIN)` : 'e.g. AAAAA1234A'}
               className={upperInputClass(errors.panNumber)}
             />
-            {errors.panNumber && (
+            {errors.panNumber ? (
               <p className="mt-1 text-xs text-destructive">{errors.panNumber.message}</p>
+            ) : (
+              derivedPan &&
+              !watchedPan?.trim() && (
+                <p className="mt-1 text-xs text-muted-foreground">Left blank, the PAN in the GSTIN is saved.</p>
+              )
             )}
           </div>
         </div>

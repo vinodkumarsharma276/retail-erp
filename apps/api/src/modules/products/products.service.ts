@@ -209,11 +209,25 @@ export const productsService = {
       }),
       prisma.productCategory.findMany({
         where: { id: { in: categoryIds } },
-        select: { id: true, name: true, slug: true, path: true },
+        select: {
+          id: true, name: true, slug: true, path: true,
+          // Required details, so a unit missing one counts as incomplete.
+          attributes: {
+            where: { isActive: true, isRequired: true, attributeType: { not: 'checkbox' } },
+            select: { attributeName: true },
+          },
+        },
       }),
     ]);
     const shopMap = new Map(shops.map((s) => [s.id, s]));
-    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    const categoryMap = new Map(categories.map(({ attributes: _required, ...c }) => [c.id, c]));
+    // The brand has its own column, and IMEIs are checked when stock arrives.
+    const requiredDetails = new Map(
+      categories.map((c) => [
+        c.id,
+        c.attributes.map((a) => a.attributeName).filter((name) => name !== 'brand' && name !== 'imeiNumbers'),
+      ]),
+    );
 
     // How many units of each group are still missing something. A sheet says
     // what was bought and little else, so these gaps are normal and need to
@@ -256,7 +270,10 @@ export const productsService = {
         const hasSpecs = Object.entries(attributes).some(
           ([k, v]) => !BOOKKEEPING.has(k) && v !== null && v !== undefined && v !== '',
         );
-        if (!hasSpecs) entry.specs += 1;
+        const missesRequired = (requiredDetails.get(unit.categoryId) ?? []).some(
+          (name) => attributes[name] === null || attributes[name] === undefined || String(attributes[name]).trim() === '',
+        );
+        if (!hasSpecs || missesRequired) entry.specs += 1;
         incomplete.set(key, entry);
       }
     }

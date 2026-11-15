@@ -3,6 +3,7 @@ import { MoreHorizontal } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button, type ButtonProps } from './button';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { Floating } from './floating';
 
 /**
  * Minimal dependency-free dropdown. Replaces the per-row button clusters
@@ -103,19 +104,21 @@ export function DropdownMenuContent({
   if (!open) return null;
 
   return (
-    <div
+    <Floating
       ref={contentRef}
+      anchor={triggerRef}
+      align={align}
       role="menu"
       className={cn(
-        'animate-scale-in absolute z-dropdown mt-1 min-w-[11rem] overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
+        'animate-scale-in min-w-[11rem] overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
         // Scale from the corner the menu is anchored to, so it reads as
         // growing out of the trigger rather than appearing beside it.
-        align === 'end' ? 'right-0 origin-top-right' : 'left-0 origin-top-left',
+        align === 'end' ? 'origin-top-right' : 'origin-top-left',
         className,
       )}
     >
       {children}
-    </div>
+    </Floating>
   );
 }
 

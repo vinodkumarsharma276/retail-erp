@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { Input, type InputProps } from './ui/input';
 import { cn } from '../lib/utils';
+import { Floating } from './ui/floating';
 
 type Props = Omit<InputProps, 'list' | 'type' | 'icon'> & {
   /** Values to offer, in the order to show them. */
@@ -37,6 +38,7 @@ export const SuggestInput = React.forwardRef<HTMLInputElement, Props>(function S
   ref,
 ) {
   const input = React.useRef<HTMLInputElement | null>(null);
+  const field = React.useRef<HTMLDivElement>(null);
   const listRef = React.useRef<HTMLUListElement>(null);
   const listId = React.useId();
   const [open, setOpen] = React.useState(false);
@@ -86,7 +88,7 @@ export const SuggestInput = React.forwardRef<HTMLInputElement, Props>(function S
   const showPanel = open && !disabled && (loading || shown.length > 0 || !!emptyText || (isNew && !!newHint));
 
   return (
-    <div className="relative">
+    <div ref={field} className="relative">
       <Input
         ref={setRefs}
         type="text"
@@ -148,8 +150,10 @@ export const SuggestInput = React.forwardRef<HTMLInputElement, Props>(function S
         {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ChevronDown className="h-3.5 w-3.5" />}
       </button>
       {showPanel && (
-        <div
-          className="absolute left-0 top-full z-50 mt-1 w-full min-w-[12rem] overflow-hidden rounded-md border border-border bg-card text-sm shadow-lg"
+        <Floating
+          anchor={field}
+          matchAnchorWidth
+          className="min-w-[12rem] overflow-hidden rounded-md border border-border bg-card text-sm shadow-lg"
           onMouseDown={(e) => e.preventDefault()}
         >
           {shown.length > 0 ? (
@@ -184,7 +188,7 @@ export const SuggestInput = React.forwardRef<HTMLInputElement, Props>(function S
             </p>
           )}
           {isNew && newHint && <p className="border-t px-2.5 py-1.5 text-xs text-muted-foreground">{newHint(query.trim())}</p>}
-        </div>
+        </Floating>
       )}
     </div>
   );

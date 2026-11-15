@@ -50,7 +50,8 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
 | Flutter foundation | Implemented: real tenant login, token refresh, secure session store, offline start, shop switching, permission/plan-gated module shell, theme, tests; Android build and device launch verified |
 | Flutter Customer Searching | First release implemented and Android-verified: encrypted cache, snapshot + delta + tombstone sync, background updates, online create/edit. Not release-ready (see open items) |
 | Other Flutter modules | Placeholders only ("Coming soon to the mobile app") |
-| Deployment | Not deployed. Phase 1 done and verified locally: portable Docker VM stack, production config guard, gated CI/CD, Pages config, Android release signing ([deployment and release](features/deployment-and-release.md)). Phase 2 (accounts, server, data copy, first release) waits on the owner |
+| Authentication & access | Implemented on API/web/Flutter; tenant `vn` has 19 real staff accounts locally (roles and shops in [authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)). A dedicated chat owns it from 2026-11-15 |
+| Deployment | Not deployed. Phase 1 done and verified locally ([deployment and release](features/deployment-and-release.md)). Phase 2: `retailerpai.com` active on Cloudflare; Oracle account created but the free server is blocked by Mumbai capacity — paused by the owner at runbook step 3 |
 
 ## Open cross-feature items
 
@@ -66,9 +67,9 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
   now handled by the hosted proxy; see its [handoff](mobile/customer-searching-handoff.md)).
 - `movePayment` passes stale arguments to `distributeOverpayment`, so moved excess is not
   redistributed ([installments](features/installment.md)) — needs an owner decision.
-- `auth/switch-shop` still checks role names although shop scoping uses the `shop.switch`
-  permission ([authentication and access](features/authentication-and-access.md)).
 - Default employee roles do not get Customer Searching; mobile audience is not a permission grant.
+  (Tenant `vn` uses a custom **Collector** role with Customer Searching instead — see
+  [settings](features/settings.md); shared defaults unchanged.)
 - Pre-existing noise: the web ESLint config failure. (`npx turbo typecheck` is clean since
   2026-11-14 and is enforced by CI — keep it clean.)
 - Docs CI detects drift but branch protection is not configured.
@@ -134,6 +135,49 @@ Replace `<feature>` with the feature ID from [manifest.json](features/manifest.j
 > the doc as part of this work, keep the local dev setup working, and write the release and
 > rollback steps into the feature doc. Update the doc and checkpoint after each verified slice.
 
+### Start the authentication and authorization chat
+
+> You own the `authentication-and-access` feature of RetailERP (login, sessions, tenants, shops,
+> roles, permissions, field restrictions, user accounts) across API, web and Flutter. Load the
+> context yourself: AGENTS.md, docs/APP_CHAT_ORCHESTRATOR.md,
+> docs/features/authentication-and-access.md and its dependency docs (settings,
+> platform-administration, deployment-and-release, mobile-foundation, and installment/sales for
+> the sanitized-viewer rule), then run `/update-feature-docs authentication-and-access` and report
+> drift. The access rulebook in packages/shared-types and the API are authoritative; guard routes
+> with permissions, never role names.
+> Tenant `vn` has 19 real staff accounts in the local database; the roster is
+> `%USERPROFILE%\.retailerp\accounts\vn-accounts.json` and passwords are in the CSV next to it.
+> Never copy names, phones or passwords into the repository, docs, logs or chat; change people,
+> roles and shops through apply-tenant-accounts.ts (dry run first). Tenant `vn` has no test
+> logins (deleted 2026-11-15); test with tenant `star`. Changes that must reach the future hosted copy go through the
+> deployment-and-release chat's data-copy step.
+> First task: review the doc's "Known gaps" (inactive users keep working access tokens until
+> expiry, refresh not rejecting inactive users, token-kind isolation, cache invalidation across
+> instances, role lifecycle) and check each role's real access with the actual accounts. Propose a
+> prioritised list and ask me before changing behaviour. Update the doc and checkpoint after each
+> verified slice.
+
+### Start the distributors chat
+
+> You own the `distributors` feature of RetailERP (suppliers: identity, contact/tax/bank details,
+> categories, invoices and stock, payments and advances, creditor import, duplicates/merge,
+> delete, clear payments) across API, web and Flutter. Load the context yourself: AGENTS.md,
+> docs/APP_CHAT_ORCHESTRATOR.md, docs/features/distributors.md and its dependency docs
+> (purchases, products, transfers, bank-review/bank-transactions, authentication-and-access,
+> settings), then run `/update-feature-docs distributors` and report drift.
+> Supplier money must stay consistent with purchases and bank settlement: allocation, advances
+> and their undo helper are shared, and "clear payments" is destructive, not a reversal. Purchase
+> import's supplier linking belongs to the purchases chat — coordinate, don't duplicate it. Test
+> with the `star` tenant or the placeholder logins; never copy real supplier, bank or staff data
+> into the repository, docs or chat. For Flutter, reuse apps/mobile-flutter (shell, login, API
+> client, session store); do not scaffold another app.
+> First task: there are no distributor API tests. Propose integration tests for CRUD, duplicate
+> checks/import, multi-tender FIFO payment and advances (including All Shops excess), merge,
+> delete cascade and clearing, and review the doc's "Known gaps" (header shop not limiting bill
+> allocation, clearing covering only the user's shops, tender mode validation, non-atomic
+> multi-supplier clearing). Give me a prioritised list and ask before changing behaviour. Update
+> the doc and checkpoint after each verified slice.
+
 ### Before leaving a feature chat
 
 > Run `/update-feature-docs <feature>`: review what changed, update the feature doc and any
@@ -164,6 +208,11 @@ Dates are when the change landed in a commit (or the edit date for uncommitted w
 
 | Date | Decision |
 |---|---|
+| 2026-11-15 | Distributors gets its own chat; its doc now has role access, purchase prerequisites and supplier code outside the module. No distributor tests exist yet. |
+| 2026-11-15 | Local `vn` test logins (42 seeded users) permanently deleted at the owner's request; `vn` has only the 19 real staff. Feature chats test with tenant `star` (`1234`). `set-dev-password.ts` now only touches seed-default passwords. |
+| 2026-11-15 | Shared auth middleware tightened (auth chat): tenant/platform token kinds refused both ways, switched-off users refused per request and on refresh, inactive roles grant nothing, resets need 8+ chars; API-wide rate limit off locally (hosted keeps `RATE_LIMIT_MAX`). `vn` accountants got the all-shops view. |
+| 2026-11-15 | Authentication and authorization gets its own chat; the auth doc now lists roles and the `vn` account roster (counts only — names/passwords stay outside the repo). |
+| 2026-11-14 | Shop switching checks the `shop.switch` permission (no role names); login lockout after 10 wrong passwords; self-service password change on web and Flutter; tenant accounts provisioned from an out-of-repo file with generated passwords. |
 | 2026-11-14 | Hosting decided (Cloudflare Pages + portable Docker VM, `retailerpai.com`, tenant apex default changed); CI typecheck made clean and deploys gated by `DEPLOY_ENABLED`; Android release signing outside the repo. |
 | 2026-11-14 | Deployment and release split into its own feature doc and chat; shop testing (hosted web/API + release APK) is its first goal. |
 | 2026-11-14 | This orchestrator document created; refreshed through the update skill's `orchestrator` mode. |

@@ -104,7 +104,8 @@ export const authService = {
   /**
    * Look up a refresh token within a tenant. We scope by tenantId so a
    * stolen refresh token from Tenant A cannot be used to mint access
-   * tokens on Tenant B.
+   * tokens on Tenant B. A switched-off user's tokens never refresh, even
+   * if whatever switched them off did not revoke the tokens.
    */
   async findValidRefreshToken(tokenHash: string, tenantId: string) {
     try {
@@ -114,6 +115,7 @@ export const authService = {
           tenantId,
           revokedAt: null,
           expiresAt: { gt: new Date() },
+          user: { isActive: true },
         },
         include: {
           user: {

@@ -156,7 +156,7 @@ export function useDistributorPaymentsQuery(id: string | undefined) {
 // ---------------------------------------------------------------------------
 // Clear a supplier's payments (owner)
 // ---------------------------------------------------------------------------
-/** What "Clear payments" would do to the chosen suppliers, across every shop the user can access. */
+/** What "Clear payments" would do to the chosen suppliers, in every shop the user belongs to. */
 export interface ClearPaymentsPreview {
   suppliers: Array<{ supplier: string; paid: number; pending: number; bills: number }>;
   /** "Total paid" that goes to ₹0: paid on bills + unused advances. */
@@ -167,6 +167,12 @@ export interface ClearPaymentsPreview {
   bills: number;
   payments: number;
   advances: number;
+  /** Balances in the tenant's shops the user is not a member of: clearing leaves these. */
+  notCovered: {
+    paid: number;
+    pending: number;
+    shops: Array<{ shopId: string; shopName: string; paid: number; pending: number }>;
+  };
 }
 
 export function useClearPaymentsPreviewQuery(ids: string[], enabled: boolean) {

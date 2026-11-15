@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -201,6 +202,54 @@ void main() {
       await session.revalidate();
       expect(session.checkingAccess, false);
       expect(session.offline, false);
+    },
+  );
+
+  test(
+    'changing the password closes the session; a refusal keeps it',
+    () async {
+      var accept = false;
+      Map<String, dynamic>? sent;
+      final session = controller((request) async {
+        if (request.url.path.endsWith('/change-password')) {
+          sent = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(request.method, 'PUT');
+          return accept
+              ? success({'message': 'ok'})
+              : http.Response(
+                  jsonEncode({
+                    'success': false,
+                    'error': 'Current password is incorrect',
+                  }),
+                  400,
+                );
+        }
+        return success(
+          request.url.path.endsWith('/login') ? loginData() : identityData(),
+        );
+      });
+      await session.initialize();
+      await session.signIn('test-tenant', 'test-person', 'fixture-password');
+
+      expect(
+        await session.changePassword('wrong-password', 'new-password-1'),
+        'Current password is incorrect',
+      );
+      expect(session.identity, isNotNull);
+      expect(store.value, isNotNull);
+
+      accept = true;
+      expect(
+        await session.changePassword('fixture-password', 'new-password-1'),
+        isNull,
+      );
+      expect(sent, {
+        'currentPassword': 'fixture-password',
+        'newPassword': 'new-password-1',
+      });
+      expect(session.identity, isNull);
+      expect(store.value, isNull);
+      expect(session.error, contains('Password changed'));
     },
   );
 

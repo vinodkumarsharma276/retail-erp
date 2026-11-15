@@ -58,9 +58,10 @@ Platform mutation guards are `platformAuthenticate`, not tenant `requirePermissi
 `shopScope` or a tenant feature flag. Platform login/refresh/logout are exceptions described
 below. No granular platform-admin role/permission layer is implemented in these routes.
 
-Tenant owner/admin accounts are not platform administrators. Conversely, do not claim
-perfect bidirectional token-kind separation: platform middleware checks scope, whereas
-tenant authentication does not symmetrically require a tenant scope; see
+Tenant owner/admin accounts are not platform administrators. Since 2026-11-15 the two token
+kinds are refused both ways: platform middleware requires `scope: 'platform'` and a platform
+user ID; tenant authentication refuses any scoped token and tokens missing user/tenant/shop
+claims. They still share one signing secret, so these claim checks are the separation; see
 [authentication and access](authentication-and-access.md).
 
 Tenant updates invalidate the tenant resolver's slug cache and that tenant's feature cache.

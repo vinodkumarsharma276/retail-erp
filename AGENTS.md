@@ -82,7 +82,7 @@ npm run docs:test                             # context-checker regression tests
   `npx prisma migrate dev --name <snake_case>` → commit the migration folder.
 - Background jobs only run with `ENABLE_SCHEDULER=true` (`SCHEDULER_CRON`, `BANK_FEED_CRON`, `SCHEDULER_TZ`).
 - OCR / statement AI / customer-name matching AI are disabled unless `OPENAI_API_KEY` is set (see `apps/api/src/config/index.ts`); name matching then falls back to edit distance.
-- Dev passwords: seed default `RetailERP@2026`; `npx tsx scripts/set-dev-password.ts` (in `apps/api`) sets all to `1234`.
+- Dev passwords: seed default `RetailERP@2026`; `npx tsx scripts/set-dev-password.ts` (in `apps/api`) sets accounts still on a seed default to `1234` (never real staff passwords; `--all` forces). The local `vn` tenant has only its 19 real staff accounts (test logins deleted 2026-11-15); test with tenant `star`.
 
 ## Architecture rules (read before changing code)
 
@@ -204,6 +204,9 @@ those gaps are not approval to reproduce unsafe behavior in Flutter or expand ac
 - Web data access: one TanStack Query hook file per domain in `apps/web/src/hooks/`, calling
   `lib/api-client.ts` (adds JWT, `X-Shop-Id`, tenant header; refreshes on 401). Gate screens with
   `routes/PermissionGuard`.
+- Popups (tooltips, menus, suggestion lists) that can open inside a table or scroll box use
+  `components/ui/floating.tsx` (`Floating`, portalled to `document.body`); an `absolute` popup in a
+  cell is clipped by DataTable's `overflow`. Include the popup's ref in any click-outside check.
 - DB-driven dynamic forms (`form_definitions` / `form_fields`) render product, customer,
   distributor and sale forms — field changes need no deploy.
 - Only comment code that needs clarifying. Match surrounding style; no new dependencies without need.

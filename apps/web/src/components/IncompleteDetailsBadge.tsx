@@ -1,6 +1,7 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { Floating } from './ui/floating';
 import type { Completeness } from '../lib/distributor-completeness';
 
 /**
@@ -21,6 +22,7 @@ export function IncompleteDetailsBadge({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
 
   if (completeness.isComplete) return null;
 
@@ -34,6 +36,7 @@ export function IncompleteDetailsBadge({
       onMouseLeave={() => setOpen(false)}
     >
       <button
+        ref={trigger}
         type="button"
         aria-label={label}
         aria-describedby={open ? id : undefined}
@@ -55,10 +58,14 @@ export function IncompleteDetailsBadge({
       </button>
 
       {open && (
-        <span
+        <Floating
+          anchor={trigger}
+          align="center"
+          offset={6}
           id={id}
           role="tooltip"
-          className="absolute left-1/2 top-full z-30 mt-1.5 w-60 -translate-x-1/2 rounded-lg border border-border bg-popover p-3 text-left shadow-lg"
+          onClick={(event) => event.stopPropagation()}
+          className="w-60 rounded-lg border border-border bg-popover p-3 text-left shadow-lg"
         >
           <span className="block text-xs font-semibold">{label}</span>
           {completeness.fromImport && (
@@ -81,7 +88,7 @@ export function IncompleteDetailsBadge({
           <span className="mt-2 block text-[11px] text-muted-foreground">
             Open the supplier and use the Missing details tab to fill them in.
           </span>
-        </span>
+        </Floating>
       )}
     </span>
   );

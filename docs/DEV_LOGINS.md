@@ -5,8 +5,11 @@
 > every real user must get their own strong password.
 
 - **Password for every account below:** `1234`
-- Checked against the local database on 2026-10-06: all 51 accounts (42 Vinod
-  Electronics + 9 Star Electronics) are active and `1234` works for each.
+- Local database since 2026-11-15: Vinod Electronics has **only its 19 real staff accounts**
+  (not listed here; usernames are in the roster outside the repository; since 2026-11-15 they also
+  use `1234` locally, and get fresh passwords before any hosted copy; see
+  [authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)).
+  Its 42 seeded test logins were deleted. For testing with `1234`, use **Star Electronics**.
 
 ## Two tenants — log in at the tenant's own address
 
@@ -16,11 +19,13 @@ and the other way round.
 
 | Tenant | Local address | Live address (when hosted) | Plan | Shops | Users |
 |---|---|---|---|---|---|
-| **Vinod Electronics** | http://localhost:5180 (or http://vn.localhost:5180) | vn.retailerp.com | Enterprise — every module | 4 | 42 |
+| **Vinod Electronics** | http://localhost:5180 (or http://vn.localhost:5180) | vn.retailerp.com | Enterprise — every module | 4 | 19 real staff (no test logins) |
 | **Star Electronics** | http://star.localhost:5180 | star.retailerp.com | Standard — no Bank Statements, OCR, mobile app, push notifications, sale approvals or year-on-year reports | 2 | 9 |
 
 If the database is re-seeded, passwords go back to the seed default
-`RetailERP@2026`. To set every account in both tenants to `1234` again:
+`RetailERP@2026`. To set every account still on a seed default password to `1234` again
+(accounts with their own password, such as the real staff, are left alone; `--all` forces every
+account):
 
 ```bash
 cd apps/api
@@ -46,74 +51,17 @@ Address: http://localhost:5180
 Shop codes: **VE** Vinod Electronics · **VHA** Vinod Home Appliances ·
 **NE** Naveen Electronics · **NHE** New Harshita Electronics
 
-## Owners (full access, all 4 shops)
+**No test logins.** On 2026-11-15 the 42 seeded test accounts (`vinod_owner`, `ve_admin1`,
+`ve_emp1`, …) were permanently deleted from the local database at the owner's request. The
+tenant now has only the 19 real staff accounts (password `1234` locally since 2026-11-15; usernames kept
+outside the repository; see
+[authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)).
+Records those test accounts created (imported register entries, customers, products,
+purchases) remain, with an empty "created by".
 
-| Username | Name | Password |
-|---|---|---|
-| `vinod_owner` | Vinod Sharma | `1234` |
-| `nishant_owner` | Nishant Sharma | `1234` |
-
-## Admins (full access; home shop first, can switch to all 4)
-
-| Username | Name | Shops | Password |
-|---|---|---|---|
-| `ve_admin1` | Vinod Electronics Admin 1 | VE, NE, VHA, NHE | `1234` |
-| `ve_admin2` | Vinod Electronics Admin 2 | VE, NE, VHA, NHE | `1234` |
-| `vha_admin1` | Vinod Home Appliances Admin 1 | VHA, VE, NE, NHE | `1234` |
-| `vha_admin2` | Vinod Home Appliances Admin 2 | VHA, VE, NE, NHE | `1234` |
-| `ne_admin1` | Naveen Electronics Admin 1 | NE, VE, VHA, NHE | `1234` |
-| `ne_admin2` | Naveen Electronics Admin 2 | NE, VE, VHA, NHE | `1234` |
-| `nhe_admin1` | New Harshita Electronics Admin 1 | NHE, VE, NE, VHA | `1234` |
-| `nhe_admin2` | New Harshita Electronics Admin 2 | NHE, VE, NE, VHA | `1234` |
-
-## Accountants (no dashboard, users or transfers; can switch to all 4 shops)
-
-| Username | Name | Shops | Password |
-|---|---|---|---|
-| `ve_acc1` | Vinod Electronics Accountant 1 | VE, NE, VHA, NHE | `1234` |
-| `ve_acc2` | Vinod Electronics Accountant 2 | VE, NE, VHA, NHE | `1234` |
-| `ve_acc3` | Vinod Electronics Accountant 3 | VE, NE, VHA, NHE | `1234` |
-| `vha_acc1` | Vinod Home Appliances Accountant 1 | VHA, VE, NE, NHE | `1234` |
-| `vha_acc2` | Vinod Home Appliances Accountant 2 | VHA, VE, NE, NHE | `1234` |
-| `vha_acc3` | Vinod Home Appliances Accountant 3 | VHA, VE, NE, NHE | `1234` |
-| `ne_acc1` | Naveen Electronics Accountant 1 | NE, VE, VHA, NHE | `1234` |
-| `ne_acc2` | Naveen Electronics Accountant 2 | NE, VE, VHA, NHE | `1234` |
-| `ne_acc3` | Naveen Electronics Accountant 3 | NE, VE, VHA, NHE | `1234` |
-| `nhe_acc1` | New Harshita Electronics Accountant 1 | NHE, VE, NE, VHA | `1234` |
-| `nhe_acc2` | New Harshita Electronics Accountant 2 | NHE, VE, NE, VHA | `1234` |
-| `nhe_acc3` | New Harshita Electronics Accountant 3 | NHE, VE, NE, VHA | `1234` |
-
-## Staff — "Others" role (own shop only; no dashboard, installments or cost prices; self-finance sales show as cash sales)
-
-| Username | Name | Shop | Password |
-|---|---|---|---|
-| `ve_staff1` | Vinod Electronics Staff 1 | VE | `1234` |
-| `ve_staff2` | Vinod Electronics Staff 2 | VE | `1234` |
-| `vha_staff1` | Vinod Home Appliances Staff 1 | VHA | `1234` |
-| `vha_staff2` | Vinod Home Appliances Staff 2 | VHA | `1234` |
-| `ne_staff1` | Naveen Electronics Staff 1 | NE | `1234` |
-| `ne_staff2` | Naveen Electronics Staff 2 | NE | `1234` |
-| `nhe_staff1` | New Harshita Electronics Staff 1 | NHE | `1234` |
-| `nhe_staff2` | New Harshita Electronics Staff 2 | NHE | `1234` |
-
-## Employees (installment collectors — mobile app only)
-
-The web app turns these accounts away with "Please use the mobile app".
-
-| Username | Name | Shop | Password |
-|---|---|---|---|
-| `ve_emp1` | Vinod Electronics Employee 1 | VE | `1234` |
-| `ve_emp2` | Vinod Electronics Employee 2 | VE | `1234` |
-| `ve_emp3` | Vinod Electronics Employee 3 | VE | `1234` |
-| `vha_emp1` | Vinod Home Appliances Employee 1 | VHA | `1234` |
-| `vha_emp2` | Vinod Home Appliances Employee 2 | VHA | `1234` |
-| `vha_emp3` | Vinod Home Appliances Employee 3 | VHA | `1234` |
-| `ne_emp1` | Naveen Electronics Employee 1 | NE | `1234` |
-| `ne_emp2` | Naveen Electronics Employee 2 | NE | `1234` |
-| `ne_emp3` | Naveen Electronics Employee 3 | NE | `1234` |
-| `nhe_emp1` | New Harshita Electronics Employee 1 | NHE | `1234` |
-| `nhe_emp2` | New Harshita Electronics Employee 2 | NHE | `1234` |
-| `nhe_emp3` | New Harshita Electronics Employee 3 | NHE | `1234` |
+A fresh local database seeded with `npm run db:seed` gets the test accounts again
+(password `RetailERP@2026`; `set-dev-password.ts` sets them to `1234`). Do not re-seed the
+current database just to get them back: use the Star Electronics logins below for testing.
 
 ---
 

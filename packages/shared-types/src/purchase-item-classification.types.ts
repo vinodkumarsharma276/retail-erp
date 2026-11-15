@@ -39,11 +39,23 @@ export interface ItemClassification {
   suggestedCategory: { name: string; parentName: string | null } | null;
   /** Why the classifier was unsure, when it was. */
   note: string | null;
+  /**
+   * Set when the chosen category contradicts the HSN code the supplier printed
+   * for this item (e.g. HSN 8418, refrigerators, filed as a home theatre).
+   * Never set on a person's own choice.
+   */
+  hsnMismatch?: string | null;
 }
 
 export interface ClassifyItemsRequest {
   /** Item names from the sheet. Duplicates are collapsed. */
   names: string[];
+  /**
+   * The HSN code the sheet gives for each item name, when it has one. Its
+   * first four digits say what the product is, so it is handed to the model
+   * and every answer — stored ones included — is checked against it.
+   */
+  hsnCodes?: Record<string, string>;
   /** Ask the model again for names that are already cached. */
   refresh?: boolean;
 }

@@ -119,6 +119,11 @@ export const usersService = {
     if (!tenantId) {
       throw new Error('No tenant in context');
     }
+    // Grants come from the tenant's role row; the legacy enum alone grants nothing.
+    const role = await prisma.role.findFirst({ where: { code: data.role }, select: { id: true } });
+    if (!role) {
+      throw new Error(`Role ${data.role} not found`);
+    }
 
     const user = await prisma.user.create({
       data: {
@@ -129,6 +134,7 @@ export const usersService = {
         email: data.email,
         phone: data.phone,
         role: data.role as any,
+        roleId: role.id,
         isMobileOnly: data.isMobileOnly ?? false,
         userShops: {
           create: data.shopIds.map((shopId, index) => ({
@@ -168,7 +174,6 @@ export const usersService = {
       fullName?: string;
       email?: string | null;
       phone?: string;
-      role?: string;
       isMobileOnly?: boolean;
       isActive?: boolean;
     },
@@ -180,7 +185,13 @@ export const usersService = {
 
     const updated = await prisma.user.update({
       where: { id },
-      data: data as any,
+      data: {
+        fullName: data.fullName,
+        email: data.email,
+        phone: data.phone,
+        isMobileOnly: data.isMobileOnly,
+        isActive: data.isActive,
+      },
       select: {
         id: true,
         username: true,
@@ -202,6 +213,13 @@ export const usersService = {
         },
       },
     });
+
+    if (data.isActive === false) {
+      await prisma.refreshToken.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
 
     return updated;
   },

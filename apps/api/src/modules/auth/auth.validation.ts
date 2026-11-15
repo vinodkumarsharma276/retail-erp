@@ -9,10 +9,18 @@ export const refreshSchema = z.object({
   refreshToken: z.string().min(1, 'Refresh token is required'),
 });
 
-export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(6, 'Current password must be at least 6 characters'),
-  newPassword: z.string().min(6, 'New password must be at least 6 characters'),
-});
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required'),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters')
+      .max(200, 'New password is too long'),
+  })
+  .refine((body) => body.newPassword !== body.currentPassword, {
+    message: 'New password must be different from the current one',
+    path: ['newPassword'],
+  });
 
 export const switchShopSchema = z.object({
   shopId: z.string().uuid('Shop ID must be a valid UUID'),

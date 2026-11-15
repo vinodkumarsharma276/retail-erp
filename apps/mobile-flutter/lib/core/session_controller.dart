@@ -175,6 +175,37 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Changes the signed-in user's password. The server then ends every
+  /// session, so on success this one is closed locally and the user signs in
+  /// again. Returns null on success, otherwise what went wrong.
+  Future<String?> changePassword(String current, String next) async {
+    if (busy) return 'Please wait for the current action to finish.';
+    busy = true;
+    notifyListeners();
+    try {
+      await api.request(
+        'PUT',
+        'auth/change-password',
+        body: {'currentPassword': current, 'newPassword': next},
+      );
+    } on ApiException catch (failure) {
+      busy = false;
+      notifyListeners();
+      return failure.message == 'Validation error'
+          ? 'Use at least 8 characters, different from the current password.'
+          : failure.message;
+    }
+    await api.clearSession();
+    identity = null;
+    offline = false;
+    checkingAccess = false;
+    initialized = true;
+    busy = false;
+    error = 'Password changed. Sign in with your new password.';
+    notifyListeners();
+    return null;
+  }
+
   Future<void> signOut() async {
     if (busy) return;
     identity = null;
