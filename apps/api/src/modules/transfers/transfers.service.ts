@@ -10,7 +10,8 @@ type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction'
  * transfers are sales between GST entities, so the source shop acts as the
  * "distributor" of record for the destination shop's cloned inventory.
  *
- * Matched by GST number (unique per shop). Safe to call inside a transaction.
+ * It is the destination shop's supplier (each shop keeps its own), matched
+ * there by GST number. Safe to call inside a transaction.
  */
 async function getOrCreateShopDistributor(
   tx: Tx,
@@ -32,15 +33,17 @@ async function getOrCreateShopDistributor(
     bankIfsc?: string | null;
     bankBranch?: string | null;
   },
+  ownerShopId: string,
   createdBy?: string,
 ) {
   const existing = await tx.distributor.findFirst({
-    where: { gstNumber: shop.gstNumber },
+    where: { gstNumber: shop.gstNumber, shopId: ownerShopId },
   });
   if (existing) return existing;
 
   return tx.distributor.create({
     data: tenantStamped<Prisma.DistributorUncheckedCreateInput>({
+      shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
       phone: shop.phone,
@@ -422,10 +425,11 @@ export const transfersService = {
         data: { status: 'sold' },
       });
 
-      // 3b. Ensure a Distributor record exists that represents the source shop.
+      // 3b. Ensure the destination shop has a Distributor record that represents the source shop.
       const sourceShopDistributor = await getOrCreateShopDistributor(
         tx,
         transfer.fromShop,
+        transfer.toShopId,
         userId,
       );
 

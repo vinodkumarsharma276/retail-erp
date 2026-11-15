@@ -96,7 +96,7 @@ const defaultValues: DistributorFormValues = {
   creditLimit: '',
 };
 
-const INDIAN_STATES = [
+export const INDIAN_STATES = [
   'Andhra Pradesh',
   'Arunachal Pradesh',
   'Assam',
@@ -137,11 +137,27 @@ const SECTION_NAV = [
   { id: 'section-categories', label: 'Categories Supplied', Icon: Tag },
 ];
 
+/** Details known before the form opens — e.g. what an imported sheet says about a supplier. */
+export type DistributorFormPrefill = Partial<
+  Pick<DistributorFormValues, 'companyName' | 'contactPerson' | 'phone' | 'gstNumber' | 'panNumber' | 'addressLine1' | 'city' | 'state' | 'pincode'>
+>;
+
+/** The state as the list spells it ("UTTAR PRADESH" → "Uttar Pradesh"), else from the GSTIN; blank when neither says. */
+export function prefillState(prefill: DistributorFormPrefill): string {
+  const named = (prefill.state ?? '').trim().toLowerCase();
+  const fromList = INDIAN_STATES.find((s) => s.toLowerCase() === named);
+  if (fromList) return fromList;
+  const fromGstin = describeGstin(prefill.gstNumber)?.state.toLowerCase();
+  return INDIAN_STATES.find((s) => s.toLowerCase() === fromGstin) ?? '';
+}
+
 interface DistributorFormProps {
   /** Present = edit mode; omitted = create mode. */
   distributorId?: string;
   /** Pre-fills company name — used when creating from a failed search. */
   initialCompanyName?: string;
+  /** Pre-fills any details already known (create mode). */
+  prefill?: DistributorFormPrefill;
   /** `page` renders the section nav + sticky bars; `dialog` renders a compact scrollable body. */
   layout?: 'page' | 'dialog';
   onSuccess: (distributor: Distributor) => void;
@@ -151,6 +167,7 @@ interface DistributorFormProps {
 export function DistributorForm({
   distributorId,
   initialCompanyName,
+  prefill,
   layout = 'page',
   onSuccess,
   onCancel,
@@ -177,7 +194,12 @@ export function DistributorForm({
     watch,
     formState: { errors },
   } = useForm<DistributorFormValues>({
-    defaultValues: { ...defaultValues, companyName: initialCompanyName ?? '' },
+    defaultValues: {
+      ...defaultValues,
+      ...prefill,
+      companyName: prefill?.companyName ?? initialCompanyName ?? '',
+      ...(prefill ? { state: prefillState(prefill) } : {}),
+    },
   });
 
   // Pre-fill form when editing
@@ -479,13 +501,12 @@ export function DistributorForm({
 
           <div>
             <label htmlFor="phone" className="block text-sm font-medium mb-1.5">
-              Phone <span className="text-destructive">*</span>
+              Phone
             </label>
             <input
               id="phone"
               type="tel"
               {...register('phone', {
-                required: 'Phone number is required',
                 pattern: {
                   value: /^[6-9]\d{9}$/,
                   message: 'Enter a valid 10-digit Indian mobile number',
@@ -494,8 +515,14 @@ export function DistributorForm({
               placeholder="e.g. 9876543210"
               className={inputClass(errors.phone)}
             />
-            {errors.phone && (
+            {errors.phone ? (
               <p className="mt-1 text-xs text-destructive">{errors.phone.message}</p>
+            ) : (
+              !watchedIdentity[1]?.trim() && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Can be left blank — the supplier is flagged as missing a phone until one is added.
+                </p>
+              )
             )}
           </div>
 

@@ -71,13 +71,22 @@ the business/data source of truth.
    expand into individual units. Fix duplicate invoice/serial or missing-attribute errors.
 4. For unbilled stock, select an enabled product type and initialize its number series if
    necessary, then record supplier/date/items without supplier bill/GST fields.
-5. `/purchases/import`: upload/read a sheet, map when needed, identify items (unfinished items
+5. `/purchases/import`: upload/read a sheet — it is **saved at once** and the address becomes
+   `/purchases/import/:draftId`, so a refresh or a later visit resumes the same step (identify
+   or review) with every answer; **Purchases › Under review** lists each waiting invoice
+   (opens its review on that invoice) and one card per sheet (continue / discard). Map when
+   needed, identify items (unfinished items
    no longer block the step; **Check the invoices** sits above and below the table), then
    review — the whole sheet, or one invoice via its heading's **Review & import** (the review
    then shows only that invoice, with **Show all** to return). Each invoice on the review is self-contained:
-   decide its supplier (link a look-alike, add as new, or tick fields to replace on file),
+   decide its supplier (link a look-alike, or **Add as new distributor** — the standard
+   distributor form pre-filled from the sheet, with its duplicate checks; an invoice whose
+   supplier is not on file cannot be imported — or tick fields to replace on file),
    check every product's category details and per-unit IMEIs, edit them or fill them from the
-   web, and **Import** that invoice on its own — or **Import all ready** at once. Already
+   web, and **Import** that invoice on its own — or **Import all ready** at once. Opened on its
+   own, an imported invoice shows a confirmation with **Open in Purchases** (the list searched
+   by its invoice number and supplier, so an old date still shows), **Next invoice** (the next
+   one still waiting in that sheet) and **All imports under review**. Already
    recorded invoices are skipped; **Finish** shows the outcome of everything imported.
 6. `/purchases/:id`: inspect units/payment history, edit header, record payment or delete
    after confirmation. The update API does not edit invoice line items.
@@ -88,7 +97,7 @@ Prefix `/api/v1/purchases`; success/error and paginated envelopes follow shared 
 
 | Method/path | Purpose / permission |
 |---|---|
-| `GET /` | Paginated list: distributorId, dates, paymentStatus, search, source; `purchases.list`. |
+| `GET /` | Paginated list: distributorId, dates, paymentStatus (one, or several comma-separated, e.g. `pending,partial`), search, source; `purchases.list`. |
 | `GET /check-invoice` | Invoice existence, optional supplier; create **or** edit. |
 | `POST /` | Billed header and nonempty items; create. |
 | `POST /unbilled` | Supplier, seriesCategoryId, date, nonempty items; create_unbilled. No client invoice number. |
@@ -96,16 +105,26 @@ Prefix `/api/v1/purchases`; success/error and paginated envelopes follow shared 
 | `GET /:id`, `PUT /:id` | Detail / header fields only; detail / edit. |
 | `POST /:id/payments` | Positive amount, paymentMode/date, optional reference/notes; record_payment. |
 | `POST /delete` | `{ ids }`, 1–200 UUIDs; delete. |
-| `POST /import/preview`, `POST /import` | Up to 20,000 mapped rows, 25 MB request; create. Also `distributorChoices` (sheetKey → supplier id or `'new'`), `distributorOverwrites` (supplier id → fields), and for commit `invoiceKeys` + `batchId`. |
+| `POST /import/preview`, `POST /import` | Up to 20,000 mapped rows, 25 MB request; create. Also `distributorChoices` (sheetKey → id of a supplier on file), `distributorOverwrites` (supplier id → fields), and for commit `invoiceKeys` + `batchId`. |
 | `POST /import/classify`, `POST /import/lookup` | Item identity / on-demand specifications; create. Classify accepts optional `hsnCodes` (item name → sheet HSN). |
 | `PUT /import/classifications`, `DELETE /import/classifications` | Remember/forget classification answers; create. |
 | `GET /import/batches` | Import history; list. |
+| `POST /import/drafts` | Save a sheet as read (`fileName`, `sourceFormat`, `billed`, rows ≤ 20,000, `skippedRows`, `stage`); create. 25 MB. |
+| `GET /import/drafts/pending` | Waiting invoices of open imports in the shops in view (All Shops aware) + one summary per import; create. |
+| `GET /import/drafts/:id` | A saved import (source rows, current rows, answers, discarded, imported); create. Another shop's → 409 naming the shop. |
+| `POST /import/drafts/:id/discard-invoices` | `{ keys, discard }` set aside / restore; create. |
+| `DELETE /import/drafts/:id` | Discard the whole import (status `discarded`; imported purchases stay); create. |
 
 Import accepts format/provenance, categoryMap, optional markPaid, billed flag and
 updateDistributors. It groups supplier/invoice/date rows, matches the supplier by the person's
-choice, then GSTIN, then normalized name (a GSTIN match cannot be overridden to "new"),
-validates quantities (1–500 per line) and required IMEIs, and can create suppliers.
+choice (a supplier id), then GSTIN, then normalized name, and validates quantities (1–500 per
+line) and required IMEIs. **It never creates a supplier** (owner decision 2026-11-15): an
+unmatched one is an invoice error ("Supplier … is not on file — link it to … or add it as a new
+distributor"), so commit only records invoices whose supplier is on file. Earlier batches may
+still show `distributorsCreated`; new runs leave it at 0 and the commit result no longer has it.
 Preview writes no purchases; **commit is per-invoice transactional**, not whole-file atomic.
+Suppliers are matched among **the importing shop's own** distributors only (each shop keeps its
+own — see [Distributors](distributors.md)), so "Already recorded" means recorded in this shop.
 
 Preview additions (2026-11-15): per invoice, `distributor.sheetKey` (name + GSTIN, the key
 for choices), `lookAlikes` for an unmatched supplier — up to three on file sharing its PAN
@@ -121,6 +140,20 @@ one import record. Blanks are filled for suppliers involved when `updateDistribu
 chosen replacements overwrite. A supplier created by one invoice is the match for that
 supplier's later invoices on re-check.
 
+**Imports under review (2026-11-15, owner request).** `PurchaseImportDraft`
+(migration `20261115120000_add_purchase_import_drafts`) keeps an uploaded sheet from the
+moment it is read until every invoice is imported or discarded: `sourceRows` (as read, never
+changed), `rows` (identified/edited), `skippedRows`, `decisions` (category map, supplier
+choices/overwrites, blank-filling, paid marking), `invoices` (per-invoice snapshot: `identify` /
+`ready` / `problems` / `recorded` / `imported` / `discarded`, amount, units), `discardedKeys`,
+`imported` (key → purchase) and `batchId` (one `PurchaseImportBatch` per file). `stage` is
+`identify` until the first check, then `review`; `status` `open` → `completed` when nothing is
+left to decide, or `discarded`. Preview with `draftId` saves rows + decisions + snapshot;
+commit with `draftId` reuses the draft's batch, never imports discarded or already-imported
+keys (`skipKeys`), and records what was created. Drafts are shop-owned (tenant-scoped by
+the Prisma extension); `sourceFormat` adds `purchase_sheet` (the batch still records it as
+`mapped_columns`). Reopening costs no upload, parsing or model calls — only the server check.
+
 Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `SupplierAdvance`,
 `DistributorCategory`, `PurchaseImportBatch`, stored item classifications and
 `PurchaseInvoiceSeries`. Decimal money usually arrives as strings.
@@ -130,15 +163,23 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
 - Registered nested routes: `/purchases/new`, `/purchases/import`, `/purchases/:id`.
   Both new and import require `purchases.create`, even to reach the unbilled branch.
 - List URL filters include supplier, status, dates, source and invoice search. Default
-  date window is 30 days; invoice search removes the implicit window unless dates are set.
-  Current/last FY presets and All Shops shop column are available.
+  date window is the current financial year so far (1 April → today, local date; was 30 days
+  until 2026-11-15); invoice search removes the implicit window unless dates are set.
+  Current/last FY presets and All Shops shop column are available. "Clear filters" sits in the
+  page header's actions (top right), shown only when a filter differs from the defaults.
 - Detail header editing is a dialog, not a separate edit route. Payment modes are cash,
   credit/debit card, UPI, bank transfer and cheque.
 - Import supports Tally registers, mapped workbooks, purchase sheets and unbilled sheets
   through browser parsers. Identity corrections are reusable.
 - **Review step = self-contained invoices** (owner request 2026-11-15;
   [ImportInvoiceParts](../../apps/web/src/pages/purchases/ImportInvoiceParts.tsx)). Each card:
-  supplier panel (on file / linked by you + Undo / new / "is it one of these?" with reasons;
+  supplier panel (on file / linked by you + Undo / "Supplier not on file" — with any look-alikes
+  and their reasons to link, and **Add as new distributor**, which opens
+  [AddDistributorDialog](../../apps/web/src/components/AddDistributorDialog.tsx) pre-filled from
+  the sheet (name, GSTIN, PAN, phone, address, city, state matched to the list or taken from the
+  GSTIN, PIN) and runs the form's own checks: a GSTIN/PAN/phone on file blocks, a similar name
+  warns. Saving links every invoice of that sheet supplier to the new record and re-checks;
+  without `distributors.create` the button is replaced by a note;
   differences with a tick per field; decisions apply to all that supplier's invoices), every
   product with its category's details as chips, missing required ones in amber, per-unit
   IMEIs; **Edit** (category, brand, model, colour, the category's fields, IMEIs for this line,
@@ -148,11 +189,40 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   **Import this invoice**. Imported / already-recorded invoices are read-only and their lines
   are locked against later edits. Each Import re-runs the preview. Rows keep the sheet's
   wording as `itemName` to group "same item" lines.
+- On the **Identify items** step, invoices with nothing left to do — imported (now or on an
+  earlier visit), already recorded, or discarded — are hidden; "Show N done" lists them greyed
+  with their status and **View purchase** instead of **Review & import**, and without their
+  lines (their units are saved). The match uses the server's invoice key (`importInvoiceKey`,
+  now in shared-utils so web and API agree) — 2026-11-15.
 - The **Identify items** step draws its item table **50 invoices at a time** ("Show 50 more" /
   "Show all"); stat cards, the blockers beside *Check the invoices* and "Only those needing
   attention" still cover the whole sheet. Rows and invoice headings are memoised and the
   "no category yet" ticks are local to their panel, because redrawing a 600-invoice /
   1,800-line sheet on every tick or keystroke took seconds (2026-11-15).
+- **Add new distributors in bulk (2026-11-15).** When suppliers on the sheet are not on file,
+  the review shows a banner with **Add new distributors (N)** (needs `distributors.create`). It
+  opens [ImportSuppliersDialog](../../apps/web/src/pages/purchases/ImportSuppliersDialog.tsx): one
+  editable row per new supplier (name, GSTIN, phone — first mobile found —, address, city, state,
+  PIN), filled from the sheet; purchase sheets carry no city, so it is guessed from the address
+  (`guessCityFromAddress` in shared-utils) and must be checked. The shop-scoped
+  `check-duplicates` runs over the whole list on opening and again before saving: a GSTIN/PAN/phone
+  clash blocks the row and offers **Use that supplier**; a look-alike or similar name needs a
+  "different supplier" tick (or **Same supplier** to link). Clean, complete rows are pre-ticked;
+  select all / individually. Selected rows are created one by one through `POST /distributors`
+  (per-row result shown), then every invoice of each added or linked supplier is linked and the
+  sheet re-checked once. The single-invoice **Add as new distributor** form also pre-fills the
+  guessed city now.
+- **Stored answers whose category was switched off (2026-11-15).** A stored machine answer
+  pointing at an inactive or deleted category is worked out again against today's categories
+  (and the new answer replaces it); a person's stored choice is kept but shows "The category
+  chosen earlier has been switched off — choose another". Found when six Oct-25 answers filed
+  under "Small Appliances" (switched off 11 Nov by `flatten-small-appliances.ts`, which did not
+  check purchase-import answers) came back with no category although Hair Dryer and Trimmer
+  now exist. Stored low-confidence guesses (≤ 0.75) now also show "Please check" on the Identify
+  step, not only fresh ones. In the review's "Choose a category" panel, a line with no product
+  type is listed by the sheet's item name, and the category chosen there is applied (it used to
+  be listed by bare model number, e.g. "BT2111", and the choice was ignored).
+  Tests: integration `item-classifier.test.ts` (C1, model stubbed), `purchase-import.test.ts` P5.
 - **HSN cross-check (2026-11-15).** When the sheet has an HSN column, each item's HSN goes to
   the classifier with its name, and the category list shows the categories' own HSN headings.
   Every machine answer, stored ones included, is checked against the first four digits
@@ -232,12 +302,32 @@ settled bills; denied pending amounts; by-ID scope; deletion guards and All Shop
 - Some manual versus imported pricing markers differ. Do not describe every stock entry
   path as identical. Flutter is not implemented.
 - Import review: linking a supplier is offered only among look-alikes (no free search of
-  all suppliers yet); review edits live in the browser until imported (leaving the page loses
-  unimported answers, though product corrections are saved as classifications); each edit,
+  all suppliers yet — a supplier the matcher misses must be found by its look-alike reasons or
+  added; the form's duplicate check then points at the existing record); each edit,
   supplier decision and per-invoice import re-runs the whole-sheet preview (~1 s for 1,800
   lines). Web lookups are not cached server-side — repeating one costs another search.
 
 ## Decisions and review checkpoint
+
+2026-11-15 (owner): two bugs found importing into Vinod Electronics. (1) Invoice 00001 was
+saved into VHA: the header shop is per-tab memory but requests read the shop from storage shared
+by all tabs, so another tab's switch silently redirected this one. Fixed in `Header.tsx` (tabs
+follow a switch made elsewhere, with a notice and a data reset); a saved import is still refused
+in another shop (409). The misfiled purchase was deleted via the app (1 unit, no payments).
+(2) Suppliers showed in every shop: suppliers are now **per shop** (see
+[Distributors](distributors.md)); the import matches only the importing shop's suppliers.
+Verified: full API suite (30 files), typecheck 5/5, browser two-tab check on Star.
+
+2026-11-15 (owner): **no silent supplier creation** — an invoice from a supplier not on file
+cannot be imported until the person links it to one on file or adds it through the
+distributor form (with the same duplicate checks as adding one by hand); a single imported
+invoice stays on the page with a confirmation and links to Purchases / the next invoice.
+Verified: `purchase-import.test.ts` P1/P1b (refused while not on file, imported once added) and
+Q2, `distributors.test.ts` I6 (import no longer creates the supplier); full API suite 408/408;
+`npx turbo typecheck` 5/5; browser check on Star (saved import with an unknown supplier → form
+pre-filled incl. state from "UTTAR PRADESH" and PAN from GSTIN → saved → Ready → imported →
+confirmation → Open in Purchases showed the April invoice; a second sheet supplier with the same
+phone was offered as a look-alike and the form refused its phone). Test data removed.
 
 2026-11-15 (owner): the import review is per invoice — own Import button plus the global one,
 one import record per file; supplier look-alikes and sheet-vs-record differences are decided

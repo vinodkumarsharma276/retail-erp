@@ -1043,8 +1043,19 @@ export async function patchTransactions(scope: Scope, ids: string[], body: TxPat
   }
   if (body.distributor_id !== undefined) {
     if (body.distributor_id) {
-      const known = await query('SELECT 1 FROM distributors WHERE id = $1 AND tenant_id = $2', [body.distributor_id, scope.tenantId]);
+      const known = await query<{ shop_id: string; company_name: string }>(
+        'SELECT shop_id, company_name FROM distributors WHERE id = $1 AND tenant_id = $2',
+        [body.distributor_id, scope.tenantId],
+      );
       if (!known.rowCount) throw new HttpError(400, 'Unknown supplier.');
+      // A bank account is a shop's: it pays that shop's suppliers.
+      const elsewhere = await query(
+        'SELECT 1 FROM statement_transactions WHERE id = ANY($1::text[]) AND tenant_id = $2 AND shop_id <> $3 LIMIT 1',
+        [ids, scope.tenantId, known.rows[0].shop_id],
+      );
+      if (elsewhere.rowCount) {
+        throw new HttpError(400, `${known.rows[0].company_name} is another shop's supplier; choose this shop's record of it.`);
+      }
     }
     // A person's choice — including "no supplier" — is never overwritten by re-matching.
     params.push(body.distributor_id);
@@ -1124,10 +1135,10 @@ export async function recordSupplierPayment(
     `SELECT COALESCE(sum(p.net_amount - p.amount_paid), 0) AS due, count(p.id) AS bills, d.company_name AS name
        FROM distributors d LEFT JOIN purchases p
          ON p.distributor_id = d.id AND p.tenant_id = d.tenant_id AND p.shop_id = $3 AND p.payment_status NOT IN ('paid', 'settled')
-      WHERE d.id = $1 AND d.tenant_id = $2 GROUP BY d.company_name`,
+      WHERE d.id = $1 AND d.tenant_id = $2 AND d.shop_id = $3 GROUP BY d.company_name`,
     [distributorId, scope.tenantId, tx.shop_id],
   );
-  if (!dueRows[0]) throw new HttpError(404, 'Supplier not found.');
+  if (!dueRows[0]) throw new HttpError(404, `Supplier not found among ${tx.shop_name}'s suppliers.`);
   const due = Math.round(dueRows[0].due * 100) / 100;
   const extra = Math.round((amount - Math.max(0, due)) * 100) / 100;
   const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

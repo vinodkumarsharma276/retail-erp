@@ -14,6 +14,7 @@ import type { ParsedCreditor, CandidateDistributor } from '@retailerp/shared-uti
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { prisma } from '../../config/database.js';
+import { CHOOSE_SHOP_MESSAGE, shopsInView, singleShop } from './distributor-scope.js';
 
 export const distributorsController = {
   async list(
@@ -49,6 +50,7 @@ export const distributorsController = {
         search,
         sortBy,
         sortDir,
+        shopIds: shopsInView(request.shopFilter!),
       });
 
       return sendPaginated(reply, distributors, { page, pageSize, totalItems });
@@ -103,7 +105,9 @@ export const distributorsController = {
     try {
       const userId = request.currentUser!.userId;
       const tenantId = request.currentUser!.tenantId;
-      const distributor = await distributorsService.create(request.body, userId, tenantId);
+      const shopId = singleShop(request.shopFilter!);
+      if (!shopId) return sendError(reply, CHOOSE_SHOP_MESSAGE, 400);
+      const distributor = await distributorsService.create(request.body, userId, tenantId, shopId);
       return sendSuccess(reply, distributor, 201);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to create distributor';
@@ -291,7 +295,9 @@ export const distributorsController = {
     reply: FastifyReply,
   ) {
     try {
-      const reports = await distributorsService.checkDuplicates(request.body.candidates);
+      const shopId = singleShop(request.shopFilter!);
+      if (!shopId) return sendError(reply, CHOOSE_SHOP_MESSAGE, 400);
+      const reports = await distributorsService.checkDuplicates(request.body.candidates, shopId);
       return sendSuccess(reply, reports);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to check for duplicates';
@@ -306,7 +312,9 @@ export const distributorsController = {
   ) {
     try {
       const tenantId = request.currentUser!.tenantId;
-      const preview = await planDistributorImport(request.body.rows, tenantId);
+      const shopId = singleShop(request.shopFilter!);
+      if (!shopId) return sendError(reply, CHOOSE_SHOP_MESSAGE, 400);
+      const preview = await planDistributorImport(request.body.rows, tenantId, shopId);
       return sendSuccess(reply, preview);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to read the sheet';
@@ -322,7 +330,9 @@ export const distributorsController = {
     try {
       const tenantId = request.currentUser!.tenantId;
       const userId = request.currentUser!.userId;
-      const result = await commitDistributorImport(request.body.rows, tenantId, userId);
+      const shopId = singleShop(request.shopFilter!);
+      if (!shopId) return sendError(reply, CHOOSE_SHOP_MESSAGE, 400);
+      const result = await commitDistributorImport(request.body.rows, tenantId, shopId, userId);
       return sendSuccess(reply, result);
     } catch (error) {
       if (error instanceof DistributorImportBlocked) {

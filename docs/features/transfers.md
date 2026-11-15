@@ -26,7 +26,8 @@ truth for all current/future clients; proposed Flutter workflows below are not d
   invoices. Transfer date is server now, not a user-entered date.
 - Receive accepts `initiated` **or** `in_transit`. In one transaction it marks received,
   retains the original product at source as `sold`, creates/reuses a supplier representing
-  the source shop by GST, creates a destination pending Purchase and clones an `in_stock`
+  the source shop — the **destination shop's** supplier record, matched there by GST (suppliers
+  are per shop since 2026-11-15) — creates a destination pending Purchase and clones an `in_stock`
   Product linked to it. Audit entries connect both unit histories via transfer reference.
 - Clone preserves model/serial/specifications/MRP/selling price/warranty/barcode; destination
   purchasePrice is transferPrice, or original cost when omitted. Original and clone may

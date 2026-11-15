@@ -44,7 +44,7 @@ import type {
   Distributor,
 } from '@retailerp/shared-types';
 
-type TabType = 'products' | 'payments' | 'invoices' | 'missing';
+type TabType = 'products' | 'payments' | 'allInvoices' | 'invoices' | 'missing';
 
 /** One part of a payment: what was handed over, and how. */
 interface PaymentTender {
@@ -80,12 +80,12 @@ export function DistributorDetailPage() {
   // Distributor detail
   const { data: distributor, isLoading, isError } = useDistributorDetailQuery(id);
 
-  // Fetch all purchases to compute pending total (large page to get all)
+  // Bills still owed on, to compute the pending total (large page to get all)
   const allPurchasesQuery = usePurchasesQuery({
     page: 1,
     pageSize: 1000,
     distributorId: id,
-    paymentStatus: '',
+    paymentStatus: 'pending,partial',
     allShops: true,
   });
   const allPurchases = allPurchasesQuery.data?.data ?? [];
@@ -165,6 +165,7 @@ export function DistributorDetailPage() {
             </h1>
             <p className="text-sm text-muted-foreground mt-0.5">
               {distributor.contactPerson} &middot; {distributor.phone}
+              {distributor.shop && <> &middot; supplier of {distributor.shop.name} ({distributor.shop.code})</>}
             </p>
           </div>
         </div>
@@ -317,8 +318,9 @@ export function DistributorDetailPage() {
         <nav className="flex gap-6">
           {([
             { key: 'products', label: 'Products Purchased' },
-            { key: 'payments', label: 'Payment History' },
+            { key: 'allInvoices', label: 'All Invoices' },
             { key: 'invoices', label: 'Pending Invoices' },
+            { key: 'payments', label: 'Payment History' },
             {
               key: 'missing',
               label: completeness.isComplete
@@ -350,7 +352,8 @@ export function DistributorDetailPage() {
       {/* Tab content */}
       {activeTab === 'products' && <ProductsTab distributorId={id!} />}
       {activeTab === 'payments' && <PaymentsTab distributorId={id!} />}
-      {activeTab === 'invoices' && <PendingInvoicesTab distributorId={id!} />}
+      {activeTab === 'allInvoices' && <InvoicesTab key="all" distributorId={id!} pendingOnly={false} />}
+      {activeTab === 'invoices' && <InvoicesTab key="pending" distributorId={id!} pendingOnly />}
       {activeTab === 'missing' && (
         <MissingDetailsTab
           distributor={distributor}
@@ -619,44 +622,47 @@ function PaymentsTab({ distributorId }: { distributorId: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Pending Invoices Tab
+// Invoices Tab — every bill from the supplier, or only the ones still owed on
 // ---------------------------------------------------------------------------
-function PendingInvoicesTab({ distributorId }: { distributorId: string }) {
+function InvoicesTab({ distributorId, pendingOnly }: { distributorId: string; pendingOnly: boolean }) {
   const [page, setPage] = useState(1);
 
   const purchasesQuery = usePurchasesQuery({
     page,
     pageSize: PAGE_SIZE,
     distributorId,
-    paymentStatus: '', // Get all invoices, we filter visually
+    // Filtered by the server, so every page is full and the count is right.
+    paymentStatus: pendingOnly ? 'pending,partial' : '',
     allShops: true, // Show invoices across all shops for this distributor
   });
 
   const purchases = purchasesQuery.data?.data ?? [];
   const pagination = purchasesQuery.data?.pagination;
 
-  // Filter to only show non-fully-paid invoices for the "Pending Invoices" tab
-  const pendingPurchases = purchases.filter(
-    (p) => p.paymentStatus !== 'paid' && p.paymentStatus !== 'settled',
-  );
-
   const columns: Column<Purchase>[] = [
     {
       key: 'sno',
       header: 'S.No',
-      render: (_row, idx) => idx + 1,
+      render: (_row, idx) => (page - 1) * PAGE_SIZE + idx + 1,
       className: 'w-16',
     },
     {
       key: 'invoiceNumber',
       header: 'Invoice #',
       render: (row) => (
-        <Link
-          to={`/purchases/${row.id}`}
-          className="font-mono text-xs text-primary hover:underline"
-        >
-          {row.invoiceNumber}
-        </Link>
+        <span className="inline-flex items-center gap-1.5">
+          <Link
+            to={`/purchases/${row.id}`}
+            className="font-mono text-xs text-primary hover:underline"
+          >
+            {row.invoiceNumber}
+          </Link>
+          {(row as any).billed === false && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Unbilled
+            </span>
+          )}
+        </span>
       ),
     },
     {
@@ -668,6 +674,12 @@ function PendingInvoicesTab({ distributorId }: { distributorId: string }) {
       key: 'date',
       header: 'Date',
       render: (row) => formatDateIN(row.invoiceDate),
+    },
+    {
+      key: 'units',
+      header: 'Units',
+      align: 'right',
+      render: (row) => (row as any)._count?.products ?? '-',
     },
     {
       key: 'total',
@@ -720,14 +732,14 @@ function PendingInvoicesTab({ distributorId }: { distributorId: string }) {
 
   return (
     <DataTable<Purchase>
-      tableId="distributor-purchases"
-      exportConfig={{ title: 'Pending invoices' }}
+      tableId={pendingOnly ? 'distributor-purchases' : 'distributor-invoices'}
+      exportConfig={{ title: pendingOnly ? 'Pending invoices' : 'Invoices' }}
       columns={columns}
-      data={pendingPurchases}
+      data={purchases}
       isLoading={purchasesQuery.isLoading}
       pagination={paginationState}
       onPageChange={setPage}
-      emptyMessage="No pending invoices for this distributor."
+      emptyMessage={pendingOnly ? 'No pending invoices for this distributor.' : 'No invoices from this distributor yet.'}
       rowKey={(row) => row.id}
     />
   );

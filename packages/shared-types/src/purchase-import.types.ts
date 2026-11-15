@@ -83,6 +83,9 @@ export interface PurchaseImportRow {
   voucherNumber?: string;
 }
 
+/** How a sheet was read: Tally register, the shop's own purchase sheet, columns mapped by hand, or goods without a bill. */
+export type ImportSourceFormat = 'tally_purchase_register' | 'purchase_sheet' | 'mapped_columns' | 'unbilled_sheet';
+
 export interface PurchaseImportRequest {
   rows: PurchaseImportRow[];
   /** Sheet product-type name (lower-cased) → category id. Key `""` = rows with no type. */
@@ -97,7 +100,7 @@ export interface PurchaseImportRequest {
    */
   billed?: boolean;
   /** How the sheet was read. */
-  sourceFormat?: 'tally_purchase_register' | 'mapped_columns' | 'unbilled_sheet';
+  sourceFormat?: ImportSourceFormat;
   /** Period the register covered, as printed on it ("1-Sep-26 to 30-Sep-26"). */
   period?: string;
   /** The entity named in the sheet header, kept so a mis-filed import can be traced. */
@@ -110,8 +113,8 @@ export interface PurchaseImportRequest {
   updateDistributors?: boolean;
   /**
    * The person's answer to "which supplier is this?", keyed by the invoice's
-   * `distributor.sheetKey`: an existing supplier's id, or `'new'` to create
-   * one even though a look-alike exists. Absent = matched automatically.
+   * `distributor.sheetKey`: the id of a supplier on file — one it looks like,
+   * or one just added from the review. Absent = matched automatically.
    */
   distributorChoices?: Record<string, string>;
   /**
@@ -124,6 +127,98 @@ export interface PurchaseImportRequest {
   invoiceKeys?: string[];
   /** Add to this import run instead of starting a new one — one run per uploaded file. */
   batchId?: string;
+  /**
+   * The saved import (see `PurchaseImportDraft`) this belongs to. A check
+   * saves its rows and answers; an import records what was brought in.
+   */
+  draftId?: string;
+}
+
+// --- Imports under review ---------------------------------------------------------
+
+/** Where an invoice of a saved import stands. */
+export type ImportDraftInvoiceStatus =
+  | 'identify' // items on the sheet not yet settled
+  | 'ready'
+  | 'problems'
+  | 'recorded' // already on file before this import
+  | 'imported'
+  | 'discarded';
+
+/** One invoice of a saved import, as of its last check. */
+export interface ImportDraftInvoice {
+  key: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  supplier: string;
+  units: number;
+  netAmount: number;
+  status: ImportDraftInvoiceStatus;
+  /** Problems stopping it, when `status` is `problems`. */
+  problems: number;
+  /** Set once it is on file. */
+  purchaseId: string | null;
+}
+
+/** The person's answers on the review, saved with the import. */
+export interface ImportDraftDecisions {
+  categoryMap?: Record<string, string>;
+  distributorChoices?: Record<string, string>;
+  distributorOverwrites?: Record<string, DistributorOverwriteField[]>;
+  updateDistributors?: boolean;
+  markPaid?: { paymentMode: 'cash' | 'upi' | 'bank_transfer' | 'cheque' } | null;
+}
+
+export interface ImportDraftSummary {
+  id: string;
+  fileName: string;
+  sourceFormat: string;
+  stage: 'identify' | 'review';
+  status: 'open' | 'completed' | 'discarded';
+  shop: { id: string; name: string; code: string } | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  counts: Record<ImportDraftInvoiceStatus, number>;
+}
+
+/** A sheet read and kept until every invoice on it is imported or set aside. */
+export interface PurchaseImportDraft extends ImportDraftSummary {
+  billed: boolean;
+  period: string | null;
+  sheetOwnerName: string | null;
+  /** The rows as read from the sheet, before anything was identified. */
+  sourceRows: PurchaseImportRow[];
+  /** The rows as they now stand. */
+  rows: PurchaseImportRow[];
+  skippedRows: number[];
+  decisions: ImportDraftDecisions;
+  invoices: ImportDraftInvoice[];
+  discardedKeys: string[];
+  /** Invoice key → what it became. */
+  imported: Record<string, { purchaseId: string; invoiceNumber: string; distributorName: string }>;
+  batchId: string | null;
+}
+
+export interface CreateImportDraftRequest {
+  fileName: string;
+  sourceFormat: ImportSourceFormat;
+  billed: boolean;
+  period?: string;
+  sheetOwnerName?: string;
+  stage?: 'identify' | 'review';
+  rows: PurchaseImportRow[];
+  skippedRows?: number[];
+}
+
+/** An invoice waiting on the "Under review" list, with the import it belongs to. */
+export interface PendingImportInvoice extends ImportDraftInvoice {
+  draftId: string;
+  fileName: string;
+  stage: 'identify' | 'review';
+  shop: { id: string; name: string; code: string } | null;
+  uploadedAt: string;
+  uploadedByName: string | null;
 }
 
 export type DistributorOverwriteField =
@@ -206,9 +301,7 @@ export interface PurchaseImportPreviewInvoice {
     matchedName: string | null;
     /** `user` = chosen in the preview rather than matched automatically. */
     matchedBy: 'gst' | 'name' | 'user' | null;
-    /** The person chose to create a new supplier despite a look-alike. */
-    forcedNew: boolean;
-    /** What the sheet says about the supplier, shown when it is new. */
+    /** What the sheet says about the supplier, shown (and used to pre-fill the form) when it is not on file. */
     sheetDetails: { panNumber: string; phone: string; address: string; city: string; state: string; pincode: string };
     /** Existing suppliers it might really be, when nothing matched outright. */
     lookAlikes: SupplierLookAlike[];
@@ -266,6 +359,7 @@ export interface PurchaseImportPreview {
     invoices: number;
     ready: number;
     units: number;
+    /** Suppliers in the sheet not on file — each has to be added (or linked) before its invoices import. */
     newDistributors: number;
     updatedDistributors: number;
     duplicates: number;
@@ -286,7 +380,6 @@ export interface PurchaseImportResult {
   created: number;
   skipped: number;
   failed: number;
-  distributorsCreated: number;
   distributorsUpdated: number;
   /** The import run these invoices belong to, for the purchase list. */
   batchId: string | null;

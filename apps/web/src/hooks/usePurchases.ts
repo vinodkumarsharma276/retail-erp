@@ -10,6 +10,10 @@ import type {
   PurchaseImportPreview,
   PurchaseImportResult,
   PurchaseImportBatchSummary,
+  PurchaseImportDraft,
+  CreateImportDraftRequest,
+  PendingImportInvoice,
+  ImportDraftSummary,
   ClassifyItemsRequest,
   ClassifyItemsResponse,
   ForgetClassificationsRequest,
@@ -234,6 +238,7 @@ export function useRecordPurchasePaymentMutation() {
 // ---------------------------------------------------------------------------
 /** Check mapped sheet rows on the server. Nothing is saved. */
 export function usePurchaseImportPreviewMutation() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (payload: PurchaseImportRequest) => {
       const { data } = await apiClient.post<ApiResponse<PurchaseImportPreview>>('/purchases/import/preview', payload, {
@@ -241,6 +246,87 @@ export function usePurchaseImportPreviewMutation() {
       });
       return data.data!;
     },
+    // A check of a saved import updates where its invoices stand.
+    onSuccess: (_data, payload) => {
+      if (payload.draftId) queryClient.invalidateQueries({ queryKey: importDraftKeys.pending });
+    },
+  });
+}
+
+// --- Imports under review ---------------------------------------------------------
+
+export const importDraftKeys = {
+  pending: ['purchases', 'import-drafts', 'pending'] as const,
+  one: (id: string) => ['purchases', 'import-drafts', id] as const,
+};
+
+/** Keep a sheet as soon as it is read, so its review can be picked up again. */
+export function useCreateImportDraftMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: CreateImportDraftRequest) => {
+      const { data } = await apiClient.post<ApiResponse<PurchaseImportDraft>>('/purchases/import/drafts', payload, {
+        timeout: 120_000,
+      });
+      return data.data!;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: importDraftKeys.pending }),
+  });
+}
+
+/** A saved import, to carry on with. Read once: the page keeps working state itself. */
+export function useImportDraftQuery(id: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: importDraftKeys.one(id ?? ''),
+    queryFn: async () => {
+      const { data } = await apiClient.get<ApiResponse<PurchaseImportDraft>>(`/purchases/import/drafts/${id}`, {
+        timeout: 60_000,
+      });
+      return data.data!;
+    },
+    enabled: Boolean(id) && enabled,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** Invoices waiting on the "Under review" list. */
+export function usePendingImportsQuery(enabled = true) {
+  return useQuery({
+    queryKey: importDraftKeys.pending,
+    queryFn: async () => {
+      const { data } = await apiClient.get<
+        ApiResponse<{ invoices: PendingImportInvoice[]; drafts: ImportDraftSummary[] }>
+      >('/purchases/import/drafts/pending');
+      return data.data!;
+    },
+    enabled,
+  });
+}
+
+export function useDiscardDraftInvoicesMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, keys, discard }: { id: string; keys: string[]; discard: boolean }) => {
+      const { data } = await apiClient.post<ApiResponse<PurchaseImportDraft>>(
+        `/purchases/import/drafts/${id}/discard-invoices`,
+        { keys, discard },
+      );
+      return data.data!;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: importDraftKeys.pending }),
+  });
+}
+
+export function useDiscardImportDraftMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      await apiClient.delete(`/purchases/import/drafts/${id}`);
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: importDraftKeys.pending }),
   });
 }
 

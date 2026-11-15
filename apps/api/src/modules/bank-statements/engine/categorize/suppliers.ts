@@ -116,11 +116,12 @@ export function matchSuppliersLocally(rows: BankRowForMatch[], suppliers: Suppli
   return { matches, uncertain };
 }
 
-export async function loadSuppliers(tenantId: string, db?: Db): Promise<Supplier[]> {
-  // Raw SQL isn't tenant-scoped automatically.
+export async function loadSuppliers(tenantId: string, shopId: string, db?: Db): Promise<Supplier[]> {
+  // Raw SQL isn't tenant-scoped automatically. A bank account is a shop's,
+  // and so are the suppliers it pays.
   const { rows } = await query<{ id: string; company_name: string }>(
-    'SELECT id, company_name FROM distributors WHERE tenant_id = $1 AND is_active',
-    [tenantId],
+    'SELECT id, company_name FROM distributors WHERE tenant_id = $1 AND shop_id = $2 AND is_active',
+    [tenantId, shopId],
     db,
   );
   return rows.map((r) => ({ id: r.id, name: r.company_name }));
@@ -154,7 +155,12 @@ export async function applySupplierMatches(tenantId: string, statementId: string
     [tenantId, statementId],
   );
   if (!rows.length) return 0;
-  const matches = await matchSuppliers(rows, await loadSuppliers(tenantId), opts);
+  const { rows: statement } = await query<{ shop_id: string }>(
+    'SELECT shop_id FROM bank_statements WHERE id = $1 AND tenant_id = $2',
+    [statementId, tenantId],
+  );
+  if (!statement[0]) return 0;
+  const matches = await matchSuppliers(rows, await loadSuppliers(tenantId, statement[0].shop_id), opts);
   const updates = rows.map((r, i) => ({
     id: r.id,
     distributor_id: matches[i]?.distributorId ?? null,

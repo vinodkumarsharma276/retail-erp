@@ -154,13 +154,10 @@ export async function seedPurchases(
     for (let i = 0; i < PURCHASES_PER_SHOP; i++) {
       const seed = seedBase++;
 
-      // Pick a distributor (weighted per shop — first 10 are "preferred")
-      const shopIndex = shops.findIndex((s) => s.id === shop.id);
-      const preferredStart = shopIndex * 10;
-      // 70% from preferred 10, 30% from any
-      const distributor = rand(seed) < 0.7
-        ? distributors[(preferredStart + Math.floor(rand(seed + 1) * 10)) % distributors.length]
-        : distributors[Math.floor(rand(seed + 2) * distributors.length)];
+      // Pick one of this shop's own distributors.
+      const own = distributors.filter((d) => d.shopId === shop.id);
+      if (own.length === 0) continue;
+      const distributor = own[Math.floor(rand(seed + 1) * own.length)];
 
       // Determine valid categories for this distributor
       const validCats = distribToCats.get(distributor.id) ?? leafCategories;

@@ -128,8 +128,10 @@ export const distributorsService = {
     search?: string;
     sortBy?: DistributorSortKey;
     sortDir?: SortDirection;
+    /** The shops in view: one, or every shop the user can reach in All Shops. */
+    shopIds: string[];
   }) {
-    const where: Prisma.DistributorWhereInput = {};
+    const where: Prisma.DistributorWhereInput = { shopId: { in: filters.shopIds } };
 
     if (filters.search) {
       where.OR = [
@@ -145,6 +147,7 @@ export const distributorsService = {
     const sortDir: SortDirection = filters.sortDir ?? (isPlainSort(sortBy) ? 'asc' : 'desc');
 
     const include = {
+      shop: { select: { id: true, name: true, code: true } },
       categories: {
         include: {
           category: { select: { id: true, name: true, slug: true, path: true } },
@@ -219,6 +222,7 @@ export const distributorsService = {
     const distributor = await prisma.distributor.findUnique({
       where: { id },
       include: {
+        shop: { select: { id: true, name: true, code: true } },
         categories: {
           include: {
             category: {
@@ -269,33 +273,32 @@ export const distributorsService = {
     paymentTerms?: string | null;
     creditLimit?: number;
     categoryIds?: string[];
-  }, userId: string, tenantId: string) {
+  }, userId: string, tenantId: string, shopId: string) {
     const { categoryIds, ...distributorData } = data;
 
-    // Check for duplicate GST number (scoped to tenant)
+    // Duplicates are looked for in this shop only: each shop keeps its own
+    // record of a supplier it buys from.
     if (distributorData.gstNumber) {
       const existingGst = await prisma.distributor.findFirst({
-        where: { tenantId, gstNumber: distributorData.gstNumber },
+        where: { tenantId, shopId, gstNumber: distributorData.gstNumber },
       });
       if (existingGst) {
         throw new Error(`A distributor with GST number "${distributorData.gstNumber}" already exists (${existingGst.companyName})`);
       }
     }
 
-    // Check for duplicate PAN number (scoped to tenant)
     if (distributorData.panNumber) {
       const existingPan = await prisma.distributor.findFirst({
-        where: { tenantId, panNumber: distributorData.panNumber },
+        where: { tenantId, shopId, panNumber: distributorData.panNumber },
       });
       if (existingPan) {
         throw new Error(`A distributor with PAN number "${distributorData.panNumber}" already exists (${existingPan.companyName})`);
       }
     }
 
-    // Check for duplicate bank account number (scoped to tenant)
     if (distributorData.bankAccountNumber) {
       const existingBank = await prisma.distributor.findFirst({
-        where: { tenantId, bankAccountNumber: distributorData.bankAccountNumber },
+        where: { tenantId, shopId, bankAccountNumber: distributorData.bankAccountNumber },
       });
       if (existingBank) {
         throw new Error(`A distributor with bank account "${distributorData.bankAccountNumber}" already exists (${existingBank.companyName})`);
@@ -339,6 +342,7 @@ export const distributorsService = {
         paymentTerms: distributorData.paymentTerms ?? null,
         creditLimit: distributorData.creditLimit ?? 0,
         tenant: { connect: { id: tenantId } },
+        shop: { connect: { id: shopId } },
         creator: { connect: { id: userId } },
         // Nested creates don't inherit the parent's tenant, so each join row
         // has to carry `tenantId` explicitly.
@@ -434,8 +438,8 @@ export const distributorsService = {
    * a duplicate that happens to be on page seven is still a duplicate.
    * Only the four fields the check looks at are read back.
    */
-  async checkDuplicates(candidates: CandidateDistributor[]) {
-    return checkCandidatesForDuplicates(candidates);
+  async checkDuplicates(candidates: CandidateDistributor[], shopId: string) {
+    return checkCandidatesForDuplicates(candidates, shopId);
   },
 
   /**
@@ -567,7 +571,7 @@ export const distributorsService = {
     const ids = [...sourceIds, targetId];
     const found = await prisma.distributor.findMany({
       where: { id: { in: ids } },
-      select: { id: true, companyName: true },
+      select: { id: true, companyName: true, shopId: true },
     });
 
     const missing = ids.filter((id) => !found.some((d) => d.id === id));
@@ -580,6 +584,13 @@ export const distributorsService = {
     }
 
     const target = found.find((d) => d.id === targetId)!;
+    // Each shop has its own books: one shop's supplier cannot absorb another's bills.
+    const elsewhere = found.find((d) => d.shopId !== target.shopId);
+    if (elsewhere) {
+      throw new DistributorInUseError(
+        `${elsewhere.companyName} belongs to another shop. Only suppliers of the same shop can be merged.`,
+      );
+    }
 
     return prisma.$transaction(async (tx) => {
       const purchases = await tx.purchase.updateMany({
@@ -681,30 +692,28 @@ export const distributorsService = {
 
     const { categoryIds, ...updateData } = data;
 
-    // Check for duplicate GST number (exclude self)
+    // Duplicates are looked for among the same shop's suppliers (exclude self).
     if (updateData.gstNumber) {
       const existingGst = await prisma.distributor.findFirst({
-        where: { gstNumber: updateData.gstNumber, id: { not: id } },
+        where: { shopId: existing.shopId, gstNumber: updateData.gstNumber, id: { not: id } },
       });
       if (existingGst) {
         throw new Error(`A distributor with GST number "${updateData.gstNumber}" already exists (${existingGst.companyName})`);
       }
     }
 
-    // Check for duplicate PAN number (exclude self)
     if (updateData.panNumber) {
       const existingPan = await prisma.distributor.findFirst({
-        where: { panNumber: updateData.panNumber, id: { not: id } },
+        where: { shopId: existing.shopId, panNumber: updateData.panNumber, id: { not: id } },
       });
       if (existingPan) {
         throw new Error(`A distributor with PAN number "${updateData.panNumber}" already exists (${existingPan.companyName})`);
       }
     }
 
-    // Check for duplicate bank account number (exclude self)
     if (updateData.bankAccountNumber) {
       const existingBank = await prisma.distributor.findFirst({
-        where: { bankAccountNumber: updateData.bankAccountNumber, id: { not: id } },
+        where: { shopId: existing.shopId, bankAccountNumber: updateData.bankAccountNumber, id: { not: id } },
       });
       if (existingBank) {
         throw new Error(`A distributor with bank account "${updateData.bankAccountNumber}" already exists (${existingBank.companyName})`);

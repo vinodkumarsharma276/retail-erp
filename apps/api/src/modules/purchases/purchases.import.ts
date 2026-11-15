@@ -9,7 +9,7 @@ import type {
   PurchaseImportRow,
   SupplierLookAlike,
 } from '@retailerp/shared-types';
-import { describeGstin, nameSimilarity, normalizePhone, normalizeTaxId, SIMILAR_NAME_THRESHOLD } from '@retailerp/shared-utils';
+import { describeGstin, importInvoiceKey as sharedImportInvoiceKey, nameSimilarity, normalizePhone, normalizeTaxId, SIMILAR_NAME_THRESHOLD, supplierNameKey } from '@retailerp/shared-utils';
 import { prisma } from '../../config/database.js';
 import { applySupplierAdvances } from '../distributors/supplier-advances.js';
 
@@ -35,12 +35,11 @@ const clean = (s: string | undefined | null) => (s ?? '').replace(/\s+/g, ' ').t
 const lower = (s: string | undefined | null) => clean(s).toLowerCase();
 
 /** Supplier name for matching: lower-case, no punctuation or "M/s". */
-function nameKey(name: string): string {
-  return lower(name)
-    .replace(/^m\/?s\.?\s+/, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
+const nameKey = supplierNameKey;
+
+/** The invoice a row belongs to: supplier, invoice number and date. */
+export const importInvoiceKey = (row: Pick<PurchaseImportRow, 'distributorName' | 'invoiceNumber' | 'invoiceDate'>): string =>
+  sharedImportInvoiceKey(row);
 
 function normalizeGst(gst: string | undefined): string | null {
   const g = clean(gst).toUpperCase().replace(/\s+/g, '');
@@ -178,7 +177,8 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       },
     }),
     prisma.distributor.findMany({
-      where: { tenantId: ctx.tenantId },
+      // Only this shop's suppliers: another shop's record of the same business is not this shop's.
+      where: { tenantId: ctx.tenantId, shopId: ctx.shopId },
       select: {
         id: true, companyName: true, gstNumber: true, panNumber: true, phone: true,
         addressLine1: true, city: true, state: true, pincode: true,
@@ -193,11 +193,17 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     categoryByName.set(lower(c.name), c);
   }
   const categoryById = new Map(categories.map((c) => [c.id, c]));
+  /**
+   * What the "choose a category" panel calls a row: the sheet's product type,
+   * else the item as the sheet words it ("HAVELLS BEARD TRIMMER BT2111 BLACK",
+   * not the bare model). A choice made there is keyed by the same label.
+   */
+  const unplacedLabel = (row: PurchaseImportRow) => clean(row.categoryName) || clean(row.itemName) || clean(row.modelNumber);
   /** A category settled by the item classifier wins over matching by name. */
   const resolveCategory = (row: PurchaseImportRow) => {
     if (row.categoryId && categoryById.has(row.categoryId)) return categoryById.get(row.categoryId)!;
     const key = lower(row.categoryName);
-    const mappedId = categoryMap.get(key);
+    const mappedId = categoryMap.get(lower(unplacedLabel(row)));
     if (mappedId && categoryById.has(mappedId)) return categoryById.get(mappedId)!;
     return key ? categoryByName.get(key) ?? null : null;
   };
@@ -214,7 +220,7 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
   // --- Group lines into invoices ----------------------------------------------
   const groups = new Map<string, PurchaseImportRow[]>();
   for (const row of rows) {
-    const key = [nameKey(row.distributorName), lower(row.invoiceNumber), clean(row.invoiceDate)].join('|');
+    const key = importInvoiceKey(row);
     const list = groups.get(key) ?? [];
     list.push(row);
     groups.set(key, list);
@@ -243,16 +249,12 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     const choice = request.distributorChoices?.[sheetKey];
     let matched: (typeof distributors)[number] | undefined;
     let matchedBy: 'gst' | 'name' | 'user' | null = null;
-    let forcedNew = false;
-    if (choice && choice !== 'new' && distributorById.has(choice)) {
+    if (choice && distributorById.has(choice)) {
       matched = distributorById.get(choice);
       matchedBy = 'user';
     } else if (gst && distributorByGst.has(gst)) {
-      // The same GSTIN is the same registration; "create new" cannot apply.
       matched = distributorByGst.get(gst);
       matchedBy = 'gst';
-    } else if (choice === 'new') {
-      forcedNew = true;
     } else if (distributorName && distributorByName.has(nameKey(distributorName))) {
       matched = distributorByName.get(nameKey(distributorName));
       matchedBy = 'name';
@@ -275,11 +277,14 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
           findLookAlikes({ name: distributorName, gst, pan: sheetDetails.panNumber, phone: sheetDetails.phone }, distributors),
         );
       }
-      lookAlikes = forcedNew ? [] : lookAlikesBySheetKey.get(sheetKey)!;
-      warnings.push(
+      lookAlikes = lookAlikesBySheetKey.get(sheetKey)!;
+      // A supplier is never created behind the person's back: they add it
+      // through the distributor form (with its duplicate checks) or link
+      // the invoice to one on file.
+      errors.push(
         lookAlikes.length > 0
-          ? `New supplier "${distributorName}" will be created — unless it is ${lookAlikes.map((l) => `"${l.name}"`).join(' or ')} already on file.`
-          : `New supplier "${distributorName}" will be created.`,
+          ? `Supplier "${distributorName}" is not on file — link it to ${lookAlikes.map((l) => `"${l.name}"`).join(' or ')}, or add it as a new distributor.`
+          : `Supplier "${distributorName}" is not on file — add it as a new distributor first.`,
       );
     }
     if (lines.some((l) => clean(l.distributorGst)) && !gst) {
@@ -339,14 +344,15 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       const category = resolveCategory(line);
       const categoryName = clean(line.categoryName);
       if (!category) {
-        const k = lower(categoryName) || lower(modelNumber);
-        const entry = unknownCategoryRows.get(k) ?? { name: categoryName || modelNumber, rows: 0 };
+        const label = unplacedLabel(line);
+        const k = lower(label);
+        const entry = unknownCategoryRows.get(k) ?? { name: label, rows: 0 };
         entry.rows += 1;
         unknownCategoryRows.set(k, entry);
         errors.push(
           categoryName
             ? `${at}: product type "${categoryName}" isn't a known category — choose one.`
-            : `${at}: "${modelNumber}" has no product type — choose a category for it.`,
+            : `${at}: "${label}" has no product type — choose a category for it.`,
         );
       }
 
@@ -453,7 +459,6 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
         matchedId: matched?.id ?? null,
         matchedName: matched?.companyName ?? null,
         matchedBy,
-        forcedNew,
         sheetDetails,
         lookAlikes,
         fieldsToFill,
@@ -569,15 +574,19 @@ export const purchaseImportService = {
     return (await plan(request, ctx)).preview;
   },
 
-  async commit(request: PurchaseImportRequest, ctx: PlanContext & { userId: string }): Promise<PurchaseImportResult> {
+  async commit(
+    request: PurchaseImportRequest,
+    ctx: PlanContext & { userId: string; skipKeys?: ReadonlySet<string> },
+  ): Promise<PurchaseImportResult> {
     const { preview, rows } = await plan(request, ctx);
     const rowByNumber = new Map(rows.map((r) => [r.rowNumber, r]));
-    const createdSuppliers = new Map<string, string>(); // sheetKey → id, for invoices later in this run
     const results: PurchaseImportResult['results'] = [];
     // Importing invoice by invoice: only these are saved, though the whole
     // sheet was planned (so cross-invoice checks still see every line).
     const wanted = request.invoiceKeys?.length ? new Set(request.invoiceKeys) : null;
-    const chosen = wanted ? preview.invoices.filter((inv) => wanted.has(inv.key)) : preview.invoices;
+    // Invoices the person set aside are never imported, whatever was asked for.
+    const chosen = (wanted ? preview.invoices.filter((inv) => wanted.has(inv.key)) : preview.invoices)
+      .filter((inv) => !ctx.skipKeys?.has(inv.key));
 
     // One record per uploaded file, so every invoice it brought in can be
     // traced back to it — and shown as imported on the list. Importing one
@@ -660,38 +669,15 @@ export const purchaseImportService = {
 
       try {
         const outcome = await prisma.$transaction(async (tx) => {
-          // Supplier: matched, created earlier in this run, or new.
-          let distributorId = inv.distributor.matchedId ?? createdSuppliers.get(inv.distributor.sheetKey) ?? null;
-          if (!distributorId) {
-            const firstRow = rowByNumber.get(inv.rowNumbers[0]);
-            const d = await tx.distributor.create({
-              data: {
-                tenantId: ctx.tenantId,
-                companyName: inv.distributor.name,
-                contactPerson: inv.distributor.name,
-                phone: clean(firstRow?.distributorPhone).replace(/\D/g, '').slice(-10),
-                gstNumber: inv.distributor.gstNumber,
-                panNumber:
-                  sheetPan(firstRow) || describeGstin(inv.distributor.gstNumber)?.pan || null,
-                addressLine1: clean(firstRow?.distributorAddress).slice(0, 255),
-                city: clean(firstRow?.distributorCity).slice(0, 100),
-                state: clean(firstRow?.distributorState).slice(0, 100),
-                pincode: clean(firstRow?.distributorPincode).replace(/\D/g, '').slice(0, 6),
-                dynamicAttributes: { importedFrom: 'excel', needsReview: true },
-                createdBy: ctx.userId,
-              },
-            });
-            distributorId = d.id;
-            createdSuppliers.set(inv.distributor.sheetKey, d.id);
-          } else {
-            // Re-check inside the transaction: an earlier invoice in this run
-            // may have recorded the same supplier invoice.
-            const dup = await tx.purchase.findFirst({
-              where: { tenantId: ctx.tenantId, distributorId, invoiceNumber: { equals: inv.invoiceNumber, mode: 'insensitive' } },
-              select: { id: true },
-            });
-            if (dup) return { skipped: dup.id };
-          }
+          // Only suppliers on file reach here: an unmatched one is an error in the plan.
+          const distributorId = inv.distributor.matchedId!;
+          // Re-check inside the transaction: an earlier invoice in this run
+          // may have recorded the same supplier invoice.
+          const dup = await tx.purchase.findFirst({
+            where: { tenantId: ctx.tenantId, distributorId, invoiceNumber: { equals: inv.invoiceNumber, mode: 'insensitive' } },
+            select: { id: true },
+          });
+          if (dup) return { skipped: dup.id };
 
           const purchase = await tx.purchase.create({
             data: {
@@ -825,7 +811,6 @@ export const purchaseImportService = {
         netAmount: { increment: round2(importedInvoices.reduce((s, i) => s + i.netAmount, 0)) },
         skippedCount: { increment: results.filter((r) => r.status === 'skipped').length },
         failedCount: { increment: results.filter((r) => r.status === 'failed').length },
-        distributorsCreated: { increment: createdSuppliers.size },
         distributorsUpdated: { increment: updatedDistributors.size },
       },
     });
@@ -835,7 +820,6 @@ export const purchaseImportService = {
       created: created.length,
       skipped: results.filter((r) => r.status === 'skipped').length,
       failed: results.filter((r) => r.status === 'failed').length,
-      distributorsCreated: createdSuppliers.size,
       distributorsUpdated: updatedDistributors.size,
       batchId: batch.id,
     };

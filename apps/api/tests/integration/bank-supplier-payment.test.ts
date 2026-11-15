@@ -20,10 +20,10 @@ async function setup() {
     },
   });
   const supplier = await prisma.distributor.create({
-    data: { tenantId, companyName: 'NAVRANG MARKETING', contactPerson: 'Ravi', phone: '9811111111', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+    data: { tenantId, shopId, companyName: 'NAVRANG MARKETING', contactPerson: 'Ravi', phone: '9811111111', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
   });
   await prisma.distributor.create({
-    data: { tenantId, companyName: 'NAVRANG DISTRIBUTORS', contactPerson: 'Amit', phone: '9822222222', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+    data: { tenantId, shopId, companyName: 'NAVRANG DISTRIBUTORS', contactPerson: 'Amit', phone: '9822222222', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
   });
   const bill = (shop: string, n: string, date: string, amount: number) =>
     prisma.purchase.create({
@@ -48,7 +48,7 @@ async function setup() {
   const deposit = await tx('NAVRANG MARKETING REFUND / TFR', 5000, 'NEFT/IMPS/RTGS', 'S1', 2);
   // A supplier paid before any bill from them is recorded.
   const laxmi = await prisma.distributor.create({
-    data: { tenantId, companyName: 'LAXMI ENTERPRISES', contactPerson: 'Laxmi', phone: '9833333333', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+    data: { tenantId, shopId, companyName: 'LAXMI ENTERPRISES', contactPerson: 'Laxmi', phone: '9833333333', addressLine1: 'Market', city: 'Delhi', state: 'Delhi', pincode: '110001' },
   });
   const neft = await tx('NFT/FBBT262925890053 Laxmi Enterpris ICIC0001917 V / FT', -166500, 'NEFT/IMPS/RTGS', 'S8958855', 3);
   return {
@@ -199,7 +199,7 @@ describe('A. Paying a supplier before the bill: advances', () => {
     await expect(tenantContext.runAs(f.tenantId, () => distributorsService.remove([f.laxmi.id]))).rejects.toThrow(/advance payment/);
 
     const keep = await prisma.distributor.create({
-      data: { tenantId: f.tenantId, companyName: 'LAXMI ENTERPRISES PVT LTD', contactPerson: 'L', phone: '9844444444', addressLine1: 'M', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+      data: { tenantId: f.tenantId, shopId: f.shopId, companyName: 'LAXMI ENTERPRISES PVT LTD', contactPerson: 'L', phone: '9844444444', addressLine1: 'M', city: 'Delhi', state: 'Delhi', pincode: '110001' },
     });
     await tenantContext.runAs(f.tenantId, () => distributorsService.merge([f.laxmi.id], keep.id));
     const moved = await prisma.supplierAdvance.findFirstOrThrow({ where: { statementTransactionId: f.neft.id } });

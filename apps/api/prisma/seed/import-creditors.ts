@@ -10,7 +10,7 @@
  * the two cannot drift apart — only the reporting differs.
  *
  * Usage (from apps/api):
- *   npx tsx prisma/seed/import-creditors.ts <file.xlsx> [--tenant vn] [--apply]
+ *   npx tsx prisma/seed/import-creditors.ts <file.xlsx> --shop VE [--tenant vn] [--apply]
  *
  * Without --apply it reports what it would do and writes nothing.
  */
@@ -42,9 +42,10 @@ async function main() {
   const file = args.find((a) => !a.startsWith('--'));
   const apply = args.includes('--apply');
   const tenantSlug = (arg(args, 'tenant') ?? 'vn').trim();
+  const shopCode = (arg(args, 'shop') ?? '').trim().toUpperCase();
 
-  if (!file) {
-    console.error('Usage: npx tsx prisma/seed/import-creditors.ts <file.xlsx> [--tenant vn] [--apply]');
+  if (!file || !shopCode) {
+    console.error('Usage: npx tsx prisma/seed/import-creditors.ts <file.xlsx> --shop VE [--tenant vn] [--apply]');
     process.exit(1);
   }
 
@@ -57,6 +58,12 @@ async function main() {
     console.error(
       `No tenant with slug "${tenantSlug}". Known: ${all.map((t) => `${t.slug} (${t.name})`).join(', ')}`,
     );
+    process.exit(1);
+  }
+  // Suppliers belong to a shop: the sheet's creditors become that shop's.
+  const shop = await prisma.shop.findFirst({ where: { tenantId: tenant.id, code: shopCode }, select: { id: true, name: true } });
+  if (!shop) {
+    console.error(`No shop with code "${shopCode}" in ${tenant.name}.`);
     process.exit(1);
   }
 
@@ -89,9 +96,9 @@ async function main() {
   // takes the tenant from this context rather than from an argument.
   const run = <T>(fn: () => Promise<T>) => tenantContext.runAs(tenant.id, fn);
 
-  const plan = await run(() => planDistributorImport(sheet.rows, tenant.id));
+  const plan = await run(() => planDistributorImport(sheet.rows, tenant.id, shop.id));
   const result = apply
-    ? await run(() => commitDistributorImport(sheet.rows, tenant.id, null))
+    ? await run(() => commitDistributorImport(sheet.rows, tenant.id, shop.id, null))
     : null;
 
   // --- Report --------------------------------------------------------------

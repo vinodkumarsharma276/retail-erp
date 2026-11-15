@@ -64,7 +64,9 @@ able to browse suppliers. Bank row balances are not separately gated by
 `bank.view_account_balance` in these routes.
 
 All list/export/detail/write SQL filters tenant and authorized shops or validates scoped records
-before operations. Supplier matching uses tenant-wide suppliers; payment allocation explicitly
+before operations. Supplier matching uses the statement shop's own suppliers (suppliers are
+per shop since 2026-11-15); a person choosing a supplier for rows of another shop, or paying a
+supplier that is not the row shop's, is refused. Payment allocation explicitly
 uses the transaction's shop, not whatever shop has that supplier's largest balance.
 
 ## User workflows

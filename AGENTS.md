@@ -101,6 +101,11 @@ npm run docs:test                             # context-checker regression tests
 - Within a tenant, data is further scoped by shop. `middleware/shop-scope.ts` sets
   `request.shopFilter` (`shopId`, `shopIds`, `allShops`) from the JWT + `X-Shop-Id` header.
   Services must honour it.
+- **Distributors (suppliers) belong to one shop** (`Distributor.shopId`): the same business
+  supplying two shops is two records. Match, list and duplicate-check suppliers within the
+  shop; a purchase's supplier must be its shop's. See [distributors](docs/features/distributors.md).
+- The web header's shop lives in each tab's memory but every request reads `currentShopId`
+  from `localStorage` (shared by tabs); `Header.tsx` syncs tabs via the `storage` event.
 
 ### Access control — permissions, not role names
 - Roles: `owner`, `admin`, `accountant`, `others` (staff), `employee` (mobile-only). Roles are
@@ -207,6 +212,9 @@ those gaps are not approval to reproduce unsafe behavior in Flutter or expand ac
 - Popups (tooltips, menus, suggestion lists) that can open inside a table or scroll box use
   `components/ui/floating.tsx` (`Floating`, portalled to `document.body`); an `absolute` popup in a
   cell is clipped by DataTable's `overflow`. Include the popup's ref in any click-outside check.
+- Every data table offers **Refresh**: `DataTable` shows it by default (`refreshable`,
+  `onRefresh`); a hand-built list uses `components/ui/refresh-button.tsx`. Queries stay fresh for
+  5 min and don't refetch on window focus (`lib/query-client.ts`), so this is how users reload.
 - DB-driven dynamic forms (`form_definitions` / `form_fields`) render product, customer,
   distributor and sale forms — field changes need no deploy.
 - Only comment code that needs clarifying. Match surrounding style; no new dependencies without need.

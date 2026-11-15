@@ -1,4 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowRight, CheckCircle2, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import type { ClassifyItemsResponse, ItemClassification } from '@retailerp/shared-types';
 import { formatINR, formatDateIN } from '@retailerp/shared-utils';
@@ -28,6 +29,8 @@ import { useCreateCategoryMutation } from '../../hooks/useProducts';
 
 export interface IdentifyInvoice {
   key: string;
+  /** The server's key for this invoice (supplier, number, date). */
+  importKey: string;
   invoiceNumber: string;
   voucherNumber: string | null;
   supplier: string;
@@ -44,6 +47,12 @@ export interface IdentifyResult {
   focus?: { supplier: string; invoiceNumber: string };
 }
 
+/** An invoice with nothing left to decide. */
+export interface DoneInvoice {
+  status: 'imported' | 'recorded' | 'discarded';
+  purchaseId?: string;
+}
+
 interface Props {
   /** Distinct item names from the sheet. */
   itemNames: string[];
@@ -56,6 +65,8 @@ interface Props {
    * against the item name, so changing it in one place changes it in both.
    */
   invoices: IdentifyInvoice[];
+  /** Invoices already imported, already on file or set aside, by `importKey`. */
+  done?: Map<string, DoneInvoice>;
   categoryOptions: Array<{ id: string; label: string }>;
   /** Top-level categories, so an approved new one can be filed under one. */
   topLevelCategories: Array<{ id: string; name: string }>;
@@ -102,9 +113,15 @@ function hasBrand(item: ItemClassification): boolean {
   return item.brand.trim().length > 0;
 }
 
-/** A machine answer worth a person's glance: a shaky guess, or one the bill's HSN contradicts. */
+/**
+ * A machine answer worth a person's glance: a shaky guess, or one the bill's
+ * HSN contradicts. A stored guess counts too — it was never more certain for
+ * having been saved, and hiding it on every later import is how a 0.5 guess
+ * went unchecked for weeks.
+ */
 function isUnsure(item: ItemClassification): boolean {
-  return (item.decidedBy === 'ai' && item.confidence <= LOW_CONFIDENCE) || Boolean(item.hsnMismatch);
+  const machine = item.decidedBy === 'ai' || item.decidedBy === 'cache';
+  return (machine && item.confidence <= LOW_CONFIDENCE) || Boolean(item.hsnMismatch);
 }
 
 /**
@@ -131,6 +148,8 @@ export function ItemIdentifyStep(props: Props) {
 
   const [edited, setEdited] = useState<Edited>({});
   const [onlyProblems, setOnlyProblems] = useState(false);
+  /** Imported, already recorded and discarded invoices are hidden unless asked for. */
+  const [showDone, setShowDone] = useState(false);
   const [shownInvoices, setShownInvoices] = useState(INVOICES_PER_PAGE);
   /** The row a web lookup is running for, and what each lookup reported. */
   const [lookingUp, setLookingUp] = useState<string | null>(null);
@@ -230,12 +249,19 @@ export function ItemIdentifyStep(props: Props) {
    * to what needs attention hides an invoice entirely once none of its lines
    * do, rather than leaving an empty heading behind.
    */
+  const doneOf = (invoice: IdentifyInvoice) => props.done?.get(invoice.importKey);
+  const doneCount = useMemo(
+    () => props.invoices.filter((invoice) => props.done?.has(invoice.importKey)).length,
+    [props.invoices, props.done],
+  );
   const visibleInvoices = useMemo(
     () =>
       props.invoices.filter((invoice) =>
-        invoice.lines.some((line) => visibleKeys.has(itemNameKey(line.itemName))),
+        props.done?.has(invoice.importKey)
+          ? showDone && !onlyProblems
+          : invoice.lines.some((line) => visibleKeys.has(itemNameKey(line.itemName))),
       ),
-    [props.invoices, visibleKeys],
+    [props.invoices, props.done, visibleKeys, showDone, onlyProblems],
   );
   const pagedInvoices = useMemo(() => visibleInvoices.slice(0, shownInvoices), [visibleInvoices, shownInvoices]);
   const change = useCallback(
@@ -472,6 +498,17 @@ export function ItemIdentifyStep(props: Props) {
             />
             Only those needing attention
           </label>
+          {doneCount > 0 && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={showDone}
+                onChange={(event) => setShowDone(event.target.checked)}
+                className="h-4 w-4 rounded border-border"
+              />
+              Show {doneCount} done (imported, already recorded or discarded)
+            </label>
+          )}
           {/* Also at the foot of the table; on a long sheet that is a long scroll away. */}
           <Button size="sm" onClick={() => continueOn()} loading={props.continuing || saveCorrections.isPending}>
             Check the invoices
@@ -495,15 +532,19 @@ export function ItemIdentifyStep(props: Props) {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {pagedInvoices.map((invoice, index) => (
+            {pagedInvoices.map((invoice, index) => {
+              const done = doneOf(invoice);
+              return (
               <Fragment key={invoice.key}>
                 <InvoiceHeaderRow
                   invoice={invoice}
                   first={index === 0}
                   onReview={reviewInvoice}
                   busy={props.continuing}
+                  done={done}
                 />
-                {invoice.lines.map((line) => {
+                {/* A finished invoice's units are saved: nothing on it is decided here any more. */}
+                {!done && invoice.lines.map((line) => {
                     const nameKey = itemNameKey(line.itemName);
                     if (!visibleKeys.has(nameKey)) return null;
                     const item = resolvedByKey.get(nameKey);
@@ -524,7 +565,8 @@ export function ItemIdentifyStep(props: Props) {
                     );
                   })}
               </Fragment>
-            ))}
+              );
+            })}
             {visibleInvoices.length === 0 && (
               <tr>
                 <td colSpan={7} className="px-3 py-8 text-center text-sm text-muted-foreground">
@@ -604,12 +646,15 @@ const InvoiceHeaderRow = memo(function InvoiceHeaderRow({
   first,
   onReview,
   busy,
+  done,
 }: {
   invoice: IdentifyInvoice;
   first: boolean;
   /** Check just this invoice and open it on the review, where it is imported on its own. */
   onReview: (invoice: IdentifyInvoice) => void;
   busy: boolean;
+  /** Set when nothing is left to do: shown instead of the review button. */
+  done?: DoneInvoice;
 }) {
   return (
     <>
@@ -618,11 +663,11 @@ const InvoiceHeaderRow = memo(function InvoiceHeaderRow({
           <td colSpan={7} className="h-4 p-0" />
         </tr>
       )}
-      <tr className="bg-primary/10">
-        <td colSpan={7} className="border-l-4 border-l-primary px-3 py-2.5">
+      <tr className={done ? 'bg-muted/60' : 'bg-primary/10'}>
+        <td colSpan={7} className={cn('border-l-4 px-3 py-2.5', done ? 'border-l-muted-foreground/40' : 'border-l-primary')}>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <span className="flex flex-wrap items-center gap-2">
-              <Receipt className="h-4 w-4 shrink-0 text-primary" />
+              <Receipt className={cn('h-4 w-4 shrink-0', done ? 'text-muted-foreground' : 'text-primary')} />
               <span className="text-[15px] font-semibold">{invoice.supplier || '(no supplier named)'}</span>
               <span className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs">
                 {invoice.invoiceNumber}
@@ -630,7 +675,19 @@ const InvoiceHeaderRow = memo(function InvoiceHeaderRow({
               {invoice.voucherNumber && (
                 <span className="text-xs text-muted-foreground">bill {invoice.voucherNumber}</span>
               )}
-              {/* Beside the invoice number, so a wide table never scrolls it out of view. */}
+              {done ? (
+                <>
+                  <Badge tone={done.status === 'discarded' ? 'neutral' : 'success'} dot className="ml-1">
+                    {done.status === 'imported' ? 'Imported' : done.status === 'recorded' ? 'Already recorded' : 'Discarded'}
+                  </Badge>
+                  {done.purchaseId && (
+                    <Link to={`/purchases/${done.purchaseId}`} className="text-xs text-primary underline">
+                      View purchase
+                    </Link>
+                  )}
+                </>
+              ) : (
+              /* Beside the invoice number, so a wide table never scrolls it out of view. */
               <Button
                 size="xs"
                 className="ml-1 shadow-sm"
@@ -640,6 +697,7 @@ const InvoiceHeaderRow = memo(function InvoiceHeaderRow({
               >
                 Review &amp; import <ArrowRight className="ml-1 h-3 w-3" />
               </Button>
+              )}
             </span>
             <span className="text-xs font-medium text-muted-foreground">
               {/^\d{4}-\d{2}-\d{2}$/.test(invoice.date) ? formatDateIN(invoice.date) : invoice.date}

@@ -130,10 +130,11 @@ async function main() {
     const cat = (c: typeof fallback | null) => c ?? fallback;
 
     // --- Suppliers ------------------------------------------------------------
-    const distributor = (companyName: string, gst: string, phone: string) =>
-      prisma.distributor.create({ data: { tenantId, companyName, contactPerson: companyName.split(' ')[0], phone, gstNumber: gst, addressLine1: 'Naka Hindola', city: 'Lucknow', state: 'Uttar Pradesh', pincode: '226001', createdBy: owner.id } });
-    const awadh = await distributor('Awadh Electronics Distributors', '09AAACA5555B1Z9', '9839011111');
-    const gomti = await distributor('Gomti Mobile Traders', '09AAACG6666C1Z8', '9839022222');
+    const distributor = (shopId: string, companyName: string, gst: string, phone: string) =>
+      prisma.distributor.create({ data: { tenantId, shopId, companyName, contactPerson: companyName.split(' ')[0], phone, gstNumber: gst, addressLine1: 'Naka Hindola', city: 'Lucknow', state: 'Uttar Pradesh', pincode: '226001', createdBy: owner.id } });
+    // Each shop keeps its own suppliers: Awadh supplies SE, Gomti supplies SM.
+    const awadh = await distributor(shops[0].id, 'Awadh Electronics Distributors', '09AAACA5555B1Z9', '9839011111');
+    const gomti = await distributor(shops[1].id, 'Gomti Mobile Traders', '09AAACG6666C1Z8', '9839022222');
 
     // --- Purchases (through the purchase service) ------------------------------
     let unit = 0;

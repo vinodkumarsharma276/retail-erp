@@ -1,17 +1,24 @@
+import type { ReactNode } from 'react';
 import { X, Building2 } from 'lucide-react';
 import type { Distributor } from '@retailerp/shared-types';
-import { DistributorForm } from './DistributorForm';
+import { DistributorForm, type DistributorFormPrefill } from './DistributorForm';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface AddDistributorDialogProps {
   /** Seeds the company name from whatever the user typed in the search box. */
   initialCompanyName?: string;
+  /** Seeds any other details already known, e.g. from an imported sheet. */
+  prefill?: DistributorFormPrefill;
+  /** A line above the form saying where the details came from. */
+  note?: ReactNode;
   onCreated: (distributor: Distributor) => void;
   onClose: () => void;
 }
 
 export function AddDistributorDialog({
   initialCompanyName,
+  prefill,
+  note,
   onCreated,
   onClose,
 }: AddDistributorDialogProps) {
@@ -35,9 +42,12 @@ export function AddDistributorDialog({
           </button>
         </div>
 
+        {note && <div className="border-b bg-info/5 px-4 py-2 text-xs text-muted-foreground">{note}</div>}
+
         <DistributorForm
           layout="dialog"
           initialCompanyName={initialCompanyName}
+          prefill={prefill}
           onSuccess={onCreated}
           onCancel={onClose}
         />

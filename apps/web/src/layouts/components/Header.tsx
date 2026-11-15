@@ -102,6 +102,34 @@ export function Header() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  /**
+   * Another tab switched shop. Every request reads the shop from storage
+   * shared by all tabs, so this tab is already working in that shop — the
+   * header and data must say so, or a page showing one shop writes to
+   * another (a purchase import saved into the wrong shop this way).
+   */
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && !e.key.startsWith('currentShop')) return;
+      // The other tab writes id, name and code one after another and each
+      // arrives as its own event, so all three are re-read every time.
+      const next = {
+        currentShopId: localStorage.getItem('currentShopId'),
+        currentShopName: localStorage.getItem('currentShopName'),
+        currentShopCode: localStorage.getItem('currentShopCode'),
+      };
+      const now = useShopStore.getState();
+      if (next.currentShopId === now.currentShopId && next.currentShopName === now.currentShopName && next.currentShopCode === now.currentShopCode) return;
+      const shopChanged = next.currentShopId !== now.currentShopId;
+      useShopStore.setState(next);
+      if (!shopChanged) return;
+      queryClient.resetQueries();
+      if (next.currentShopId) addToast({ type: 'info', message: 'The shop was changed in another tab — this tab now works in that shop too.' });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [addToast]);
+
   const handleLogout = () => {
     logoutMutation.mutate(undefined, {
       onSettled: () => {

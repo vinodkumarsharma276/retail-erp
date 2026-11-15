@@ -28,9 +28,12 @@ source of truth, including for future Flutter clients.
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
   A non-leaf category filter includes its immediate children, not arbitrary descendants.
 - Direct creation validates category and required active category attributes, optional
-  supplier existence and positive prices. Missing selling price falls back to MRP/cost
+  supplier (it must be **the product's shop's** supplier — suppliers are per shop since
+  2026-11-15) and positive prices. Missing selling price falls back to MRP/cost
   and sets `dynamicAttributes.priceNotSet`.
-- Updates check serial duplication within category, category/supplier existence and adjust
+- Updates check serial duplication within category, category existence, a **newly chosen**
+  supplier belonging to the product's shop (an unchanged one may be another shop's — a
+  transferred unit keeps who first sold it) and adjust
   warranty expiry from original creation date. Direct creation sets warranty from now.
   These are inventory-date calculations, not a promise of sale-date warranty commencement.
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,

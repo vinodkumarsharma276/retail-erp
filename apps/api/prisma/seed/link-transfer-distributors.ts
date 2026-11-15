@@ -10,13 +10,15 @@ import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-async function getOrCreateShopDistributor(tx: any, shop: any, createdBy?: string) {
+async function getOrCreateShopDistributor(tx: any, shop: any, ownerShopId: string, createdBy?: string) {
   const existing = await tx.distributor.findFirst({
-    where: { gstNumber: shop.gstNumber },
+    where: { shopId: ownerShopId, gstNumber: shop.gstNumber },
   });
   if (existing) return existing;
   return tx.distributor.create({
     data: {
+      tenantId: shop.tenantId,
+      shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
       phone: shop.phone,
@@ -62,7 +64,7 @@ async function main() {
     if (!fromShop) continue;
 
     await prisma.$transaction(async (tx) => {
-      const dist = await getOrCreateShopDistributor(tx, fromShop, audit.performedBy ?? undefined);
+      const dist = await getOrCreateShopDistributor(tx, fromShop, p.shopId, audit.performedBy ?? undefined);
       await tx.product.update({
         where: { id: p.id },
         data: { distributorId: dist.id },

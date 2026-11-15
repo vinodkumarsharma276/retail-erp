@@ -214,6 +214,7 @@ model Tenant {
   employees                       Employee[]
   appSettings                     AppSetting[]
   purchaseImportBatches           PurchaseImportBatch[]
+  purchaseImportDrafts            PurchaseImportDraft[]
   importItemClassifications       ImportItemClassification[]
 
   platformAuditLogs      PlatformAuditLog[]
@@ -396,6 +397,7 @@ model Shop {
   saleRecords           SaleRecord[]
   salesSanitized        SaleRecordSanitized[]
   purchases             Purchase[]
+  distributors          Distributor[]
   expenses              Expense[]
   bankAccounts          BankAccount[]
   bankStatements        BankStatement[]
@@ -410,6 +412,7 @@ model Shop {
   auditLogs             AuditLog[]
   collectionAssigns     EmployeeCollectionAssignment[]
   purchaseImportBatches PurchaseImportBatch[]
+  purchaseImportDrafts  PurchaseImportDraft[]
   supplierAdvances      SupplierAdvance[]
   customerSearchEntries CustomerSearchEntry[]
   customerSearchImports CustomerSearchImportBatch[]
@@ -478,6 +481,7 @@ model User {
   notificationTokens    NotificationToken[]
   bankReconciled        BankTransaction[]                @relation("Reconciler")
   purchaseImportBatches PurchaseImportBatch[]            @relation("PurchaseImportBatchCreator")
+  purchaseImportDrafts  PurchaseImportDraft[]            @relation("PurchaseImportDraftCreator")
   customerSearchEntries CustomerSearchEntry[]            @relation("CustomerSearchEntryCreator")
   customerSearchImports CustomerSearchImportBatch[]      @relation("CustomerSearchImportCreator")
 
@@ -822,6 +826,9 @@ model Distributor {
   tenantId String @map("tenant_id")
   /// Owning tenant. Each tenant maintains its own supplier list.
   /// Nullable during migration; becomes NOT NULL after backfill.
+  /// The shop whose supplier this is. Each shop is its own GST entity with its
+  /// own books: a supplier two shops buy from is two records, one per shop.
+  shopId   String @map("shop_id")
 
   companyName       String   @map("company_name") @db.VarChar(300)
   contactPerson     String   @map("contact_person") @db.VarChar(200)
@@ -849,6 +856,7 @@ model Distributor {
 
   creator               User?                  @relation("DistributorCreator", fields: [createdBy], references: [id])
   tenant                Tenant                 @relation(fields: [tenantId], references: [id])
+  shop                  Shop                   @relation(fields: [shopId], references: [id])
   categories            DistributorCategory[]
   purchases             Purchase[]
   products              Product[]
@@ -857,6 +865,7 @@ model Distributor {
   supplierAdvances      SupplierAdvance[]
 
   @@index([tenantId])
+  @@index([shopId])
   @@index([companyName])
   @@index([gstNumber])
   @@index([phone])
@@ -2088,11 +2097,63 @@ model PurchaseImportBatch {
   creator User?  @relation("PurchaseImportBatchCreator", fields: [createdBy], references: [id])
 
   purchases Purchase[]
+  drafts    PurchaseImportDraft[]
 
   @@index([tenantId])
   @@index([shopId])
   @@index([createdAt])
   @@map("purchase_import_batches")
+}
+
+/// A purchase sheet uploaded and read, kept until every invoice on it is
+/// imported or discarded — so a long review survives a refresh, a closed tab
+/// or the next day, without uploading the sheet or identifying its items again.
+/// Rows and the person's answers are saved as they are given.
+model PurchaseImportDraft {
+  id       String @id @default(uuid())
+  tenantId String @map("tenant_id")
+  shopId   String @map("shop_id")
+
+  fileName       String  @map("file_name") @db.VarChar(255)
+  /// "tally_purchase_register", "mapped_columns" or "unbilled_sheet".
+  sourceFormat   String  @map("source_format") @db.VarChar(40)
+  billed         Boolean @default(true)
+  period         String? @db.VarChar(100)
+  sheetOwnerName String? @map("sheet_owner_name") @db.VarChar(300)
+
+  /// "identify" until the items are settled, then "review".
+  stage  String @default("identify") @db.VarChar(20)
+  /// "open" while anything is left to decide; "completed" or "discarded" after.
+  status String @default("open") @db.VarChar(20)
+
+  /// The rows as the sheet was read (PurchaseImportRow[]), never changed.
+  sourceRows    Json @map("source_rows")
+  /// The rows as they now stand, with identified items and edits applied.
+  rows          Json
+  skippedRows   Json @default("[]") @map("skipped_rows")
+  /// The person's answers: category map, supplier choices and replacements,
+  /// blank-filling, paid marking.
+  decisions     Json @default("{}")
+  /// One summary per invoice from the last check, for the "Under review" list.
+  invoices      Json @default("[]")
+  /// Invoice keys set aside, and invoices imported (key → purchase).
+  discardedKeys Json @default("[]") @map("discarded_keys")
+  imported      Json @default("{}")
+
+  /// The import record the approved invoices go into, once there is one.
+  batchId String? @map("batch_id")
+
+  createdBy String?  @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  tenant  Tenant               @relation(fields: [tenantId], references: [id])
+  shop    Shop                 @relation(fields: [shopId], references: [id])
+  creator User?                @relation("PurchaseImportDraftCreator", fields: [createdBy], references: [id])
+  batch   PurchaseImportBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, shopId, status])
+  @@map("purchase_import_drafts")
 }
 
 /// What an item name on a purchase sheet means.

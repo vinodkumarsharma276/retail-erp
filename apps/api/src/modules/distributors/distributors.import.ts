@@ -34,6 +34,7 @@ export class DistributorImportBlocked extends Error {}
  */
 export async function checkDistributorDuplicates(
   rows: ParsedCreditor[],
+  shopId: string,
 ): Promise<DuplicateReport[]> {
   return checkCandidatesForDuplicates(
     rows.map((row) => ({
@@ -43,6 +44,7 @@ export async function checkDistributorDuplicates(
       gstNumber: row.gstNumber,
       panNumber: row.panNumber,
     })),
+    shopId,
   );
 }
 
@@ -58,8 +60,12 @@ export async function checkDistributorDuplicates(
  */
 export async function checkCandidatesForDuplicates(
   candidates: CandidateDistributor[],
+  shopId: string,
 ): Promise<DuplicateReport[]> {
+  // Each shop keeps its own suppliers: another shop's record of the same
+  // business is not a duplicate here.
   const existing = await prisma.distributor.findMany({
+    where: { shopId },
     select: { id: true, companyName: true, phone: true, gstNumber: true, panNumber: true },
   });
 
@@ -145,9 +151,10 @@ const clean = (value: unknown) => String(value ?? '').trim();
 export async function planDistributorImport(
   rows: ParsedCreditor[],
   tenantId: string,
+  shopId: string,
 ): Promise<DistributorImportPreview> {
   const existing = await prisma.distributor.findMany({
-    where: { tenantId },
+    where: { tenantId, shopId },
     select: {
       id: true, companyName: true, phone: true, altPhone: true, email: true,
       gstNumber: true, panNumber: true, addressLine1: true, city: true,
@@ -192,7 +199,7 @@ export async function planDistributorImport(
     planned.filter((r) => r.action === 'create').map((r) => r.rowNumber),
   );
   const duplicates = (
-    await checkDistributorDuplicates(rows.filter((r) => creating.has(r.rowNumber)))
+    await checkDistributorDuplicates(rows.filter((r) => creating.has(r.rowNumber)), shopId)
   ).filter((report) => report.clashes.length > 0 || report.similar.length > 0);
 
   return {
@@ -222,9 +229,10 @@ export interface DistributorImportResult {
 export async function commitDistributorImport(
   rows: ParsedCreditor[],
   tenantId: string,
+  shopId: string,
   userId: string | null,
 ): Promise<DistributorImportResult> {
-  const plan = await planDistributorImport(rows, tenantId);
+  const plan = await planDistributorImport(rows, tenantId, shopId);
 
   // Only the rows that would make a *new* supplier can duplicate one. A row
   // matching an existing supplier is an update to it, which is the point of
@@ -237,7 +245,7 @@ export async function commitDistributorImport(
     plan.rows.filter((r) => r.action === 'create').map((r) => r.rowNumber),
   );
   const blocking = (
-    await checkDistributorDuplicates(rows.filter((r) => creating.has(r.rowNumber)))
+    await checkDistributorDuplicates(rows.filter((r) => creating.has(r.rowNumber)), shopId)
   ).filter((report) => report.clashes.length > 0);
 
   if (blocking.length > 0) {
@@ -262,6 +270,7 @@ export async function commitDistributorImport(
           const row = byRowNumber.get(planned.rowNumber)!;
           return {
             tenantId,
+            shopId,
             companyName: row.companyName,
             contactPerson: row.contactPerson,
             phone: row.phone,

@@ -12,6 +12,7 @@ import { RecordPaymentDialog } from '../../components/RecordPaymentDialog';
 import { ViewSaleButton } from '../../components/ViewSaleButton';
 import { PromiseDialog } from '../../components/PromiseDialog';
 import { Button } from '../../components/ui/button';
+import { RefreshButton } from '../../components/ui/refresh-button';
 
 const ZONE_OPTIONS = ['East', 'West', 'North', 'South', 'Delhi', 'Ghaziabad', 'Noida'] as const;
 
@@ -103,6 +104,7 @@ export function CallListTab() {
           </div>
         )}
         {isFetching && !isLoading && <Loader2 className="mb-2 h-4 w-4 animate-spin text-muted-foreground" />}
+        <RefreshButton className="ml-auto" />
       </div>
 
       {data && (

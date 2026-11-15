@@ -8,6 +8,7 @@ import { useToastStore } from '../../stores/toast-store';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { usePermission, useCanCheck } from '../../hooks/usePermission';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { RefreshButton } from '../../components/ui/refresh-button';
 
 type Tab = 'roles' | 'users';
 
@@ -675,11 +676,14 @@ function UsersPanel() {
             className="w-72 rounded-md border bg-field py-1.5 pl-8 pr-2 text-sm"
           />
         </div>
-        <p className="text-xs text-muted-foreground">
-          {usersQ.data
-            ? `${filtered.length} of ${usersQ.data.length} user${usersQ.data.length === 1 ? '' : 's'}`
-            : ''}
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="text-xs text-muted-foreground">
+            {usersQ.data
+              ? `${filtered.length} of ${usersQ.data.length} user${usersQ.data.length === 1 ? '' : 's'}`
+              : ''}
+          </p>
+          <RefreshButton />
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-md border bg-card">

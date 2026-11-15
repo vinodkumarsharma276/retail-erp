@@ -2,7 +2,7 @@
 
 // ---------------------------------------------------------------------------
 // Bulk distributors seed â€” 40 distributors total (10 per shop).
-// Distributors are global (no shop_id); each is linked to 2-5 leaf categories.
+// Distributors belong to a shop; each is linked to 2-5 leaf categories.
 // ---------------------------------------------------------------------------
 
 const COMPANY_PREFIXES = [
@@ -75,6 +75,8 @@ export async function seedDistributors(
 
   const firstAdmin = await prisma.user.findFirst({ where: { tenantId, role: 'admin' } });
   const createdBy = firstAdmin?.id ?? null;
+  const shops = await prisma.shop.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+  if (shops.length === 0) return [];
 
   const distributors: Distributor[] = [];
 
@@ -96,6 +98,7 @@ export async function seedDistributors(
     const distributor = await prisma.distributor.create({
       data: {
         tenantId,
+        shopId: shops[Math.floor(i / 10) % shops.length].id,
         companyName,
         contactPerson: contact,
         phone,

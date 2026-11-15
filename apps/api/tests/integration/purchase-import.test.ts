@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PurchaseImportRow } from '@retailerp/shared-types';
 import { tenantContext } from '../../src/config/tenant-context.js';
 import { purchaseImportService } from '../../src/modules/purchases/purchases.import.js';
+import { DraftError, purchaseImportDrafts } from '../../src/modules/purchases/purchases.drafts.js';
 import { createInstallmentSale, prisma, toNumber } from '../helpers/fixtures';
 
 /**
@@ -29,13 +30,13 @@ async function setup() {
   // Billed from Uttar Pradesh; the sheet below bills from Delhi under the same PAN.
   const satyam = await prisma.distributor.create({
     data: {
-      tenantId, companyName: 'SATYAM SALES PVT LTD', contactPerson: 'S', phone: '9811111111', gstNumber: '09AAACS1813N1Z8',
+      tenantId, shopId, companyName: 'SATYAM SALES PVT LTD', contactPerson: 'S', phone: '9811111111', gstNumber: '09AAACS1813N1Z8',
       addressLine1: 'B-62, SEC-57, NOIDA', city: 'Noida', state: 'Uttar Pradesh', pincode: '201301',
     },
   });
   const bhasin = await prisma.distributor.create({
     data: {
-      tenantId, companyName: 'BHASIN DISTRIBUTORS', contactPerson: 'B', phone: '9650492499', gstNumber: '09AJIPB8589J1ZK',
+      tenantId, shopId, companyName: 'BHASIN DISTRIBUTORS', contactPerson: 'B', phone: '9650492499', gstNumber: '09AJIPB8589J1ZK',
       addressLine1: 'R-6/238, RAJ NAGAR', city: 'Ghaziabad', state: 'Uttar Pradesh', pincode: '201002',
     },
   });
@@ -92,21 +93,30 @@ describe('P. Purchase import: suppliers, details and invoice-by-invoice import',
     expect(first.distributor.matchedId).toBeNull();
     expect(first.distributor.lookAlikes[0]).toMatchObject({ id: f.satyam.id, name: 'SATYAM SALES PVT LTD' });
     expect(first.distributor.lookAlikes[0].reasons.join(' ')).toMatch(/same PAN/);
-    expect(first.warnings.join(' ')).toMatch(/unless it is "SATYAM SALES PVT LTD"/);
+    expect(first.errors.join(' ')).toMatch(/Supplier "SATYAM SALES \(DELHI\)" is not on file — link it to "SATYAM SALES PVT LTD", or add it/);
 
     const sheetKey = first.distributor.sheetKey;
     const linked = byNumber(await preview(f, { distributorChoices: { [sheetKey]: f.satyam.id } }), 'DL-1');
     expect(linked.distributor).toMatchObject({ matchedId: f.satyam.id, matchedBy: 'user', lookAlikes: [] });
+    expect(linked.errors).toEqual([]);
     // Now on file, the sheet's other GSTIN shows as a difference to decide on.
     expect(linked.distributor.differences.map((d) => d.field)).toContain('gstNumber');
+  });
 
-    const forced = byNumber(await preview(f, { distributorChoices: { [sheetKey]: 'new' } }), 'DL-1');
-    expect(forced.distributor).toMatchObject({ matchedId: null, forcedNew: true, lookAlikes: [] });
+  it('P1b never creates a supplier: an invoice from one not on file is refused until it is added', async () => {
+    const f = await setup();
+    const result = await commit(f, { invoiceKeys: [byNumber(await preview(f), 'DL-1').key] });
+    expect(result.results).toMatchObject([{ invoiceNumber: 'DL-1', status: 'failed', message: expect.stringMatching(/not on file/) }]);
+    expect(await prisma.distributor.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
-    // A GSTIN on file is the same registration: "new" cannot split it.
-    const gstKey = byNumber(await preview(f), 'GST-1').distributor.sheetKey;
-    const gst = byNumber(await preview(f, { distributorChoices: { [gstKey]: 'new' } }), 'GST-1');
-    expect(gst.distributor).toMatchObject({ matchedId: f.bhasin.id, matchedBy: 'gst', forcedNew: false });
+    // Added through the distributor form, it is then linked by its id.
+    const added = await prisma.distributor.create({
+      data: { tenantId: f.tenantId, shopId: f.shopId, companyName: 'SATYAM SALES (DELHI)', contactPerson: 'S', phone: '9811122222', gstNumber: '07AAACS1813N1Z2', addressLine1: 'x', city: 'Delhi', state: 'Delhi', pincode: '110001' },
+    });
+    const byGst = byNumber(await preview(f), 'DL-1');
+    expect([byGst.distributor.matchedId, byGst.errors]).toEqual([added.id, []]);
+    const again = await commit(f, { invoiceKeys: [byGst.key] });
+    expect(again.results.map((r) => r.status)).toEqual(['created']);
   });
 
   it('P2 shows where the sheet and the supplier on file disagree, and replaces only what was chosen', async () => {
@@ -145,6 +155,21 @@ describe('P. Purchase import: suppliers, details and invoice-by-invoice import',
     const again = await preview(f);
     expect(byNumber(again, 'GST-1').duplicateOf).not.toBeNull();
     expect(byNumber(again, 'DL-1').duplicateOf).toBeNull();
+
+    // Each shop keeps its own suppliers: another shop has no record of this one,
+    // so the bill recorded here is neither a duplicate there nor importable without adding the supplier.
+    const other = await prisma.shop.create({
+      data: {
+        tenantId: f.tenantId, name: 'Branch Two', code: `B${f.shopId.slice(0, 4)}`, gstNumber: `09BRTW${f.shopId.slice(0, 4).toUpperCase()}1Z5`,
+        panNumber: 'AAAAA0000A', addressLine1: 'x', city: 'x', state: 'x', pincode: '201001', phone: '9000000000',
+      },
+    });
+    const elsewhere = await tenantContext.runAs(f.tenantId, () =>
+      purchaseImportService.preview({ rows: rows(f) }, { tenantId: f.tenantId, shopId: other.id }),
+    );
+    const there = byNumber(elsewhere, 'GST-1');
+    expect([there.duplicateOf, there.distributor.matchedId]).toEqual([null, null]);
+    expect(there.errors.join(' ')).toMatch(/not on file/);
   });
 
   it('P4 lists required details a product is missing, without blocking it; IMEIs still block', async () => {
@@ -152,7 +177,7 @@ describe('P. Purchase import: suppliers, details and invoice-by-invoice import',
     const p = await preview(f);
     const dl = byNumber(p, 'DL-1');
     expect(dl.items[0].missingAttributes).toEqual([{ name: 'resolution', label: 'Resolution' }]);
-    expect(dl.errors).toEqual([]);
+    expect(dl.errors).toEqual([expect.stringMatching(/^Supplier .* is not on file/)]);
     expect(dl.warnings.join(' ')).toMatch(/A line is missing Resolution/);
     expect(byNumber(p, 'GST-2').items[0].missingAttributes).toEqual([]);
     expect(byNumber(p, 'GST-3').errors.join(' ')).toMatch(/needs an IMEI/);
@@ -160,5 +185,127 @@ describe('P. Purchase import: suppliers, details and invoice-by-invoice import',
     // Definitions for the screen: details only — brand and IMEIs are shown elsewhere.
     expect(p.categoryAttributes[f.tv.id].map((a) => a.name)).toEqual(['screen_size', 'resolution', 'smart_tv']);
     expect(p.categoryAttributes[f.phone.id]).toEqual([]);
+  });
+
+  it('P5 a line with no product type is listed by its item name, and the category chosen for it is applied', async () => {
+    const f = await setup();
+    const line: PurchaseImportRow = {
+      rowNumber: 9, invoiceNumber: 'GST-9', invoiceDate: '2026-09-06', distributorName: 'BHASIN DISTRIBUTORS',
+      distributorGst: '09AJIPB8589J1ZK', itemName: 'HAVELLS BEARD TRIMMER BT2111 BLACK', modelNumber: 'BT2111', brand: 'Havells',
+      quantity: 1, rate: 500,
+    };
+    const run = (categoryMap?: Record<string, string>) =>
+      tenantContext.runAs(f.tenantId, () =>
+        purchaseImportService.preview({ rows: [line], categoryMap }, { tenantId: f.tenantId, shopId: f.shopId }),
+      );
+    const before = await run();
+    expect(before.unknownCategories).toEqual([{ name: 'HAVELLS BEARD TRIMMER BT2111 BLACK', rows: 1 }]);
+    const after = await run({ 'havells beard trimmer bt2111 black': f.tv.id });
+    expect([after.unknownCategories, after.invoices[0].items[0].categoryId]).toEqual([[], f.tv.id]);
+  });
+});
+
+describe('Q. Imports under review (saved drafts)', () => {
+  const ctxOf = (f: Fixture) => ({ tenantId: f.tenantId, shopId: f.shopId, userId: f.userId });
+  const scoped = <T,>(f: Fixture, fn: () => Promise<T>) => tenantContext.runAs(f.tenantId, fn);
+
+  it('Q1 keeps a sheet from the moment it is read, and lists its invoices as waiting', async () => {
+    const f = await setup();
+    const draft = await scoped(f, () =>
+      purchaseImportDrafts.create(
+        { fileName: 'apr.xlsx', sourceFormat: 'purchase_sheet', billed: true, rows: rows(f), skippedRows: [9] },
+        ctxOf(f),
+      ),
+    );
+    expect(draft).toMatchObject({ stage: 'identify', status: 'open', fileName: 'apr.xlsx', skippedRows: [9] });
+    expect(draft.counts.identify).toBe(4);
+
+    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctxOf(f)));
+    expect(pending.invoices.map((i) => [i.invoiceNumber, i.status, i.draftId])).toEqual([
+      ['DL-1', 'identify', draft.id],
+      ['GST-1', 'identify', draft.id],
+      ['GST-2', 'identify', draft.id],
+      ['GST-3', 'identify', draft.id],
+    ]);
+    // A row's own wording survives the save, so "same item" lines still group.
+    expect((await scoped(f, () => purchaseImportDrafts.load(draft.id, ctxOf(f)))).sourceRows).toHaveLength(4);
+  });
+
+  it('Q2 saves rows and answers with each check, imports invoice by invoice, and finishes when nothing is left', async () => {
+    const f = await setup();
+    const ctx = ctxOf(f);
+    const draft = await scoped(f, () =>
+      purchaseImportDrafts.create({ fileName: 'apr.xlsx', sourceFormat: 'purchase_sheet', billed: true, rows: rows(f) }, ctx),
+    );
+    const edited = rows(f).map((r) => (r.invoiceNumber === 'GST-2' ? { ...r, itemName: 'LG 32 TV', attributes: { ...r.attributes, smart_tv: 'true' } } : r));
+    const request = { rows: edited, draftId: draft.id, updateDistributors: false, markPaid: { paymentMode: 'upi' as const } };
+
+    // The person checks: the rows and answers are kept, and where each invoice stands.
+    let saved = await scoped(f, async () => {
+      const preview = await purchaseImportService.preview(request, ctx);
+      await purchaseImportDrafts.recordPreview(await purchaseImportDrafts.load(draft.id, ctx), request, preview);
+      return purchaseImportDrafts.load(draft.id, ctx);
+    });
+    expect(saved.stage).toBe('review');
+    expect(saved.decisions).toMatchObject({ updateDistributors: false, markPaid: { paymentMode: 'upi' } });
+    expect(saved.rows.find((r) => r.invoiceNumber === 'GST-2')?.itemName).toBe('LG 32 TV');
+    expect(Object.fromEntries(saved.invoices.map((i) => [i.invoiceNumber, i.status]))).toEqual({
+      'DL-1': 'problems', 'GST-1': 'ready', 'GST-2': 'ready', 'GST-3': 'problems',
+    });
+
+    // Set one aside: it is never imported, even when asked for.
+    saved = await scoped(f, () => purchaseImportDrafts.discardInvoices(draft.id, [saved.invoices.find((i) => i.invoiceNumber === 'DL-1')!.key], true, ctx));
+    const keyOf = (n: string) => saved.invoices.find((i) => i.invoiceNumber === n)!.key;
+    const importNow = (keys: string[]) =>
+      scoped(f, async () => {
+        const current = await purchaseImportDrafts.load(draft.id, ctx);
+        const body = { ...request, invoiceKeys: keys, batchId: current.batchId ?? undefined };
+        const result = await purchaseImportService.commit(body, {
+          ...ctx, skipKeys: new Set([...current.discardedKeys, ...Object.keys(current.imported)]),
+        });
+        await purchaseImportDrafts.recordCommit(current, body, result);
+        return result;
+      });
+    const first = await importNow([keyOf('GST-1'), keyOf('DL-1')]);
+    expect(first.results.map((r) => [r.invoiceNumber, r.status])).toEqual([['GST-1', 'created']]);
+    const second = await importNow([keyOf('GST-2')]);
+    expect(second.batchId).toBe(first.batchId);
+
+    saved = await scoped(f, () => purchaseImportDrafts.load(draft.id, ctx));
+    expect(Object.fromEntries(saved.invoices.map((i) => [i.invoiceNumber, i.status]))).toEqual({
+      'DL-1': 'discarded', 'GST-1': 'imported', 'GST-2': 'imported', 'GST-3': 'problems',
+    });
+    expect(Object.keys(saved.imported)).toHaveLength(2);
+    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctx));
+    expect(pending.invoices.map((i) => i.invoiceNumber)).toEqual(['GST-3']);
+
+    // Setting the last one aside leaves nothing to decide: the import is finished.
+    await scoped(f, () => purchaseImportDrafts.discardInvoices(draft.id, [keyOf('GST-3')], true, ctx));
+    expect((await scoped(f, () => purchaseImportDrafts.load(draft.id, ctx))).status).toBe('completed');
+    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx))).invoices).toEqual([]);
+    const purchases = await prisma.purchase.findMany({ where: { tenantId: f.tenantId }, select: { invoiceNumber: true, paymentStatus: true } });
+    expect(purchases.map((x) => x.invoiceNumber).sort()).toEqual(['GST-1', 'GST-2']);
+  });
+
+  it('Q3 belongs to its shop: opening it elsewhere is refused by name, and discarding drops it from the list', async () => {
+    const f = await setup();
+    const ctx = ctxOf(f);
+    const other = await prisma.shop.create({
+      data: {
+        tenantId: f.tenantId, name: 'Branch Two', code: `B${f.shopId.slice(0, 4)}`, gstNumber: `09BRTW${f.shopId.slice(0, 4).toUpperCase()}1Z5`,
+        panNumber: 'AAAAA0000A', addressLine1: 'x', city: 'x', state: 'x', pincode: '201001', phone: '9000000000',
+      },
+    });
+    const draft = await scoped(f, () =>
+      purchaseImportDrafts.create({ fileName: 'apr.xlsx', sourceFormat: 'mapped_columns', billed: true, stage: 'review', rows: rows(f) }, ctx),
+    );
+    const elsewhere = scoped(f, () => purchaseImportDrafts.load(draft.id, { ...ctx, shopId: other.id }));
+    await expect(elsewhere).rejects.toThrow(DraftError);
+    await expect(elsewhere).rejects.toThrow(/Test Shop .*Switch to that shop/);
+    expect((await scoped(f, () => purchaseImportDrafts.pending({ ...ctx, shopId: other.id }))).invoices).toEqual([]);
+
+    await scoped(f, () => purchaseImportDrafts.discard(draft.id, ctx));
+    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx))).invoices).toEqual([]);
+    await expect(scoped(f, () => purchaseImportDrafts.load(draft.id, ctx))).rejects.toThrow(/no longer under review/);
   });
 });

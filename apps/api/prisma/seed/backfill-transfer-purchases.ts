@@ -20,6 +20,7 @@ async function getOrCreateShopDistributor(
     Shop,
     'tenantId' | 'code' | 'name' | 'gstNumber' | 'phone' | 'email' | 'addressLine1' | 'addressLine2' | 'city' | 'state' | 'pincode'
   >,
+  ownerShopId: string,
 ) {
   const { tenantId } = fromShop;
   // Match the heuristic in transfers.service.ts: identify by gstNumber
@@ -27,18 +28,19 @@ async function getOrCreateShopDistributor(
   const companyName = `${fromShop.name} (Inter-shop ${fromShop.code})`;
   if (fromShop.gstNumber) {
     const existing = await prisma.distributor.findFirst({
-      where: { tenantId, gstNumber: fromShop.gstNumber },
+      where: { tenantId, shopId: ownerShopId, gstNumber: fromShop.gstNumber },
     });
     if (existing) return existing;
   }
   const byName = await prisma.distributor.findFirst({
-    where: { tenantId, companyName },
+    where: { tenantId, shopId: ownerShopId, companyName },
   });
   if (byName) return byName;
 
   return prisma.distributor.create({
     data: {
       tenantId,
+      shopId: ownerShopId,
       companyName,
       contactPerson: fromShop.name,
       phone: fromShop.phone || '0000000000',
@@ -115,7 +117,7 @@ async function main() {
     const invoiceNumber = t.invoiceNumber ?? `TRF-${t.id.slice(0, 8)}`;
     const invoiceDate = t.receivedAt ?? t.transferDate ?? t.createdAt;
 
-    const distributor = await getOrCreateShopDistributor(t.fromShop);
+    const distributor = await getOrCreateShopDistributor(t.fromShop, t.toShopId);
 
     const purchase = await prisma.purchase.create({
       data: {

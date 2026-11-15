@@ -105,7 +105,9 @@ export const purchasesService = {
     }
 
     if (filters.paymentStatus) {
-      where.paymentStatus = filters.paymentStatus;
+      // One status, or several separated by commas ("pending,partial" = everything still owed).
+      const statuses = filters.paymentStatus.split(',').map((s) => s.trim()).filter(Boolean);
+      where.paymentStatus = statuses.length > 1 ? { in: statuses } : statuses[0];
     }
 
     if (filters.search?.trim()) {
@@ -271,9 +273,9 @@ export const purchasesService = {
       dynamicAttributes?: Record<string, unknown>;
     }>;
   }, userId: string) {
-    // Validate distributor exists
-    const distributor = await prisma.distributor.findUnique({
-      where: { id: data.distributorId },
+    // The supplier has to be this shop's: each shop keeps its own.
+    const distributor = await prisma.distributor.findFirst({
+      where: { id: data.distributorId, shopId },
     });
     if (!distributor) {
       throw new Error('Distributor not found');
@@ -504,7 +506,7 @@ export const purchasesService = {
     }>;
   }, userId: string) {
     const distributor = await prisma.distributor.findFirst({
-      where: { id: data.distributorId, tenantId },
+      where: { id: data.distributorId, tenantId, shopId },
       select: { id: true, companyName: true },
     });
     if (!distributor) {

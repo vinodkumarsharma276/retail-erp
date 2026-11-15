@@ -1,5 +1,8 @@
 export interface Distributor {
   id: string;
+  /** The shop whose supplier this is — each shop keeps its own. */
+  shopId?: string;
+  shop?: { id: string; name: string; code: string };
   companyName: string;
   contactPerson: string;
   phone: string;

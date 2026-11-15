@@ -241,6 +241,13 @@ export function DistributorListPage() {
         </span>
       ),
     },
+    ...(allShopsMode
+      ? [{
+          key: 'shop',
+          header: 'Shop',
+          render: (row: DistributorListItem) => <span className="text-xs font-medium text-muted-foreground">{row.shop?.code ?? '—'}</span>,
+        }]
+      : []),
     {
       key: 'contactPerson',
       header: 'Contact Person',
@@ -365,6 +372,10 @@ export function DistributorListPage() {
         }
         actions={
           can('distributors.create') && (
+            // Each shop keeps its own suppliers, so one is added to the shop in view.
+            allShopsMode ? (
+              <span className="text-sm text-muted-foreground">Choose a shop at the top to add distributors.</span>
+            ) : (
             <div className="flex flex-wrap gap-2">
               <Link to="/distributors/import">
                 <Button
@@ -378,6 +389,7 @@ export function DistributorListPage() {
                 <Button icon={<Plus className="h-3.5 w-3.5" />}>Add distributor</Button>
               </Link>
             </div>
+            )
           )
         }
       />

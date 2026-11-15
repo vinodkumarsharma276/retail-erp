@@ -3,6 +3,7 @@ import { Calendar, Check, ChevronDown, Store } from 'lucide-react';
 import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Outlet } from 'react-router-dom';
 import { PageHeader as AppPageHeader } from '../../../components/PageHeader';
+import { RefreshButton } from '../../../components/ui/refresh-button';
 import { isAllShops, useShopStore } from '../../../stores/shop-store';
 import { SHOP_COLOR } from '../lib/colors';
 import { useMeta } from '../lib/queries';
@@ -191,7 +192,16 @@ function FilterBar() {
 export function PageHeader({ title, subtitle, actions, filters = true }: { title: string; subtitle?: ReactNode; actions?: ReactNode; filters?: boolean }) {
   return (
     <>
-      <AppPageHeader title={title} description={subtitle} actions={actions} />
+      <AppPageHeader
+        title={title}
+        description={subtitle}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <RefreshButton />
+            {actions}
+          </div>
+        }
+      />
       {filters && <FilterBar />}
     </>
   );

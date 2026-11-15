@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Ch
 import { cn } from '../lib/utils';
 import { ColumnPicker } from './ColumnPicker';
 import { ExportDialog } from './ExportDialog';
+import { RefreshButton } from './ui/refresh-button';
 import { exportCsv, exportExcel, printTable } from '../lib/table-export';
 import { useTablePreferences } from '../hooks/useTablePreferences';
 
@@ -142,6 +143,12 @@ interface DataTableProps<T> {
     totalCount?: number;
     fetchAll?: () => Promise<T[]>;
   };
+  /**
+   * Show a Refresh button above the table (default true). It reloads every query on screen
+   * unless `onRefresh` says what to reload instead.
+   */
+  refreshable?: boolean;
+  onRefresh?: () => Promise<unknown> | void;
 }
 
 /** Narrower than this and a column is unreadable rather than compact. */
@@ -195,6 +202,8 @@ export function DataTable<T>({
   tableId,
   exportConfig,
   expandable,
+  refreshable = true,
+  onRefresh,
 }: DataTableProps<T>) {
   /** Which row is open. One at a time: two open rows push the rest off. */
   const [openKey, setOpenKey] = useState<string | null>(expandable?.defaultOpenKey ?? null);
@@ -460,8 +469,9 @@ export function DataTable<T>({
    * matches nothing must not be the thing that traps a hidden column.
    */
   const toolbar =
-    canCustomise || exportConfig ? (
+    refreshable || canCustomise || exportConfig ? (
       <div className="hidden items-center justify-end gap-2 border-b border-border/60 px-3 py-1.5 md:flex">
+        {refreshable && <RefreshButton onRefresh={onRefresh} className="mr-auto" />}
         {exportConfig && (
           <button
             type="button"

@@ -110,7 +110,7 @@ async function world(options: { features?: Record<string, boolean> } = {}) {
   const supplier = (companyName: string, extra: Record<string, unknown> = {}) =>
     prisma.distributor.create({
       data: {
-        tenantId, companyName, contactPerson: 'Contact', phone: `90000${String(++n).padStart(5, '0')}`,
+        tenantId, shopId: shopA.id, companyName, contactPerson: 'Contact', phone: `90000${String(++n).padStart(5, '0')}`,
         addressLine1: 'Market Road', city: 'Testpur', state: 'Uttar Pradesh', pincode: '201001', ...extra,
       },
     });
@@ -269,6 +269,25 @@ describe('P. Paying a supplier', () => {
     expect(detail.advanceBalance).toBe(800);
     expect(detail.advances).toMatchObject([{ shop: { id: w.shopA }, remaining: 800 }]);
   });
+  it('P8 a supplier\'s invoices: all of them, or only those still owed on (several statuses at once)', async () => {
+    const w = await world();
+    const s = await w.supplier('Invoice Traders');
+    await w.bill(w.shopA, s.id, 'I-PENDING', '2026-09-01', 1000);
+    await w.bill(w.shopA, s.id, 'I-PARTIAL', '2026-09-02', 1000, { amountPaid: 400, paymentStatus: 'partial' });
+    await w.bill(w.shopA, s.id, 'I-PAID', '2026-09-03', 1000, { amountPaid: 1000, paymentStatus: 'paid' });
+    await w.bill(w.shopA, s.id, 'I-SETTLED', '2026-09-04', 1000, { paymentStatus: 'settled' });
+    const invoices = async (status: string) => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/purchases?distributorId=${s.id}&paymentStatus=${status}&allShops=true`,
+        headers: { 'x-tenant-slug': w.slug, authorization: `Bearer ${w.owner.token}`, 'x-shop-id': w.shopA },
+      });
+      return (res.json().data as Array<{ invoiceNumber: string }>).map((p) => p.invoiceNumber);
+    };
+    expect(await invoices('')).toEqual(['I-SETTLED', 'I-PAID', 'I-PARTIAL', 'I-PENDING']);
+    expect(await invoices('pending,partial')).toEqual(['I-PARTIAL', 'I-PENDING']);
+    expect(await invoices('paid')).toEqual(['I-PAID']);
+  });
 });
 
 describe('X. Clearing, deleting and merging', () => {
@@ -340,7 +359,7 @@ describe('X. Clearing, deleting and merging', () => {
     expect(await prisma.distributor.count({ where: { id: clean.id } })).toBe(1);
     expect((await w.call('POST', '/delete', w.owner, { ids: [stocked.id] })).json().error).toMatch(/carries its name/);
     expect((await w.call('POST', '/delete', w.clerk, { ids: [clean.id] })).statusCode).toBe(403);
-    expect((await w.call('POST', '/delete', w.owner, { ids: [randomUUID()] })).statusCode).toBe(409);
+    expect((await w.call('POST', '/delete', w.owner, { ids: [randomUUID()] })).statusCode).toBe(404);
 
     expect((await w.call('POST', '/delete', w.owner, { ids: [clean.id] })).json().data).toEqual({ distributors: 1 });
     expect(await prisma.distributorCategory.count({ where: { distributorId: clean.id } })).toBe(0);
@@ -390,8 +409,12 @@ describe('X. Clearing, deleting and merging', () => {
     const dup2 = await w.supplier('Keep Co.', { categories: { create: [{ tenantId: w.tenantId, categoryId: w.category2 }] } });
 
     expect((await w.call('POST', '/merge', w.owner, { sourceIds: [keep.id], targetId: keep.id })).statusCode).toBe(409);
-    expect((await w.call('POST', '/merge', w.owner, { sourceIds: [randomUUID()], targetId: keep.id })).statusCode).toBe(409);
+    expect((await w.call('POST', '/merge', w.owner, { sourceIds: [randomUUID()], targetId: keep.id })).statusCode).toBe(404);
     expect((await w.call('POST', '/merge', w.clerk, { sourceIds: [dup1.id], targetId: keep.id })).statusCode).toBe(403);
+    // Each shop's suppliers are its own: one shop's supplier cannot absorb another's.
+    const shopBs = await w.supplier('Keep Co B', { shopId: w.shopB });
+    const across = await w.call('POST', '/merge', w.owner, { sourceIds: [shopBs.id], targetId: keep.id }, 'all');
+    expect([across.statusCode, across.json().error]).toEqual([409, expect.stringMatching(/belongs to another shop/)]);
 
     const res = await w.call('POST', '/merge', w.owner, { sourceIds: [dup1.id, dup2.id], targetId: keep.id });
     expect(res.json().data).toEqual({ keptName: 'Keep Co', merged: 2, purchases: 1, products: 1, categories: 1 });
@@ -414,6 +437,44 @@ describe('I. Supplier identity', () => {
   const body = (over: Record<string, unknown> = {}) => ({
     companyName: 'Identity Traders', contactPerson: 'Contact', phone: '9000012345', addressLine1: 'Market Road',
     city: 'Testpur', state: 'Uttar Pradesh', pincode: '201001', ...over,
+  });
+
+  it('I7 each shop keeps its own suppliers: added, listed, opened, checked and bought from in that shop only', async () => {
+    const w = await world();
+    const gst = { gstNumber: '09AAACK7777K1Z5' };
+    const a = await w.call('POST', '/', w.owner, body({ companyName: 'Kavya Traders', ...gst }), w.shopA);
+    expect([a.statusCode, a.json().data.shopId]).toEqual([201, w.shopA]);
+    // The same business is a separate record in another shop; a second one in the same shop is a clash.
+    const b = await w.call('POST', '/', w.owner, body({ companyName: 'Kavya Traders', ...gst }), w.shopB);
+    expect([b.statusCode, b.json().data.shopId]).toEqual([201, w.shopB]);
+    expect((await w.call('POST', '/', w.owner, body({ companyName: 'Kavya Again', ...gst, phone: '9000099999' }), w.shopA)).statusCode).toBe(409);
+    // In All Shops there is no shop to add it to.
+    const all = await w.call('POST', '/', w.owner, body({ companyName: 'Nowhere Co', phone: '9000088888' }), 'all');
+    expect([all.statusCode, all.json().error]).toEqual([400, expect.stringMatching(/Choose a shop/)]);
+
+    const names = async (shop: string) => (await w.call('GET', '/?pageSize=50', w.owner, undefined, shop)).json().data.map((d: any) => d.shop.code);
+    expect(await names(w.shopA)).toEqual(['SA']);
+    expect((await names('all')).sort()).toEqual(['SA', 'SB']);
+    const idA = a.json().data.id;
+    expect((await w.call('GET', `/${idA}`, w.owner, undefined, w.shopB)).statusCode).toBe(404);
+    expect((await w.call('GET', `/${idA}`, w.owner, undefined, 'all')).statusCode).toBe(200);
+
+    // The add form's check looks only at this shop's suppliers.
+    const check = (shop: string) =>
+      w.call('POST', '/check-duplicates', w.owner, { candidates: [{ rowNumber: 1, companyName: 'Kavya Traders', ...gst }] }, shop);
+    expect((await check(w.shopA)).json().data[0].clashes).toHaveLength(1);
+    const inB = await w.call('POST', '/', w.owner, body({ companyName: 'Only In B', phone: '9000077777' }), w.shopB);
+    const onlyB = (await w.call('POST', '/check-duplicates', w.owner, { candidates: [{ rowNumber: 1, companyName: 'Only In B', phone: '9000077777' }] }, w.shopA)).json().data[0];
+    expect([inB.statusCode, onlyB.clashes, onlyB.similar]).toEqual([201, [], []]);
+
+    // A purchase in shop B cannot be billed to shop A's supplier.
+    const { purchasesService } = await import('../../src/modules/purchases/purchases.service.js');
+    const bill = (shopId: string) => tenantContext.runAs(w.tenantId, () => purchasesService.create(shopId, w.tenantId, {
+      distributorId: idA, invoiceNumber: `KV-${shopId.slice(0, 4)}`, invoiceDate: '2026-09-01', totalAmount: 1000,
+      items: [{ categoryId: w.category, brand: 'Testbrand', modelNumber: 'TB-1', mrp: 1200, sellingPrice: 1200, purchasePrice: 1000 }],
+    }, w.owner.id));
+    await expect(bill(w.shopB)).rejects.toThrow('Distributor not found');
+    await expect(bill(w.shopA)).resolves.toBeTruthy();
   });
 
   it('I1 creates and edits suppliers, refusing exact GSTIN, PAN or bank account clashes', async () => {
@@ -439,6 +500,18 @@ describe('I. Supplier identity', () => {
     expect(self.json().data).toMatchObject({ city: 'Newtown' });
     expect(self.json().data.categories.map((c: any) => c.category.id)).toEqual([w.category2]);
     expect((await w.call('PUT', `/${randomUUID()}`, w.owner, { city: 'X' })).statusCode).toBe(404);
+  });
+
+  it('I1b a supplier can be added or edited without a phone (flagged on the web as missing it); a short one is refused', async () => {
+    const w = await world();
+    const noPhone = await w.call('POST', '/', w.owner, body({ companyName: 'No Phone Traders', phone: undefined }));
+    expect([noPhone.statusCode, noPhone.json().data.phone]).toEqual([201, '']);
+    const blank = await w.call('POST', '/', w.owner, body({ companyName: 'Blank Phone Traders', phone: '' }));
+    expect([blank.statusCode, blank.json().data.phone]).toEqual([201, '']);
+    expect((await w.call('POST', '/', w.owner, body({ companyName: 'Short Phone', phone: '12345' }))).statusCode).toBe(400);
+
+    const cleared = await w.call('PUT', `/${blank.json().data.id}`, w.owner, { phone: '' });
+    expect([cleared.statusCode, cleared.json().data.phone]).toEqual([200, '']);
   });
 
   it('I2 hides bank, tax and credit fields from users without those permissions', async () => {
@@ -493,7 +566,7 @@ describe('I. Supplier identity', () => {
     expect((await w.call('POST', '/check-duplicates', w.clerk, { candidates: [{ companyName: 'X' }] })).statusCode).toBe(403);
   });
 
-  it('I6 a blank PAN is taken from the GSTIN: on create, on edit and when a purchase import adds the supplier', async () => {
+  it('I6 a blank PAN is taken from the GSTIN: on create, on edit and when a purchase import fills a supplier in', async () => {
     const w = await world();
     const created = (await w.call('POST', '/', w.owner, body({ companyName: 'Gst Only', gstNumber: '09AAACN1234F1Z5' }))).json().data;
     expect(created.panNumber).toBe('AAACN1234F');
@@ -518,11 +591,12 @@ describe('I. Supplier identity', () => {
     expect(preview.invoices.find((i) => i.invoiceNumber === 'OLD-1')!.distributor.fieldsToFill).toContainEqual(
       expect.objectContaining({ field: 'panNumber', value: 'AAACF3333F' }),
     );
-    await tenantContext.runAs(w.tenantId, () =>
+    const result = await tenantContext.runAs(w.tenantId, () =>
       purchaseImportService.commit({ rows, updateDistributors: true, fileName: 'sheet.xlsx' }, { ...ctx, userId: w.owner.id }),
     );
-    const made = await prisma.distributor.findFirstOrThrow({ where: { tenantId: w.tenantId, companyName: 'Brand New Supplier' } });
-    expect(made.panNumber).toBe('AAACB4444B');
+    // A supplier not on file is added through the form, never by the import.
+    expect(result.results.find((r) => r.invoiceNumber === 'NEW-1')).toMatchObject({ status: 'failed' });
+    expect(await prisma.distributor.count({ where: { tenantId: w.tenantId, companyName: 'Brand New Supplier' } })).toBe(0);
     expect((await prisma.distributor.findUniqueOrThrow({ where: { id: onFile.id } })).panNumber).toBe('AAACF3333F');
   });
 

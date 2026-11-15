@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, Building2, Check, Globe, Link2, Pencil, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Building2, Check, Globe, Link2, Pencil, Plus, Undo2, X } from 'lucide-react';
 import type {
   DistributorOverwriteField,
   ImportAttributeDefinition,
@@ -22,8 +22,12 @@ import { Input } from '../../components/ui/input';
 
 export interface SupplierActions {
   /** `null` undoes the choice and goes back to automatic matching. */
-  choose: (sheetKey: string, choice: string | 'new' | null) => void;
+  choose: (sheetKey: string, choice: string | null) => void;
   replace: (distributorId: string, field: DistributorOverwriteField, replace: boolean) => void;
+  /** Open the distributor form, filled in from the sheet. */
+  add: (supplier: PurchaseImportPreviewInvoice['distributor']) => void;
+  /** Whether this person may add distributors. */
+  canAdd: boolean;
 }
 
 /**
@@ -109,81 +113,59 @@ export function SupplierPanel({
     );
   }
 
-  // New, by the person's choice.
-  if (d.forcedNew) {
-    return (
-      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-card px-3 py-2.5 text-sm">
-        <Building2 className="h-4 w-4 text-muted-foreground" />
-        <span>
-          <span className="font-semibold">{d.name}</span> will be added as a new supplier (your choice).
-        </span>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => actions.choose(d.sheetKey, null)}
-          className="inline-flex items-center gap-1 text-xs text-muted-foreground underline hover:text-foreground"
-        >
-          <Undo2 className="h-3 w-3" /> Undo
-        </button>
-      </div>
-    );
-  }
-
-  // New, and nothing on file looks like it.
-  if (d.lookAlikes.length === 0) {
-    return (
-      <div className="mb-3 rounded-md border border-info/40 bg-info/5 px-3 py-2.5 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          <Building2 className="h-4 w-4 text-info" />
-          <span>
-            New supplier: <span className="font-semibold">{d.name}</span>
-          </span>
-          <Badge tone="info">New</Badge>
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          No supplier on file has this GSTIN, PAN, phone or a similar name, so it will be created
-          {details.length ? ` with ${details.join(' · ')}` : ''}.
-        </p>
-      </div>
-    );
-  }
-
-  // New by the rules, but some suppliers on file look like it: ask.
+  // Not on file. Nothing is created behind the person's back: they link it
+  // to a supplier it looks like, or add it through the distributor form —
+  // which runs the same duplicate checks as adding one by hand.
+  const hasLookAlikes = d.lookAlikes.length > 0;
   return (
-    <div className="mb-3 rounded-md border border-warning/50 bg-warning/5 px-3 py-2.5 text-sm">
+    <div className={cn('mb-3 rounded-md border px-3 py-2.5 text-sm', hasLookAlikes ? 'border-warning/50 bg-warning/5' : 'border-info/40 bg-info/5')}>
       <div className="flex flex-wrap items-center gap-2">
-        <AlertTriangle className="h-4 w-4 text-warning" />
+        {hasLookAlikes ? <AlertTriangle className="h-4 w-4 text-warning" /> : <Building2 className="h-4 w-4 text-info" />}
         <span>
-          <span className="font-semibold">{d.name}</span> is not on file by GSTIN or name — is it one of these?
+          Supplier not on file: <span className="font-semibold">{d.name}</span>
         </span>
+        <Badge tone="info">New</Badge>
       </div>
-      {details.length > 0 && <p className="mt-1 text-xs text-muted-foreground">On the sheet: {details.join(' · ')}</p>}
-      <ul className="mt-2 space-y-1.5">
-        {d.lookAlikes.map((l) => (
-          <li key={l.id} className="flex flex-wrap items-center gap-2 rounded border bg-card px-2.5 py-1.5">
-            <span className="font-medium">{l.name}</span>
-            <span className="text-xs text-muted-foreground">
-              {[l.gstNumber && `GSTIN ${l.gstNumber}`, l.phone && `ph ${l.phone}`, l.city].filter(Boolean).join(' · ')}
-            </span>
-            <span className="text-xs text-warning">{l.reasons.join('; ')}</span>
-            <Button
-              size="xs"
-              variant="outline"
-              className="ml-auto"
-              disabled={busy}
-              onClick={() => actions.choose(d.sheetKey, l.id)}
-            >
-              <Link2 className="mr-1 h-3 w-3" /> Same supplier
-            </Button>
-          </li>
-        ))}
-      </ul>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {details.length > 0 ? `On the sheet: ${details.join(' · ')}. ` : ''}
+        {hasLookAlikes
+          ? 'Not matched by GSTIN or name, but these suppliers on file look like it — is it one of them?'
+          : 'No supplier on file has this GSTIN, PAN, phone or a similar name.'}
+      </p>
+      {hasLookAlikes && (
+        <ul className="mt-2 space-y-1.5">
+          {d.lookAlikes.map((l) => (
+            <li key={l.id} className="flex flex-wrap items-center gap-2 rounded border bg-card px-2.5 py-1.5">
+              <span className="font-medium">{l.name}</span>
+              <span className="text-xs text-muted-foreground">
+                {[l.gstNumber && `GSTIN ${l.gstNumber}`, l.phone && `ph ${l.phone}`, l.city].filter(Boolean).join(' · ')}
+              </span>
+              <span className="text-xs text-warning">{l.reasons.join('; ')}</span>
+              <Button
+                size="xs"
+                variant="outline"
+                className="ml-auto"
+                disabled={busy}
+                onClick={() => actions.choose(d.sheetKey, l.id)}
+              >
+                <Link2 className="mr-1 h-3 w-3" /> Same supplier
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="xs" variant="outline" disabled={busy} onClick={() => actions.choose(d.sheetKey, 'new')}>
-          No — add as a new supplier
-        </Button>
+        {actions.canAdd ? (
+          <Button size="xs" disabled={busy} onClick={() => actions.add(d)}>
+            <Plus className="mr-1 h-3 w-3" /> {hasLookAlikes ? 'No — add as new distributor' : 'Add as new distributor'}
+          </Button>
+        ) : (
+          <span className="text-xs font-medium text-destructive">
+            You can’t add distributors — ask someone who can, then open this again.
+          </span>
+        )}
         <span className="text-xs text-muted-foreground">
-          Until you choose, importing adds it as new.{scope}
+          The invoice can’t be imported until its supplier is {hasLookAlikes ? 'linked or added' : 'added'}.{scope}
         </span>
       </div>
     </div>

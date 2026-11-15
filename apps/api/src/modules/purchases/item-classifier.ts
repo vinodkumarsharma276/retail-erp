@@ -532,6 +532,13 @@ export const itemClassifier = {
       // A correction made by hand always stands, even on a refresh.
       if (request.refresh && row.decidedBy !== 'user') continue;
       const category = row.categoryId ? categoryById.get(row.categoryId) ?? null : null;
+      // The stored category was switched off or deleted since (e.g. "Small
+      // Appliances" split into Hair Dryer, Trimmer…). A machine answer is
+      // worked out again against today's categories; reusing it would leave
+      // the item with no category for ever. A person's choice is kept, but
+      // they are asked to choose again.
+      const categoryGone = Boolean(row.categoryId) && !category;
+      if (categoryGone && row.decidedBy !== 'user' && classifierEnabled()) continue;
       const confidence = Number(row.confidence);
       // Only a plain model answer is checked: a person's choice stands, and a
       // "web" answer was already settled against this HSN.
@@ -554,7 +561,7 @@ export const itemClassifier = {
         confidence,
         decidedBy: row.decidedBy === 'user' ? 'user' : 'cache',
         suggestedCategory: null,
-        note: null,
+        note: categoryGone ? 'The category chosen earlier has been switched off — choose another.' : null,
         hsnMismatch,
       });
     }

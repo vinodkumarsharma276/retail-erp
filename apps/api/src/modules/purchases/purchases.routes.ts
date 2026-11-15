@@ -16,6 +16,8 @@ import {
   forgetClassificationsSchema,
   startSeriesSchema,
   deletePurchasesSchema,
+  createImportDraftSchema,
+  discardDraftInvoicesSchema,
 } from './purchases.validation.js';
 
 export async function purchaseRoutes(app: FastifyInstance) {
@@ -42,6 +44,28 @@ export async function purchaseRoutes(app: FastifyInstance) {
     bodyLimit: 25 * 1024 * 1024,
     preHandler: [authenticate, shopScope, requirePermission('purchases.create'), validate(purchaseImportSchema)],
   }, purchasesController.importCommit as any);
+
+  // Sheets kept under review until every invoice is imported or set aside.
+  app.post('/import/drafts', {
+    bodyLimit: 25 * 1024 * 1024,
+    preHandler: [authenticate, shopScope, requirePermission('purchases.create'), validate(createImportDraftSchema)],
+  }, purchasesController.createImportDraft as any);
+
+  app.get('/import/drafts/pending', {
+    preHandler: [authenticate, shopScope, requirePermission('purchases.create')],
+  }, purchasesController.pendingImports as any);
+
+  app.get('/import/drafts/:id', {
+    preHandler: [authenticate, shopScope, requirePermission('purchases.create')],
+  }, purchasesController.getImportDraft as any);
+
+  app.post('/import/drafts/:id/discard-invoices', {
+    preHandler: [authenticate, shopScope, requirePermission('purchases.create'), validate(discardDraftInvoicesSchema)],
+  }, purchasesController.discardDraftInvoices as any);
+
+  app.delete('/import/drafts/:id', {
+    preHandler: [authenticate, shopScope, requirePermission('purchases.create')],
+  }, purchasesController.discardImportDraft as any);
 
   // Identify the sheet item names before the preview, and keep corrections.
   app.post('/import/classify', {

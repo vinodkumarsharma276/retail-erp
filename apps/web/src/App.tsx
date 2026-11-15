@@ -119,7 +119,8 @@ function App() {
           </Route>
           <Route element={<PermissionGuard anyOf={['purchases.create']} />}>
             <Route path="/purchases/new" element={<PurchaseCreatePage />} />
-            <Route path="/purchases/import" element={<PurchaseImportPage />} />
+            {/* One route, so saving a new upload (which adds its id) does not remount the page. */}
+            <Route path="/purchases/import/:draftId?" element={<PurchaseImportPage />} />
           </Route>
           <Route element={<PermissionGuard anyOf={['purchases.detail']} />}>
             <Route path="/purchases/:id" element={<PurchaseDetailPage />} />

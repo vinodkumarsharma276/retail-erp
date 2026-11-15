@@ -40,7 +40,7 @@ export const ocrController = {
     try {
       const file = await readUpload(request);
       const tenantId = request.currentUser!.tenantId;
-      const result = await ocrService.parseInvoice(file, tenantId);
+      const result = await ocrService.parseInvoice(file, tenantId, request.shopFilter!.shopId);
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to parse invoice';

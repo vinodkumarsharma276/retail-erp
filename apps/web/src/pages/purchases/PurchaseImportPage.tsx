@@ -1,5 +1,5 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,8 +12,11 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  Distributor,
   DistributorOverwriteField,
   ImportAttributeDefinition,
+  ImportSourceFormat,
+  PurchaseImportDraft,
   PurchaseImportPreview,
   PurchaseImportPreviewInvoice,
   PurchaseImportRequest,
@@ -22,7 +25,7 @@ import type {
   ProductCategory,
   ProductEnrichBatchModel,
 } from '@retailerp/shared-types';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { formatINR, formatDateIN, guessCityFromAddress, importInvoiceKey } from '@retailerp/shared-utils';
 import { cn } from '../../lib/utils';
 import {
   IMPORT_FIELDS,
@@ -56,14 +59,19 @@ import {
   type CategoryChoice,
   type UnbilledRead,
 } from '../../lib/unbilled-import';
-import { ItemIdentifyStep, type IdentifyInvoice } from './ItemIdentifyStep';
+import { ItemIdentifyStep, type DoneInvoice, type IdentifyInvoice } from './ItemIdentifyStep';
 import {
+  useCreateImportDraftMutation,
+  useDiscardDraftInvoicesMutation,
+  useDiscardImportDraftMutation,
+  useImportDraftQuery,
   useLookupItemMutation,
   usePurchaseImportCommitMutation,
   usePurchaseImportPreviewMutation,
   useSaveClassificationsMutation,
 } from '../../hooks/usePurchases';
 import { ItemEditor, ProductDetails, SupplierPanel, type ItemPatch, type SupplierActions } from './ImportInvoiceParts';
+import { ImportSuppliersDialog, type SupplierToAdd } from './ImportSuppliersDialog';
 import {
   useCategoryTreeQuery,
   useEnrichBatchMutation,
@@ -72,6 +80,8 @@ import {
 import { useShopStore, isAllShops } from '../../stores/shop-store';
 import { PageHeader } from '../../components/PageHeader';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { AddDistributorDialog } from '../../components/AddDistributorDialog';
+import { usePermission } from '../../hooks/usePermission';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { Select } from '../../components/ui/select';
@@ -80,7 +90,15 @@ import { Tabs } from '../../components/ui/tabs';
 import { StatCard } from '../../components/ui/card';
 
 type Step = 'upload' | 'map' | 'identify' | 'review' | 'done';
-type InvoiceFilter = 'all' | 'ready' | 'problems' | 'duplicates';
+
+/** How the sheet was read, kept with the saved import so a resumed one is handled the same way. */
+interface SheetMeta {
+  sourceFormat: ImportSourceFormat;
+  billed: boolean;
+  period?: string;
+  sheetOwnerName?: string;
+}
+type InvoiceFilter = 'all' | 'ready' | 'problems' | 'duplicates' | 'discarded';
 
 const PAGE_SIZE = 50;
 
@@ -158,6 +176,33 @@ export function PurchaseImportPage() {
   const [findingRows, setFindingRows] = useState<Set<number>>(new Set());
   /** One invoice chosen on the identify step, shown alone on the review. */
   const [reviewFocus, setReviewFocus] = useState<{ supplier: string; invoiceNumber: string } | null>(null);
+  /** The sheet's supplier being added through the distributor form. */
+  const [addingSupplier, setAddingSupplier] = useState<PurchaseImportPreviewInvoice['distributor'] | null>(null);
+  /** The sheet's new suppliers, frozen while the bulk-add dialog is open. */
+  const [bulkSuppliers, setBulkSuppliers] = useState<SupplierToAdd[] | null>(null);
+  const canAddDistributor = usePermission('distributors.create');
+
+  // --- The saved import -------------------------------------------------------------
+  // A sheet is kept in the database from the moment it is read, and every check
+  // saves the rows and answers with it. The page address carries its id, so a
+  // refresh, a closed tab or the next day picks the review up where it was.
+  const navigate = useNavigate();
+  const { draftId: routeDraftId } = useParams<{ draftId?: string }>();
+  const [searchParams] = useSearchParams();
+  const [draftId, setDraftId] = useState<string | null>(null);
+  /** The rows as the sheet was read, before any item was identified. */
+  const [sourceRows, setSourceRows] = useState<PurchaseImportRow[]>([]);
+  const [sheetMeta, setSheetMeta] = useState<SheetMeta | null>(null);
+  /** Invoices set aside: never imported, and off the "Under review" list. */
+  const [discardedKeys, setDiscardedKeys] = useState<Set<string>>(new Set());
+  const [resumed, setResumed] = useState<{ createdAt: string; createdByName: string | null } | null>(null);
+  const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
+  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
+  const createDraft = useCreateImportDraftMutation();
+  const discardInvoicesMutation = useDiscardDraftInvoicesMutation();
+  const discardDraftMutation = useDiscardImportDraftMutation();
+  // Fetched only when the address names an import this page is not already holding.
+  const draftQuery = useImportDraftQuery(routeDraftId, routeDraftId !== undefined && routeDraftId !== draftId);
 
   const previewMutation = usePurchaseImportPreviewMutation();
   const commitMutation = usePurchaseImportCommitMutation();
@@ -193,12 +238,13 @@ export function PurchaseImportPage() {
    */
   const identifyInvoices = useMemo<IdentifyInvoice[]>(() => {
     const byKey = new Map<string, IdentifyInvoice>();
-    for (const row of tally?.rows ?? purchaseSheet?.rows ?? unbilled?.rows ?? []) {
+    for (const row of sourceRows) {
       const key = `${row.distributorName}|${row.invoiceNumber}`;
       let invoice = byKey.get(key);
       if (!invoice) {
         invoice = {
           key,
+          importKey: importInvoiceKey(row),
           invoiceNumber: row.invoiceNumber,
           voucherNumber: row.voucherNumber ?? null,
           supplier: row.distributorName,
@@ -218,17 +264,64 @@ export function PurchaseImportPage() {
         rate: row.rate ?? null,
       });
     }
-    return [...byKey.values()];  }, [tally, purchaseSheet, unbilled]);
+    return [...byKey.values()];  }, [sourceRows]);
 
   /** The HSN code the sheet gives each item name, for the classifier to check against. */
   const itemHsnCodes = useMemo(() => {
     const codes: Record<string, string> = {};
-    for (const row of tally?.rows ?? purchaseSheet?.rows ?? unbilled?.rows ?? []) {
+    for (const row of sourceRows) {
       const hsn = row.hsnCode?.trim();
       if (hsn && !(row.modelNumber in codes)) codes[row.modelNumber] = hsn;
     }
     return codes;
-  }, [tally, purchaseSheet, unbilled]);
+  }, [sourceRows]);
+
+  /** Distinct item names, in sheet order — what the identify step works out. */
+  const identifyItemNames = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const row of sourceRows) {
+      const k = row.modelNumber.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      names.push(row.modelNumber);
+    }
+    return names;
+  }, [sourceRows]);
+
+  /** Read outright and identified, rather than mapped column by column. */
+  const readOutright = sheetMeta !== null && sheetMeta.sourceFormat !== 'mapped_columns';
+
+  /**
+   * Keep the sheet as read. Until it is saved the page still works — it just
+   * cannot be picked up again later, which is said on screen.
+   */
+  const keepSheet = (
+    readRows: PurchaseImportRow[],
+    meta: SheetMeta,
+    stage: 'identify' | 'review',
+    name: string,
+    skipped: number[],
+    then?: (id: string | null) => void,
+  ) => {
+    setSourceRows(readRows);
+    setSheetMeta(meta);
+    setDraftSaveError(null);
+    createDraft.mutate(
+      { fileName: name, ...meta, stage, rows: readRows, skippedRows: skipped },
+      {
+        onSuccess: (draft) => {
+          setDraftId(draft.id);
+          navigate(`/purchases/import/${draft.id}`, { replace: true });
+          then?.(draft.id);
+        },
+        onError: (error) => {
+          setDraftSaveError(apiError(error));
+          then?.(null);
+        },
+      },
+    );
+  };
 
 
   const sheet = workbook?.sheets[sheetIndex];
@@ -270,7 +363,9 @@ export function PurchaseImportPage() {
         setPurchaseSheet(null);
         setTally(null);
         setRows(withoutBill.rows);
-        setSkippedRows(withoutBill.parse.skipped.map((entry) => entry.rowNumber));
+        const skipped = withoutBill.parse.skipped.map((entry) => entry.rowNumber);
+        setSkippedRows(skipped);
+        keepSheet(withoutBill.rows, { sourceFormat: 'unbilled_sheet', billed: false }, 'identify', file.name, skipped);
         setStep('identify');
         return;
       }
@@ -283,7 +378,9 @@ export function PurchaseImportPage() {
         setPurchaseSheet(own);
         setTally(null);
         setRows(own.rows);
-        setSkippedRows(own.parse.skipped.map((entry) => entry.rowNumber));
+        const skipped = own.parse.skipped.map((entry) => entry.rowNumber);
+        setSkippedRows(skipped);
+        keepSheet(own.rows, { sourceFormat: 'purchase_sheet', billed: true }, 'identify', file.name, skipped);
         setStep('identify');
         return;
       }
@@ -304,7 +401,20 @@ export function PurchaseImportPage() {
       if (read && read.rows.length > 0) {
         setTally(read);
         setRows(read.rows);
-        setSkippedRows(read.parse.skipped.map((entry) => entry.rowNumber));
+        const skipped = read.parse.skipped.map((entry) => entry.rowNumber);
+        setSkippedRows(skipped);
+        keepSheet(
+          read.rows,
+          {
+            sourceFormat: 'tally_purchase_register',
+            billed: true,
+            period: read.parse.period || undefined,
+            sheetOwnerName: read.parse.ownerName || undefined,
+          },
+          'identify',
+          file.name,
+          skipped,
+        );
         setStep('identify');
         return;
       }
@@ -341,10 +451,10 @@ export function PurchaseImportPage() {
   /** Everything the server needs besides the rows themselves. */
   const importMeta = (): Partial<PurchaseImportRequest> => ({
     fileName,
-    sourceFormat: unbilled ? 'unbilled_sheet' : tally ? 'tally_purchase_register' : 'mapped_columns',
-    billed: !unbilled,
-    period: tally?.parse.period || undefined,
-    sheetOwnerName: tally?.parse.ownerName || undefined,
+    sourceFormat: sheetMeta?.sourceFormat ?? 'mapped_columns',
+    billed: sheetMeta?.billed ?? true,
+    period: sheetMeta?.period,
+    sheetOwnerName: sheetMeta?.sheetOwnerName,
     updateDistributors,
   });
 
@@ -354,14 +464,18 @@ export function PurchaseImportPage() {
     updateDistributors: boolean;
     distributorChoices: Record<string, string>;
     distributorOverwrites: Record<string, DistributorOverwriteField[]>;
+    markPaid: PurchaseImportRequest['markPaid'];
   }
   /** Everything the server plans from, with any just-changed part passed in before state catches up. */
   const inputs = (changes: Partial<PreviewInputs> = {}): PreviewInputs => ({
-    rows, categoryMap, updateDistributors, distributorChoices, distributorOverwrites, ...changes,
+    rows, categoryMap, updateDistributors, distributorChoices, distributorOverwrites,
+    markPaid: markPaid ? { paymentMode } : null,
+    ...changes,
   });
 
-  const runPreview = (changes: Partial<PreviewInputs> = {}) => {
-    const body: PurchaseImportRequest = { ...importMeta(), ...inputs(changes) };
+  /** Check on the server — which, for a saved import, also saves the rows and answers. */
+  const runPreview = (changes: Partial<PreviewInputs> = {}, forDraft: string | null = draftId, meta = importMeta()) => {
+    const body: PurchaseImportRequest = { ...meta, ...inputs(changes), draftId: forDraft ?? undefined };
     previewMutation.mutate(body, {
       onSuccess: (data) => {
         setPreview(data);
@@ -375,7 +489,10 @@ export function PurchaseImportPage() {
     const mapped = mapRows(sheet, { headerRow, mapping, fillDown });
     setRows(mapped.rows);
     setSkippedRows(mapped.skipped);
-    runPreview({ rows: mapped.rows });
+    const meta: SheetMeta = { sourceFormat: 'mapped_columns', billed: true };
+    keepSheet(mapped.rows, meta, 'review', fileName, mapped.skipped, (id) =>
+      runPreview({ rows: mapped.rows }, id, { ...importMeta(), ...meta }),
+    );
   };
 
   const setCategoryFor = (name: string, categoryId: string) => {
@@ -397,7 +514,6 @@ export function PurchaseImportPage() {
       created: results.filter((r) => r.status === 'created').length,
       skipped: results.filter((r) => r.status === 'skipped').length,
       failed: results.filter((r) => r.status === 'failed').length,
-      distributorsCreated: runs.reduce((n, run) => n + run.distributorsCreated, 0),
       distributorsUpdated: runs.reduce((n, run) => n + run.distributorsUpdated, 0),
       batchId: runs[runs.length - 1]?.batchId ?? null,
     };
@@ -414,9 +530,9 @@ export function PurchaseImportPage() {
       {
         ...importMeta(),
         ...inputs(),
-        markPaid: markPaid ? { paymentMode } : null,
         invoiceKeys: keys,
         batchId: batchId ?? undefined,
+        draftId: draftId ?? undefined,
       },
       {
         onSuccess: (data) => {
@@ -437,7 +553,9 @@ export function PurchaseImportPage() {
     );
   };
   const readyKeys = (preview?.invoices ?? [])
-    .filter((i) => !i.errors.length && !i.duplicateOf && sessionResults.get(i.key)?.status !== 'created')
+    .filter(
+      (i) => !i.errors.length && !i.duplicateOf && !discardedKeys.has(i.key) && sessionResults.get(i.key)?.status !== 'created',
+    )
     .map((i) => i.key);
   const doImport = () => {
     setConfirmOpen(false);
@@ -450,6 +568,97 @@ export function PurchaseImportPage() {
   const finish = () => {
     setResult(combine(importRuns));
     setStep('done');
+  };
+
+  // --- Picking a saved import up again ------------------------------------------------
+  /**
+   * Everything is restored from the database: the rows as read and as they
+   * now stand, the answers given, what was set aside and what was imported.
+   * A sheet still being identified opens there (its items come back from the
+   * stored answers, at no cost); one under review is checked again on the
+   * server, which is cheap, and opens on the review.
+   */
+  const restore = (d: PurchaseImportDraft) => {
+    const decisions = d.decisions ?? {};
+    const meta: SheetMeta = {
+      sourceFormat: d.sourceFormat as ImportSourceFormat,
+      billed: d.billed,
+      period: d.period ?? undefined,
+      sheetOwnerName: d.sheetOwnerName ?? undefined,
+    };
+    setDraftId(d.id);
+    setWorkbook(null);
+    setTally(null);
+    setPurchaseSheet(null);
+    setUnbilled(null);
+    setPreview(null);
+    setResult(null);
+    setFileName(d.fileName);
+    setSheetMeta(meta);
+    setSourceRows(d.sourceRows);
+    setRows(d.rows);
+    setSkippedRows(d.skippedRows);
+    setCategoryMap(decisions.categoryMap ?? {});
+    setDistributorChoices(decisions.distributorChoices ?? {});
+    setDistributorOverwrites(decisions.distributorOverwrites ?? {});
+    setUpdateDistributors(decisions.updateDistributors ?? true);
+    setMarkPaid(Boolean(decisions.markPaid));
+    if (decisions.markPaid) setPaymentMode(decisions.markPaid.paymentMode);
+    setDiscardedKeys(new Set(d.discardedKeys));
+    setBatchId(d.batchId);
+    const done = Object.entries(d.imported ?? {});
+    setImportRuns(
+      done.length
+        ? [{
+            results: done.map(([key, v]) => ({
+              key, invoiceNumber: v.invoiceNumber, distributorName: v.distributorName, status: 'created' as const, purchaseId: v.purchaseId,
+            })),
+            created: done.length, skipped: 0, failed: 0, distributorsUpdated: 0, batchId: d.batchId,
+          }]
+        : [],
+    );
+    setResumed({ createdAt: d.createdAt, createdByName: d.createdByName });
+    const supplier = searchParams.get('supplier');
+    const invoice = searchParams.get('invoice');
+    setReviewFocus(supplier && invoice ? { supplier, invoiceNumber: invoice } : null);
+    if (d.stage === 'identify') {
+      setStep('identify');
+    } else {
+      runPreview(
+        {
+          rows: d.rows,
+          categoryMap: decisions.categoryMap ?? {},
+          distributorChoices: decisions.distributorChoices ?? {},
+          distributorOverwrites: decisions.distributorOverwrites ?? {},
+          updateDistributors: decisions.updateDistributors ?? true,
+          markPaid: decisions.markPaid ?? null,
+        },
+        d.id,
+        { fileName: d.fileName, ...meta, updateDistributors: decisions.updateDistributors ?? true },
+      );
+    }
+  };
+  useEffect(() => {
+    if (draftQuery.data && draftQuery.data.id !== draftId) restore(draftQuery.data);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftQuery.data]);
+
+  /** Set invoices aside (or bring them back); they stay out of every import. */
+  const setAside = (keys: string[], discard: boolean) => {
+    if (!draftId) return;
+    discardInvoicesMutation.mutate(
+      { id: draftId, keys, discard },
+      { onSuccess: (d) => setDiscardedKeys(new Set(d.discardedKeys)) },
+    );
+  };
+  const discardAll = () => {
+    if (!draftId) return;
+    discardDraftMutation.mutate(draftId, {
+      onSuccess: () => {
+        setConfirmDiscardAll(false);
+        navigate('/purchases?tab=review');
+      },
+    });
   };
 
   // --- Review answers ---------------------------------------------------------------
@@ -469,7 +678,43 @@ export function PurchaseImportPage() {
       setDistributorOverwrites(next);
       runPreview({ distributorOverwrites: next });
     },
+    add: (supplier) => setAddingSupplier(supplier),
+    canAdd: canAddDistributor,
   };
+  /** Added through the form: link every invoice from that supplier to it, and check again. */
+  const supplierAdded = (distributor: Distributor) => {
+    if (!addingSupplier) return;
+    const next = { ...distributorChoices, [addingSupplier.sheetKey]: distributor.id };
+    setAddingSupplier(null);
+    setDistributorChoices(next);
+    runPreview({ distributorChoices: next });
+  };
+
+  // Several links can land before a check returns, so each builds on the last, not on stale state.
+  const choicesRef = useRef(distributorChoices);
+  useEffect(() => {
+    choicesRef.current = distributorChoices;
+  }, [distributorChoices]);
+  const linkSuppliers = (links: Record<string, string>) => {
+    const next = { ...choicesRef.current, ...links };
+    choicesRef.current = next;
+    setDistributorChoices(next);
+    runPreview({ distributorChoices: next });
+  };
+
+  /** Every supplier the sheet names that is not on file, with invoices still to import. */
+  const suppliersToAdd = useMemo<SupplierToAdd[]>(() => {
+    const out = new Map<string, SupplierToAdd>();
+    for (const inv of preview?.invoices ?? []) {
+      const d = inv.distributor;
+      if (d.matchedId || !d.name || inv.duplicateOf || discardedKeys.has(inv.key)) continue;
+      if (sessionResults.get(inv.key)?.status === 'created') continue;
+      const entry = out.get(d.sheetKey) ?? { distributor: d, invoices: 0 };
+      entry.invoices += 1;
+      out.set(d.sheetKey, entry);
+    }
+    return [...out.values()].sort((a, b) => a.distributor.name.localeCompare(b.distributor.name));
+  }, [preview, discardedKeys, sessionResults]);
 
   /** The item as the sheet words it: lines with the same wording are one product. */
   const itemOf = (row: PurchaseImportRow) => itemNameKey(row.itemName ?? row.modelNumber);
@@ -488,6 +733,26 @@ export function PurchaseImportPage() {
     }
     return locked;
   }, [preview, sessionResults]);
+
+  /**
+   * Invoices with nothing left to decide, by invoice key: imported (now or
+   * earlier from this file), already on file, or set aside. The identify step
+   * shows them as done instead of offering them for review again.
+   */
+  const doneInvoices = useMemo(() => {
+    const done = new Map<string, DoneInvoice>();
+    for (const inv of draftQuery.data?.id === draftId ? draftQuery.data?.invoices ?? [] : []) {
+      if (inv.status === 'recorded' && inv.purchaseId) done.set(inv.key, { status: 'recorded', purchaseId: inv.purchaseId });
+    }
+    for (const inv of preview?.invoices ?? []) {
+      if (inv.duplicateOf) done.set(inv.key, { status: 'recorded', purchaseId: inv.duplicateOf.purchaseId });
+    }
+    for (const key of discardedKeys) done.set(key, { status: 'discarded' });
+    for (const [key, r] of sessionResults) {
+      if (r.status === 'created') done.set(key, { status: 'imported', purchaseId: r.purchaseId });
+    }
+    return done;
+  }, [draftQuery.data, draftId, preview, discardedKeys, sessionResults]);
 
   const editItem = (rowNumber: number, patch: ItemPatch) => {
     const target = rows.find((r) => r.rowNumber === rowNumber);
@@ -562,6 +827,14 @@ export function PurchaseImportPage() {
   };
 
   const reset = () => {
+    setDraftId(null);
+    setSourceRows([]);
+    setSheetMeta(null);
+    setDiscardedKeys(new Set());
+    setResumed(null);
+    setDraftSaveError(null);
+    setReviewFocus(null);
+    navigate('/purchases/import', { replace: true });
     setStep('upload');
     setWorkbook(null);
     setTally(null);
@@ -601,7 +874,67 @@ export function PurchaseImportPage() {
         badge={<Badge tone="primary">Into {shopName ?? 'this shop'}{shopCode ? ` (${shopCode})` : ''}</Badge>}
       />
 
-      <Stepper step={step} tally={Boolean(tally || purchaseSheet || unbilled)} />
+      <Stepper step={step} tally={readOutright} />
+
+      {routeDraftId && routeDraftId !== draftId && (
+        draftQuery.isError ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm">
+            <AlertCircle className="h-4 w-4 text-destructive" />
+            <span>{apiError(draftQuery.error)}</span>
+            <Link to="/purchases?tab=review" className="text-primary underline">Imports under review</Link>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Opening the saved import…
+          </div>
+        )
+      )}
+
+      {(step === 'identify' || step === 'review') && (draftId || draftSaveError || createDraft.isPending) && (
+        <div
+          className={cn(
+            'flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-4 py-2.5 text-sm',
+            draftSaveError ? 'border-warning/40 bg-warning/5' : 'border-success/30 bg-success-muted',
+          )}
+        >
+          {draftSaveError ? (
+            <>
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+              <span>
+                This sheet could not be saved for later ({draftSaveError}). You can still review and import it now, but
+                a refresh would lose it.
+              </span>
+            </>
+          ) : createDraft.isPending ? (
+            <>
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> Saving the sheet so it can be continued later…
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+              <span>
+                Saved. This import stays under <span className="font-medium">Purchases › Under review</span> until every
+                invoice is imported or discarded — leave and continue any time, without uploading the sheet again.
+                {resumed && (
+                  <span className="text-muted-foreground">
+                    {' '}Uploaded {formatDateIN(resumed.createdAt.slice(0, 10))}
+                    {resumed.createdByName ? ` by ${resumed.createdByName}` : ''}.
+                  </span>
+                )}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                className="ml-auto"
+                onClick={() => setConfirmDiscardAll(true)}
+                disabled={commitMutation.isPending}
+              >
+                Discard this import
+              </Button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* ------------------------------ Upload ------------------------------ */}
       {step === 'upload' && (
@@ -749,69 +1082,30 @@ export function PurchaseImportPage() {
       )}
 
       {/* ------------------------------ Review ------------------------------ */}
-      {step === 'identify' && unbilled && (
+      {step === 'identify' && sourceRows.length > 0 && (
         <div className="space-y-5">
-          <UnbilledSummary read={unbilled} fileName={fileName} />
-          <ItemIdentifyStep
-            itemNames={unbilled.itemNames}
-            modelFromSheet
-            invoices={identifyInvoices}
-            hsnCodes={itemHsnCodes}
-            categoryOptions={categoryOptions}
-            topLevelCategories={topLevelCategories}
-            onBack={() => setStep('upload')}
-            continuing={previewMutation.isPending}
-            onContinue={({ classifications, focus }) => {
-              setReviewFocus(focus ?? null);
-              const next = applyClassifications(unbilled.rows, classifications);
-              setRows(next);
-              runPreview({ rows: next });
-            }}
-          />
-          {previewMutation.isError && (
-            <p className="text-sm text-destructive">{apiError(previewMutation.error)}</p>
+          {unbilled ? (
+            <UnbilledSummary read={unbilled} fileName={fileName} />
+          ) : purchaseSheet ? (
+            <SheetSummary read={purchaseSheet} fileName={fileName} />
+          ) : tally ? (
+            <TallySummary read={tally} fileName={fileName} />
+          ) : (
+            <SavedSheetSummary fileName={fileName} rows={sourceRows} />
           )}
-        </div>
-      )}
-
-      {step === 'identify' && purchaseSheet && (
-        <div className="space-y-5">
-          <SheetSummary read={purchaseSheet} fileName={fileName} />
           <ItemIdentifyStep
-            itemNames={purchaseSheet.itemNames}
+            itemNames={identifyItemNames}
+            modelFromSheet={sheetMeta?.sourceFormat === 'unbilled_sheet'}
             invoices={identifyInvoices}
+            done={doneInvoices}
             hsnCodes={itemHsnCodes}
             categoryOptions={categoryOptions}
             topLevelCategories={topLevelCategories}
-            onBack={() => setStep('upload')}
+            onBack={reset}
             continuing={previewMutation.isPending}
             onContinue={({ classifications, focus }) => {
               setReviewFocus(focus ?? null);
-              const next = applyClassifications(purchaseSheet.rows, classifications);
-              setRows(next);
-              runPreview({ rows: next });
-            }}
-          />
-          {previewMutation.isError && (
-            <p className="text-sm text-destructive">{apiError(previewMutation.error)}</p>
-          )}
-        </div>
-      )}
-
-      {step === 'identify' && tally && (
-        <div className="space-y-5">
-          <TallySummary read={tally} fileName={fileName} />
-          <ItemIdentifyStep
-            itemNames={tally.itemNames}
-            invoices={identifyInvoices}
-            hsnCodes={itemHsnCodes}
-            categoryOptions={categoryOptions}
-            topLevelCategories={topLevelCategories}
-            onBack={() => setStep('upload')}
-            continuing={previewMutation.isPending}
-            onContinue={({ classifications, focus }) => {
-              setReviewFocus(focus ?? null);
-              const next = applyClassifications(tally.rows, classifications);
+              const next = applyClassifications(sourceRows, classifications);
               setRows(next);
               runPreview({ rows: next });
             }}
@@ -840,8 +1134,8 @@ export function PurchaseImportPage() {
           setMarkPaid={setMarkPaid}
           paymentMode={paymentMode}
           setPaymentMode={setPaymentMode}
-          onBack={() => setStep(tally || purchaseSheet || unbilled ? 'identify' : 'map')}
-          backLabel={tally || purchaseSheet || unbilled ? 'Back to items' : 'Back to columns'}
+          onBack={() => (readOutright ? setStep('identify') : workbook ? setStep('map') : navigate('/purchases?tab=review'))}
+          backLabel={readOutright ? 'Back to items' : workbook ? 'Back to columns' : 'Back to imports under review'}
           onImport={() => setConfirmOpen(true)}
           importing={commitMutation.isPending && importingKey === null}
           importError={commitMutation.isError ? apiError(commitMutation.error) : null}
@@ -865,11 +1159,55 @@ export function PurchaseImportPage() {
           lookupNotes={lookupNotes}
           focus={reviewFocus}
           onClearFocus={() => setReviewFocus(null)}
+          onFocusInvoice={(next) => {
+            setReviewFocus(next);
+            window.scrollTo({ top: 0 });
+          }}
+          suppliersToAdd={suppliersToAdd.length}
+          onAddSuppliers={canAddDistributor ? () => setBulkSuppliers(suppliersToAdd) : undefined}
+          savedImport={draftId !== null}
+          discardedKeys={discardedKeys}
+          onSetAside={draftId ? setAside : undefined}
+          settingAside={discardInvoicesMutation.isPending}
         />
       )}
 
       {/* ------------------------------ Done ------------------------------ */}
       {step === 'done' && result && <Done result={result} onAgain={reset} />}
+
+      {addingSupplier && (
+        <AddDistributorDialog
+          prefill={{
+            companyName: addingSupplier.name,
+            contactPerson: addingSupplier.name,
+            gstNumber: addingSupplier.gstNumber ?? '',
+            panNumber: addingSupplier.sheetDetails.panNumber,
+            phone: addingSupplier.sheetDetails.phone.replace(/\D/g, '').slice(-10),
+            addressLine1: addingSupplier.sheetDetails.address,
+            city: addingSupplier.sheetDetails.city || guessCityFromAddress(addingSupplier.sheetDetails.address),
+            state: addingSupplier.sheetDetails.state,
+            pincode: addingSupplier.sheetDetails.pincode.replace(/\D/g, '').slice(0, 6),
+          }}
+          note={
+            <>
+              Filled in from the sheet — check it and add what is missing. Saving runs the usual checks: a GSTIN,
+              PAN or phone already on file is refused, and a similar name is pointed out. Once saved, every invoice
+              from <span className="font-medium text-foreground">{addingSupplier.name}</span> in this sheet is linked to it.
+            </>
+          }
+          onCreated={supplierAdded}
+          onClose={() => setAddingSupplier(null)}
+        />
+      )}
+
+      {bulkSuppliers && (
+        <ImportSuppliersDialog
+          suppliers={bulkSuppliers}
+          onLink={(sheetKey, distributorId) => linkSuppliers({ [sheetKey]: distributorId })}
+          onAdded={linkSuppliers}
+          onClose={() => setBulkSuppliers(null)}
+        />
+      )}
 
       <ConfirmDialog
         isOpen={confirmOpen}
@@ -887,6 +1225,19 @@ export function PurchaseImportPage() {
         }
         confirmText="Import"
         loading={commitMutation.isPending}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmDiscardAll}
+        onCancel={() => setConfirmDiscardAll(false)}
+        onConfirm={discardAll}
+        title="Discard this import?"
+        message={
+          'Invoices not yet imported from this sheet are dropped and leave the "Under review" list. ' +
+          'Invoices already imported stay in your purchases. To bring the rest in later you would upload the sheet again.'
+        }
+        confirmText="Discard"
+        loading={discardDraftMutation.isPending}
       />
     </div>
   );
@@ -1040,8 +1391,19 @@ function Review(props: {
   /** Show only this invoice — the one picked on the identify step. */
   focus: { supplier: string; invoiceNumber: string } | null;
   onClearFocus: () => void;
+  onFocusInvoice: (focus: { supplier: string; invoiceNumber: string }) => void;
+  /** Suppliers named by the sheet that are not on file, and how to add them all at once. */
+  suppliersToAdd: number;
+  onAddSuppliers?: () => void;
+  /** Kept in the database ("Under review"), not just on this page. */
+  savedImport: boolean;
+  /** Invoices set aside, and how to set them aside (only for a saved import). */
+  discardedKeys: Set<string>;
+  onSetAside?: (keys: string[], discard: boolean) => void;
+  settingAside: boolean;
 }) {
   const { preview } = props;
+  const navigate = useNavigate();
   const invoicesPerSupplier = useMemo(() => {
     const counts = new Map<string, number>();
     for (const inv of preview.invoices) counts.set(inv.distributor.sheetKey, (counts.get(inv.distributor.sheetKey) ?? 0) + 1);
@@ -1060,15 +1422,124 @@ function Review(props: {
     !!props.focus &&
     inv.distributor.name.trim().toLowerCase() === props.focus.supplier.trim().toLowerCase() &&
     inv.invoiceNumber.trim().toLowerCase() === props.focus.invoiceNumber.trim().toLowerCase();
+  const aside = (inv: PurchaseImportPreviewInvoice) => props.discardedKeys.has(inv.key);
   const filtered = props.focus ? preview.invoices.filter(isFocused) : preview.invoices.filter((inv) =>
     filter === 'ready'
-      ? !inv.errors.length && !inv.duplicateOf
+      ? !inv.errors.length && !inv.duplicateOf && !aside(inv)
       : filter === 'problems'
-        ? inv.errors.length > 0
+        ? inv.errors.length > 0 && !inv.duplicateOf && !aside(inv)
         : filter === 'duplicates'
           ? !!inv.duplicateOf
-          : true,
+          : filter === 'discarded'
+            ? aside(inv)
+            : true,
   );
+  const asideCount = preview.invoices.filter(aside).length;
+
+  /**
+   * The panels above the list speak for what is on screen: the whole sheet,
+   * or — when one invoice was opened on its own — just that invoice. Asking
+   * for categories of products on other bills there only confuses.
+   */
+  const inScope = props.focus ? filtered : preview.invoices;
+
+  /**
+   * One invoice opened on its own is imported on its own: its button replaces
+   * "Import all", at the top and at the foot of the page.
+   */
+  const focused = props.focus ? filtered[0] ?? null : null;
+  const focusedResult = focused ? props.sessionResults.get(focused.key) : undefined;
+  const justImported = focusedResult?.status === 'created';
+  const focusedState = !focused
+    ? null
+    : justImported
+      ? { ready: false, note: 'Imported.' }
+      : aside(focused)
+        ? { ready: false, note: 'Discarded — restore it to import it.' }
+        : focused.duplicateOf
+          ? { ready: false, note: 'Already recorded in your purchases.' }
+          : focused.errors.length > 0
+            ? { ready: false, note: `Fix ${focused.errors.length === 1 ? 'the problem' : `the ${focused.errors.length} problems`} shown on the invoice to import it.` }
+            : { ready: true, note: '' };
+  const focusedImport = focused && focusedState && !justImported && (
+    <span className="flex flex-wrap items-center gap-2">
+      <Button
+        onClick={() => props.onImportOne(focused.key)}
+        disabled={!focusedState.ready || props.rechecking || props.importingKey !== null || props.importing}
+        loading={props.importingKey === focused.key}
+      >
+        Import this invoice · {formatINR(focused.netAmount)}
+      </Button>
+      {focusedState.note && <span className="text-xs text-muted-foreground">{focusedState.note}</span>}
+    </span>
+  );
+  /** The next invoice still waiting, after this one (wrapping round), to carry on with. */
+  const nextUp = (() => {
+    if (!focused) return null;
+    const waiting = (i: PurchaseImportPreviewInvoice) =>
+      i.key !== focused.key && !i.duplicateOf && !aside(i) && props.sessionResults.get(i.key)?.status !== 'created';
+    const at = preview.invoices.findIndex((i) => i.key === focused.key);
+    return preview.invoices.slice(at + 1).find(waiting) ?? preview.invoices.find(waiting) ?? null;
+  })();
+  const openInPurchases = () => {
+    if (!focused) return;
+    // Searching by invoice number lifts the list's 30-day window, so an April bill shows too.
+    const params = new URLSearchParams({ search: focused.invoiceNumber });
+    if (focused.distributor.matchedId) params.set('distributorId', focused.distributor.matchedId);
+    navigate(`/purchases?${params.toString()}`);
+  };
+  const importedBanner = focused && justImported && (
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-success/40 bg-success-muted px-4 py-3 text-sm">
+      <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
+      <span className="mr-auto">
+        <span className="font-semibold">
+          Invoice {focused.invoiceNumber} from {focused.distributor.matchedName ?? focused.distributor.name} is now in your purchases
+        </span>{' '}
+        — {focused.unitCount} unit{focused.unitCount === 1 ? '' : 's'} in stock, {formatINR(focused.netAmount)}.
+      </span>
+      <Button size="sm" onClick={openInPurchases}>Open in Purchases</Button>
+      {nextUp && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => props.onFocusInvoice({ supplier: nextUp.distributor.name, invoiceNumber: nextUp.invoiceNumber })}
+        >
+          Next invoice: {nextUp.invoiceNumber} ({nextUp.distributor.matchedName ?? nextUp.distributor.name}) →
+        </Button>
+      )}
+      {props.savedImport && (
+        <Button size="sm" variant="outline" onClick={() => navigate('/purchases?tab=review')}>
+          All imports under review
+        </Button>
+      )}
+    </div>
+  );
+  const scopeLabel = props.focus ? 'this invoice' : 'this sheet';
+  const demoUnits = props.focus
+    ? inScope.reduce((n, inv) => n + inv.items.filter((it) => it.isDemoUnit).reduce((q, it) => q + it.quantity, 0), 0)
+    : preview.summary.demoUnits;
+  const suppliersInScope = new Set(inScope.map((inv) => inv.distributor.matchedId).filter(Boolean));
+  const distributorUpdates = props.focus
+    ? preview.distributorUpdates.filter((u) => suppliersInScope.has(u.distributorId))
+    : preview.distributorUpdates;
+  const unknownCategories = useMemo(() => {
+    if (!props.focus) return preview.unknownCategories;
+    // The same grouping the server uses: the sheet's product type, else the item name.
+    const byKey = new Map<string, { name: string; rows: number }>();
+    for (const inv of inScope) {
+      for (const it of inv.items) {
+        if (it.categoryId) continue;
+        // The same label the server uses: product type, else the sheet's own wording of the item.
+        const name = it.categoryName || props.rowByNumber.get(it.rowNumber)?.itemName?.trim() || it.modelNumber;
+        const key = name.trim().toLowerCase();
+        const entry = byKey.get(key) ?? { name, rows: 0 };
+        entry.rows += 1;
+        byKey.set(key, entry);
+      }
+    }
+    return [...byKey.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview, props.focus]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const shown = props.focus ? filtered : filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
   const readyValue = props.readyValue;
@@ -1083,6 +1554,7 @@ function Review(props: {
 
   return (
     <div className="space-y-5">
+      {importedBanner}
       {/* The sheet belongs to one shop. Importing it into another is the
           easiest mistake here, and the slowest to undo. */}
       {preview.shopCheck && !preview.shopCheck.matches && (
@@ -1103,25 +1575,47 @@ function Review(props: {
         </div>
       )}
 
-      {preview.summary.demoUnits > 0 && (
+      {demoUnits > 0 && (
         <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/30 p-4 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p>
-            <span className="font-medium">{preview.summary.demoUnits} display piece
-            {preview.summary.demoUnits === 1 ? "" : "s"}</span> in this sheet. They will be brought in as stock and
+            <span className="font-medium">{demoUnits} display piece
+            {demoUnits === 1 ? "" : "s"}</span> in {scopeLabel}. They will be brought in as stock and
             marked as display units, so they are not sold as new.
           </p>
         </div>
       )}
 
+      {/* Whole-sheet totals: beside a single invoice they would only mislead. */}
+      {!props.focus && props.suppliersToAdd > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3 text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+          <span className="mr-auto">
+            <span className="font-semibold">
+              {props.suppliersToAdd} supplier{props.suppliersToAdd === 1 ? ' is' : 's are'} not on file
+            </span>{' '}
+            — their invoices can’t be imported until they are added or linked to a supplier you already have.
+          </span>
+          {props.onAddSuppliers ? (
+            <Button onClick={props.onAddSuppliers} disabled={props.rechecking}>
+              Add new distributors ({props.suppliersToAdd})
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">You can’t add distributors — ask someone who can.</span>
+          )}
+        </div>
+      )}
+
+      {!props.focus && (
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatCard label="Invoices found" value={preview.summary.invoices} />
         <StatCard label="Ready to import" value={preview.summary.ready} tone="success" />
         <StatCard label="Units (products)" value={preview.summary.units} />
-        <StatCard label="New suppliers" value={preview.summary.newDistributors} tone="info" />
+        <StatCard label="Suppliers to add" value={preview.summary.newDistributors} tone={preview.summary.newDistributors ? 'warning' : 'default'} />
         <StatCard label="Already recorded" value={preview.summary.duplicates} />
         <StatCard label="With problems" value={preview.summary.withErrors} tone={preview.summary.withErrors ? 'destructive' : 'default'} />
       </div>
+      )}
 
       {/* Suppliers already on file whose blanks this sheet can fill. */}
       <div className="rounded-lg border border-border bg-card px-5 py-4">
@@ -1140,9 +1634,9 @@ function Review(props: {
             </span>
           </span>
         </label>
-        {preview.distributorUpdates.length > 0 && (
+        {distributorUpdates.length > 0 && (
           <ul className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm">
-            {preview.distributorUpdates.map((update) => (
+            {distributorUpdates.map((update) => (
               <li key={update.distributorId}>
                 <span className="font-medium">{update.name}</span>
                 <span className="text-muted-foreground">
@@ -1156,14 +1650,14 @@ function Review(props: {
           Where the sheet and a supplier on file disagree, each invoice shows the difference so you can choose
           whether the record changes.
         </p>
-        {props.updateDistributors && preview.distributorUpdates.length === 0 && (
+        {props.updateDistributors && distributorUpdates.length === 0 && (
           <p className="mt-2 border-t border-border pt-3 text-xs text-muted-foreground">
-            No supplier on file has a blank this sheet can fill.
+            No supplier on file has a blank {scopeLabel} can fill.
           </p>
         )}
       </div>
 
-      {preview.unknownCategories.length > 0 && (
+      {unknownCategories.length > 0 && (
         <div className="rounded-lg border border-warning/30 bg-card">
           <div className="border-b px-5 py-3">
             <h2 className="text-title flex items-center gap-2">
@@ -1174,7 +1668,7 @@ function Review(props: {
             </p>
           </div>
           <div className="divide-y">
-            {preview.unknownCategories.map((u) => (
+            {unknownCategories.map((u) => (
               <div key={u.name || '(blank)'} className="flex flex-wrap items-center gap-3 px-5 py-2.5">
                 <span className="min-w-[12rem] text-sm font-medium">
                   {u.name || <em className="text-muted-foreground">No product type given</em>}
@@ -1207,8 +1701,9 @@ function Review(props: {
                 {filtered.length === 0 && ' — it is not in the checked sheet'}.
               </span>
               <Button size="xs" variant="outline" onClick={props.onClearFocus}>
-                Show all {preview.invoices.length} invoices
+                Show all {preview.invoices.length} invoice{preview.invoices.length === 1 ? '' : 's'}
               </Button>
+              {focusedImport}
             </div>
           ) : (
           <Tabs
@@ -1221,9 +1716,18 @@ function Review(props: {
             }}
             items={[
               { value: 'all', label: 'All', count: preview.invoices.length },
-              { value: 'ready', label: 'Ready', count: preview.summary.ready },
-              { value: 'problems', label: 'Problems', count: preview.summary.withErrors },
+              {
+                value: 'ready',
+                label: 'Ready',
+                count: preview.invoices.filter((i) => !i.errors.length && !i.duplicateOf && !aside(i)).length,
+              },
+              {
+                value: 'problems',
+                label: 'Problems',
+                count: preview.invoices.filter((i) => i.errors.length > 0 && !i.duplicateOf && !aside(i)).length,
+              },
               { value: 'duplicates', label: 'Already recorded', count: preview.summary.duplicates },
+              ...(asideCount > 0 ? [{ value: 'discarded' as const, label: 'Discarded', count: asideCount }] : []),
             ]}
           />
           )}
@@ -1268,6 +1772,9 @@ function Review(props: {
                     findingRows: props.findingRows,
                     lookupNotes: props.lookupNotes,
                     onImport: () => props.onImportOne(inv.key),
+                    discarded: aside(inv),
+                    onSetAside: props.onSetAside ? (discard: boolean) => props.onSetAside!([inv.key], discard) : undefined,
+                    settingAside: props.settingAside,
                   }}
                 />
               ))}
@@ -1304,7 +1811,7 @@ function Review(props: {
               onChange={(e) => props.setMarkPaid(e.target.checked)}
               className="h-4 w-4 accent-[hsl(var(--primary))]"
             />
-            These invoices are already paid
+            {focused ? 'This invoice is already paid' : 'These invoices are already paid'}
           </label>
           {props.markPaid && (
             <Select
@@ -1327,6 +1834,18 @@ function Review(props: {
               Finish ({props.sessionResults.size} done)
             </Button>
           )}
+          {focused ? (
+            justImported ? (
+              <span className="flex items-center gap-2">
+                <span className="flex items-center gap-1 text-sm font-medium text-success">
+                  <CheckCircle2 className="h-4 w-4" /> Imported
+                </span>
+                <Button onClick={openInPurchases}>Open in Purchases</Button>
+              </span>
+            ) : (
+              focusedImport
+            )
+          ) : (
           <Button
             onClick={props.onImport}
             disabled={props.readyCount === 0 || props.rechecking || props.importingKey !== null}
@@ -1334,6 +1853,7 @@ function Review(props: {
           >
             Import all {props.readyCount} ready invoice{props.readyCount === 1 ? '' : 's'} · {formatINR(readyValue)}
           </Button>
+          )}
         </div>
         {props.importError && <p className="w-full text-sm text-destructive">{props.importError}</p>}
       </div>
@@ -1357,6 +1877,10 @@ interface InvoiceRowContext {
   findingRows: Set<number>;
   lookupNotes: Record<number, string>;
   onImport: () => void;
+  /** Set aside by the person: never imported, kept off the "Under review" list. */
+  discarded: boolean;
+  onSetAside?: (discard: boolean) => void;
+  settingAside: boolean;
 }
 
 /**
@@ -1378,9 +1902,11 @@ function InvoiceRow({
   const [editingRow, setEditingRow] = useState<number | null>(null);
   const imported = ctx.sessionResult?.status === 'created' ? ctx.sessionResult : null;
   const failedNow = ctx.sessionResult?.status === 'failed' ? ctx.sessionResult : null;
-  const ready = !inv.errors.length && !inv.duplicateOf && !imported;
+  const ready = !inv.errors.length && !inv.duplicateOf && !imported && !ctx.discarded;
   const status = imported ? (
     <Badge tone="success" dot>Imported</Badge>
+  ) : ctx.discarded ? (
+    <Badge tone="neutral">Discarded</Badge>
   ) : inv.duplicateOf ? (
     <Badge tone="neutral">Already recorded</Badge>
   ) : inv.errors.length > 0 ? (
@@ -1392,7 +1918,7 @@ function InvoiceRow({
   // plain where one invoice ends and the next begins.
   const rail = imported
     ? 'border-l-success'
-    : inv.duplicateOf
+    : inv.duplicateOf || ctx.discarded
       ? 'border-l-muted-foreground/40'
       : inv.errors.length > 0
         ? 'border-l-destructive'
@@ -1456,6 +1982,19 @@ function InvoiceRow({
                 View
               </Link>
             )}
+            {ctx.discarded && ctx.onSetAside && (
+              <button
+                type="button"
+                className="text-xs text-primary underline"
+                disabled={ctx.settingAside}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  ctx.onSetAside!(false);
+                }}
+              >
+                Restore
+              </button>
+            )}
           </span>
         </td>
       </tr>
@@ -1463,7 +2002,7 @@ function InvoiceRow({
         <tr className="border-b">
           <td className={cn('border-l-4', rail)} />
           <td colSpan={6} className="px-3 pb-4 pt-2">
-            {!imported && !inv.duplicateOf && (
+            {!imported && !inv.duplicateOf && !ctx.discarded && (
               <SupplierPanel
                 inv={inv}
                 invoicesFromSupplier={ctx.invoicesFromSupplier}
@@ -1518,7 +2057,7 @@ function InvoiceRow({
                       <tr>
                         <td />
                         <td colSpan={7} className="pb-2 pr-3">
-                          {editingRow === it.rowNumber && !imported ? (
+                          {editingRow === it.rowNumber && !imported && !ctx.discarded ? (
                             <ItemEditor
                               item={it}
                               row={ctx.rowByNumber.get(it.rowNumber)}
@@ -1537,7 +2076,7 @@ function InvoiceRow({
                               definitions={(it.categoryId && ctx.definitionsFor(it.categoryId)) || []}
                               note={ctx.lookupNotes[it.rowNumber]}
                               finding={ctx.findingRows.has(it.rowNumber)}
-                              readOnly={Boolean(imported || inv.duplicateOf)}
+                              readOnly={Boolean(imported || inv.duplicateOf || ctx.discarded)}
                               onEdit={() => setEditingRow(it.rowNumber)}
                               onFind={() => ctx.onFindDetails([it.rowNumber])}
                             />
@@ -1565,8 +2104,30 @@ function InvoiceRow({
                     <Globe className="mr-1.5 h-3.5 w-3.5" /> Fill missing details from the web
                   </Button>
                 )}
-                {!ready && (
+                {!ready && !ctx.discarded && (
                   <span className="text-xs text-muted-foreground">Fix the problems above to import this invoice.</span>
+                )}
+                {ctx.onSetAside && !ctx.discarded && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ml-auto"
+                    disabled={ctx.busy || ctx.settingAside}
+                    onClick={() => ctx.onSetAside!(true)}
+                    title="Leave this invoice out of the import; it can be restored"
+                  >
+                    Discard invoice
+                  </Button>
+                )}
+                {ctx.discarded && (
+                  <span className="text-xs text-muted-foreground">
+                    Discarded — it will not be imported.{' '}
+                    {ctx.onSetAside && (
+                      <button type="button" className="text-primary underline" onClick={() => ctx.onSetAside!(false)}>
+                        Restore
+                      </button>
+                    )}
+                  </span>
                 )}
               </div>
             )}
@@ -1590,13 +2151,11 @@ function Done({ result, onAgain }: { result: PurchaseImportResult; onAgain: () =
         <CheckCircle2 className="mt-0.5 h-5 w-5 text-success" />
         <div className="text-sm">
           <p className="font-semibold">
-            {result.created} invoice{result.created === 1 ? '' : 's'} imported
-            {result.distributorsCreated > 0 && `, ${result.distributorsCreated} new supplier${result.distributorsCreated === 1 ? '' : 's'} added`}.
+            {result.created} invoice{result.created === 1 ? '' : 's'} imported.
           </p>
           <p className="text-muted-foreground">
             {result.skipped > 0 && `${result.skipped} already recorded and skipped. `}
             {result.failed > 0 && `${result.failed} not imported — see below.`}
-            {result.distributorsCreated > 0 && ' New suppliers were created with only a name (and GSTIN if given) — fill in their phone and address from the Distributors page.'}
           </p>
         </div>
       </div>
@@ -1781,6 +2340,25 @@ function FetchWebDetails({ batchId }: { batchId: string }) {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A saved sheet, picked up again: what was read, without the reader's own report. */
+function SavedSheetSummary({ fileName, rows }: { fileName: string; rows: PurchaseImportRow[] }) {
+  const invoices = new Set(rows.map((r) => `${r.distributorName}|${r.invoiceNumber}|${r.invoiceDate}`)).size;
+  const units = rows.reduce((n, r) => n + (Number(r.quantity) || 0), 0);
+  const imeis = rows.reduce((n, r) => n + (r.unitImeis?.flat().length ?? 0), 0);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-5 py-4">
+      <div className="flex items-center gap-2">
+        <FileSpreadsheet className="h-4 w-4 text-primary" />
+        <span className="font-medium">{fileName}</span>
+        <span className="text-xs text-muted-foreground">· saved import, read when it was uploaded</span>
+      </div>
+      <Badge tone="neutral">
+        {invoices} invoices · {rows.length} item lines · {units} units{imeis ? ` · ${imeis} IMEI numbers` : ''}
+      </Badge>
     </div>
   );
 }

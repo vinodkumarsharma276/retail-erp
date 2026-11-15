@@ -120,6 +120,7 @@ const importRowSchema = z.object({
   categoryName: optText,
   brand: optText,
   modelNumber: z.string().max(300),
+  itemName: z.string().max(300).optional(),
   serialNumber: optText,
   quantity: z.number().finite(),
   rate: optNum,
@@ -152,19 +153,39 @@ export const purchaseImportSchema = z.object({
     .nullable()
     .optional(),
   fileName: z.string().max(255).optional(),
-  sourceFormat: z.enum(['tally_purchase_register', 'mapped_columns', 'unbilled_sheet']).optional(),
+  sourceFormat: z.enum(['tally_purchase_register', 'purchase_sheet', 'mapped_columns', 'unbilled_sheet']).optional(),
   billed: z.boolean().optional(),
   period: z.string().max(100).optional(),
   sheetOwnerName: z.string().max(300).optional(),
   updateDistributors: z.boolean().optional(),
   // Sheet supplier key → existing supplier id, or 'new' to create one.
-  distributorChoices: z.record(z.string().max(400), z.union([z.string().uuid(), z.literal('new')])).optional(),
+  distributorChoices: z.record(z.string().max(400), z.string().uuid()).optional(),
   // Supplier id → fields to replace with what the sheet says.
   distributorOverwrites: z
     .record(z.string().uuid(), z.array(z.enum(['gstNumber', 'panNumber', 'phone', 'addressLine1', 'city', 'state', 'pincode'])))
     .optional(),
   invoiceKeys: z.array(z.string().max(800)).max(20000).optional(),
   batchId: z.string().uuid().optional(),
+  // The saved import this check or import belongs to; its rows and answers are kept.
+  draftId: z.string().uuid().optional(),
+});
+
+/** Saving a sheet as soon as it is read, so the review can be resumed. */
+export const createImportDraftSchema = z.object({
+  fileName: z.string().max(255).default('spreadsheet'),
+  sourceFormat: z.enum(['tally_purchase_register', 'purchase_sheet', 'mapped_columns', 'unbilled_sheet']),
+  billed: z.boolean().default(true),
+  period: z.string().max(100).optional(),
+  sheetOwnerName: z.string().max(300).optional(),
+  stage: z.enum(['identify', 'review']).default('identify'),
+  rows: z.array(importRowSchema).min(1, 'The sheet has no rows to import').max(20000, 'At most 20,000 rows per import'),
+  skippedRows: z.array(z.number().int()).max(20000).default([]),
+});
+
+/** Setting invoices of a saved import aside, or bringing them back. */
+export const discardDraftInvoicesSchema = z.object({
+  keys: z.array(z.string().max(800)).min(1).max(20000),
+  discard: z.boolean().default(true),
 });
 
 /** Item names from the sheet, to be identified before the preview. */

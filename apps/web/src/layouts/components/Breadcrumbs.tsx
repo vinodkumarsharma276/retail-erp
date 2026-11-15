@@ -41,6 +41,11 @@ const singularLabelMap: Record<string, string> = {
   employees: 'Employee',
 };
 
+/** Whole labels for an id under these segments, instead of "<singular> Details". */
+const idLabelMap: Record<string, string> = {
+  import: 'Under review', // /purchases/import/<id>: a saved import
+};
+
 /** Check whether a path segment looks like a UUID. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
@@ -75,7 +80,7 @@ export function Breadcrumbs({ className }: { className?: string } = {}) {
       }
 
       return {
-        label: `${singularName} Details`,
+        label: idLabelMap[parentSeg] ?? `${singularName} Details`,
         path: '/' + segments.slice(0, idx + 1).join('/'),
       };
     }

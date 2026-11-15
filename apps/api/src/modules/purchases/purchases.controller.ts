@@ -1,10 +1,12 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { purchasesService, PurchaseInUseError } from './purchases.service.js';
 import { purchaseImportService } from './purchases.import.js';
+import { DraftError, purchaseImportDrafts } from './purchases.drafts.js';
 import { itemClassifier } from './item-classifier.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 import type {
   ClassifyItemsRequest,
+  CreateImportDraftRequest,
   PurchaseImportRequest,
   ForgetClassificationsRequest,
   LookupItemRequest,
@@ -113,12 +115,14 @@ export const purchasesController = {
   async importPreview(request: FastifyRequest<{ Body: PurchaseImportRequest }>, reply: FastifyReply) {
     try {
       if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to import purchases', 400);
-      const preview = await purchaseImportService.preview(request.body, {
-        tenantId: request.currentUser!.tenantId,
-        shopId: request.shopFilter!.shopId,
-      });
+      const ctx = { tenantId: request.currentUser!.tenantId, shopId: request.shopFilter!.shopId };
+      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx) : null;
+      const preview = await purchaseImportService.preview(request.body, ctx);
+      // Each check saves the rows and answers it ran with, so nothing is lost.
+      if (draft) await purchaseImportDrafts.recordPreview(draft, request.body, preview);
       return sendSuccess(reply, preview);
     } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
       const message = error instanceof Error ? error.message : 'Failed to check the import';
       return sendError(reply, message, 500);
     }
@@ -128,15 +132,80 @@ export const purchasesController = {
   async importCommit(request: FastifyRequest<{ Body: PurchaseImportRequest }>, reply: FastifyReply) {
     try {
       if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to import purchases', 400);
-      const result = await purchaseImportService.commit(request.body, {
-        tenantId: request.currentUser!.tenantId,
-        shopId: request.shopFilter!.shopId,
+      const ctx = { tenantId: request.currentUser!.tenantId, shopId: request.shopFilter!.shopId };
+      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx) : null;
+      const body = draft ? { ...request.body, batchId: draft.batchId ?? undefined } : request.body;
+      const result = await purchaseImportService.commit(body, {
+        ...ctx,
         userId: request.currentUser!.userId,
+        skipKeys: draft ? new Set([...draft.discardedKeys, ...Object.keys(draft.imported)]) : undefined,
       });
+      if (draft) await purchaseImportDrafts.recordCommit(draft, body, result);
       return sendSuccess(reply, result, 201);
     } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
       const message = error instanceof Error ? error.message : 'Failed to import purchases';
       return sendError(reply, message, 500);
+    }
+  },
+
+  /** POST /purchases/import/drafts — keep a sheet as soon as it is read. */
+  async createImportDraft(request: FastifyRequest<{ Body: CreateImportDraftRequest }>, reply: FastifyReply) {
+    try {
+      const draft = await purchaseImportDrafts.create(request.body, {
+        ...request.shopFilter!,
+        userId: request.currentUser!.userId,
+      });
+      return sendSuccess(reply, draft, 201);
+    } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
+      return sendError(reply, error instanceof Error ? error.message : 'Failed to save the sheet', 500);
+    }
+  },
+
+  /** GET /purchases/import/drafts/pending — invoices under review in the shops in view. */
+  async pendingImports(request: FastifyRequest, reply: FastifyReply) {
+    try {
+      return sendSuccess(reply, await purchaseImportDrafts.pending(request.shopFilter!));
+    } catch (error) {
+      return sendError(reply, error instanceof Error ? error.message : 'Failed to list imports under review', 500);
+    }
+  },
+
+  /** GET /purchases/import/drafts/:id — a saved import, to carry on with. */
+  async getImportDraft(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    try {
+      return sendSuccess(reply, await purchaseImportDrafts.load(request.params.id, request.shopFilter!));
+    } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
+      return sendError(reply, error instanceof Error ? error.message : 'Failed to open the import', 500);
+    }
+  },
+
+  /** POST /purchases/import/drafts/:id/discard-invoices — set invoices aside, or bring them back. */
+  async discardDraftInvoices(
+    request: FastifyRequest<{ Params: { id: string }; Body: { keys: string[]; discard: boolean } }>,
+    reply: FastifyReply,
+  ) {
+    try {
+      const draft = await purchaseImportDrafts.discardInvoices(
+        request.params.id, request.body.keys, request.body.discard, request.shopFilter!,
+      );
+      return sendSuccess(reply, draft);
+    } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
+      return sendError(reply, error instanceof Error ? error.message : 'Failed to update the import', 500);
+    }
+  },
+
+  /** DELETE /purchases/import/drafts/:id — throw away an import under review. */
+  async discardImportDraft(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    try {
+      await purchaseImportDrafts.discard(request.params.id, request.shopFilter!);
+      return sendSuccess(reply, { discarded: true });
+    } catch (error) {
+      if (error instanceof DraftError) return sendError(reply, error.message, error.status);
+      return sendError(reply, error instanceof Error ? error.message : 'Failed to discard the import', 500);
     }
   },
 

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useTenantsListQuery, type TenantListItem } from '../../hooks/usePlatform';
+import { RefreshButton } from '../../components/ui/refresh-button';
 
 const STATUS_BADGES: Record<TenantListItem['status'], { label: string; cls: string }> = {
   active:    { label: 'Active',    cls: 'bg-green-100 text-green-700 dark:bg-green-950/30 dark:text-green-400' },
@@ -72,6 +73,7 @@ export function TenantListPage() {
           <option value="suspended">Suspended</option>
           <option value="cancelled">Cancelled</option>
         </select>
+        <RefreshButton className="ml-auto" />
       </div>
 
       {/* Table */}

@@ -1,9 +1,19 @@
 import { z } from 'zod';
 
+/**
+ * Phone may be left blank (a supplier added from a purchase sheet often has none); the supplier
+ * is then shown as missing a phone until one is added. A number given must be 10–15 characters.
+ */
+const optionalPhone = z
+  .string()
+  .trim()
+  .max(15)
+  .refine((v) => v === '' || v.length >= 10, 'Phone must be at least 10 digits');
+
 export const createDistributorSchema = z.object({
   companyName: z.string().min(1, 'Company name is required').max(300),
   contactPerson: z.string().min(1, 'Contact person is required').max(200),
-  phone: z.string().min(10, 'Phone must be at least 10 digits').max(15),
+  phone: optionalPhone.optional().default(''),
   altPhone: z.string().max(15).nullable().optional(),
   email: z.string().email('Invalid email').max(255).nullable().optional(),
   gstNumber: z.string().max(15).nullable().optional(),
@@ -25,7 +35,7 @@ export const createDistributorSchema = z.object({
 export const updateDistributorSchema = z.object({
   companyName: z.string().min(1).max(300).optional(),
   contactPerson: z.string().min(1).max(200).optional(),
-  phone: z.string().min(10).max(15).optional(),
+  phone: optionalPhone.optional(),
   altPhone: z.string().max(15).nullable().optional(),
   email: z.string().email('Invalid email').max(255).nullable().optional(),
   gstNumber: z.string().max(15).nullable().optional(),

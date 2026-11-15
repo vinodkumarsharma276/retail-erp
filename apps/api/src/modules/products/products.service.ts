@@ -427,10 +427,10 @@ export const productsService = {
       }
     }
 
-    // Validate distributor exists if provided
+    // The supplier has to be this shop's: each shop keeps its own.
     if (data.distributorId) {
-      const distributor = await prisma.distributor.findUnique({
-        where: { id: data.distributorId },
+      const distributor = await prisma.distributor.findFirst({
+        where: { id: data.distributorId, shopId },
       });
       if (!distributor) {
         throw new Error('Distributor not found');
@@ -515,10 +515,11 @@ export const productsService = {
       }
     }
 
-    // Validate distributor if changed
-    if (data.distributorId) {
-      const distributor = await prisma.distributor.findUnique({
-        where: { id: data.distributorId },
+    // A newly chosen supplier has to be the product's shop's. One left as it
+    // was may be another shop's: a transferred unit keeps who first sold it.
+    if (data.distributorId && data.distributorId !== existing.distributorId) {
+      const distributor = await prisma.distributor.findFirst({
+        where: { id: data.distributorId, shopId: existing.shopId },
       });
       if (!distributor) {
         throw new Error('Distributor not found');

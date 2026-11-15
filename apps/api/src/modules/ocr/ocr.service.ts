@@ -411,7 +411,7 @@ async function enrichProductSpecs(result: InvoiceParseResult): Promise<InvoicePa
 }
 
 export const ocrService = {
-  async parseInvoice(file: OcrFile, tenantId: string): Promise<InvoiceParseResult> {
+  async parseInvoice(file: OcrFile, tenantId: string, shopId: string): Promise<InvoiceParseResult> {
     ensureEnabled();
     validateFile(file);
 
@@ -489,7 +489,7 @@ export const ocrService = {
     const enrichedBrands = await resolveMissingBrands(enrichedFromCatalog);
     const enriched = await resolveMissingHsn(enrichedBrands);
     const enrichedSpecs = await enrichProductSpecs(enriched);
-    const match = await matchDistributor(enrichedSpecs.distributor.parsed, tenantId);
+    const match = await matchDistributor(enrichedSpecs.distributor.parsed, tenantId, shopId);
     return { ...enrichedSpecs, distributor: { ...enrichedSpecs.distributor, match } };
   },
 

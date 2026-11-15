@@ -11,12 +11,13 @@ import { generateSaleNumber } from '../../src/utils/id-generator';
 
 const prisma = new PrismaClient();
 
-async function getOrCreateShopDistributor(tx: any, shop: any, createdBy?: string) {
-  const existing = await tx.distributor.findFirst({ where: { tenantId: shop.tenantId, gstNumber: shop.gstNumber } });
+async function getOrCreateShopDistributor(tx: any, shop: any, ownerShopId: string, createdBy?: string) {
+  const existing = await tx.distributor.findFirst({ where: { tenantId: shop.tenantId, shopId: ownerShopId, gstNumber: shop.gstNumber } });
   if (existing) return existing;
   return tx.distributor.create({
     data: {
       tenantId: shop.tenantId,
+      shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
       phone: shop.phone,
@@ -101,7 +102,7 @@ async function main() {
     const userId = t.receivedBy ?? t.initiatedBy;
 
     await prisma.$transaction(async (tx) => {
-      await getOrCreateShopDistributor(tx, t.fromShop, userId);
+      await getOrCreateShopDistributor(tx, t.fromShop, t.toShopId, userId);
       const shopCustomer = await getOrCreateShopCustomer(
         tx,
         t.fromShopId,
