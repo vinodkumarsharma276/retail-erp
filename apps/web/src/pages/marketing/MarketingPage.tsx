@@ -4,10 +4,10 @@ import { getApexDomain } from '../../lib/host';
 /**
  * Public landing page served on the apex domain (`retailerp.com`).
  *
- * Mix of the two directions the owner picked on the design canvas:
- * B's "register → app" opening and first-day scenes, then A's feature
- * grid, switching steps, pricing and FAQ. Ledger tokens only, so it
- * follows the app's light/dark theme.
+ * Covers the whole product, module by module — purchases and suppliers,
+ * sales and GST billing, installments, bank statements, stock across
+ * shops, and the owner's view — rather than only the EMI engine. Ledger
+ * tokens only, so it follows the app's light/dark theme.
  *
  * Things still to decide live in CONFIG below — prices and the sales
  * WhatsApp number (from `VITE_SALES_WHATSAPP`, digits with country code).
@@ -28,8 +28,9 @@ export function MarketingPage() {
       <Nav />
       <Hero />
       <ReplacesStrip />
-      <FirstDay />
-      <Features />
+      <ItemJourney />
+      <Modules />
+      <AlsoIncluded />
       <Switching />
       <Pricing />
       <Faq />
@@ -39,6 +40,8 @@ export function MarketingPage() {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Building blocks                                                     */
 /* ------------------------------------------------------------------ */
 
 function Container({ children, className = '' }: { children: ReactNode; className?: string }) {
@@ -75,6 +78,82 @@ function Logo() {
   );
 }
 
+function Icon({ d, className = 'h-6 w-6 text-primary' }: { d: string; className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={d} />
+    </svg>
+  );
+}
+
+const ICONS = {
+  bill: 'M6 2h9l5 5v15H6zM14 2v6h6M9 13h8M9 17h6',
+  box: 'M21 8l-9-5-9 5v8l9 5 9-5zM3 8l9 5 9-5M12 13v8',
+  receipt: 'M5 2h14v20l-3-2-2 2-2-2-2 2-2-2-3 2zM9 7h6M9 11h6M9 15h4',
+  calendar: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 9h18M8 2v4M16 2v4',
+  bank: 'M3 10h18M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18M12 3l9 5H3z',
+  chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  lock: 'M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 11V7a4 4 0 0 1 8 0v4',
+  form: 'M4 4h16v16H4zM8 8h8M8 12h8M8 16h4',
+  table: 'M3 5h18v14H3zM3 10h18M9 10v9',
+  camera: 'M4 7h3l2-3h6l2 3h3v13H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  phone: 'M9 2h6a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
+  wallet: 'M3 7h18v13H3zM3 7l3-4h12l3 4M16 13h2',
+  shops: 'M3 21V9l5-4 5 4v12M13 21V11l4-3 4 3v10M6 21v-4h4v4',
+};
+
+/** A small framed panel used for the illustrative product mocks. */
+function Mock({ title, meta, children }: { title: string; meta?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-lg">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-5 py-3.5">
+        <span className="font-semibold">{title}</span>
+        {meta && <span className="text-sm text-muted-foreground">{meta}</span>}
+      </div>
+      <div className="px-5 py-4 text-sm">{children}</div>
+    </div>
+  );
+}
+
+function Pill({ tone, children }: { tone: 'info' | 'warning' | 'danger' | 'primary' | 'success'; children: ReactNode }) {
+  const cls = {
+    info: 'bg-info-muted text-info',
+    warning: 'bg-warning-muted text-warning',
+    danger: 'bg-destructive-muted text-destructive',
+    primary: 'bg-primary-muted text-primary',
+    success: 'bg-success-muted text-success',
+  }[tone];
+  return (
+    <span className={`whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${cls}`}>
+      {children}
+    </span>
+  );
+}
+
+function Row({ left, right, sub }: { left: ReactNode; right: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 border-b border-border py-2.5 last:border-0">
+      <div className="min-w-0">
+        <div>{left}</div>
+        {sub && <div className="text-xs text-muted-foreground">{sub}</div>}
+      </div>
+      <div className="flex-none text-right font-mono">{right}</div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page sections                                                       */
 /* ------------------------------------------------------------------ */
 
 function Nav() {
@@ -110,112 +189,52 @@ function Nav() {
 }
 
 function Hero() {
-  return (
-    <section id="top">
-      <Container className="flex flex-col items-center gap-5 pt-14 pb-6 text-center">
-        <span className="rounded-full bg-primary-muted px-3 py-1.5 text-[13px] font-semibold text-primary">
-          For electronics, furniture and mobile shops that sell on EMI
-        </span>
-        <h1 className="max-w-[15em] text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.06]">
-          Your installment register, without the crossed-out dates.
-        </h1>
-        <p className="max-w-[36em] text-lg leading-relaxed text-muted-foreground">
-          RetailERP replaces Tally and the paper register for shops that run their own finance.
-          Keep the ledger numbers you already use — it remembers every promise, part payment and
-          late fee, with GST billing for each of your shops.
-        </p>
-        <div className="flex flex-wrap justify-center gap-3">
-          <PrimaryLink href={demoHref}>Show me with my register</PrimaryLink>
-          <a
-            href="#pricing"
-            className="inline-flex items-center rounded-lg border border-border-strong bg-card px-5 py-3 font-semibold hover:bg-subtle"
-          >
-            See pricing
-          </a>
-        </div>
-      </Container>
-
-      <Container className="flex flex-wrap items-stretch gap-6 pt-10 pb-20">
-        <RegisterPage />
-        <div aria-hidden="true" className="flex w-full justify-center md:w-auto md:items-center">
-          <svg
-            className="h-10 w-10 rotate-90 text-primary md:rotate-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M5 12h14M13 6l6 6-6 6" />
-          </svg>
-        </div>
-        <AppAccount />
-      </Container>
-    </section>
-  );
-}
-
-function RegisterPage() {
-  const struck = 'line-through text-muted-foreground';
-  return (
-    <figure className="m-0 flex min-w-0 flex-[1_1_380px] flex-col gap-3">
-      <figcaption className="text-[13px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Today · the register
-      </figcaption>
-      <div
-        className="flex-1 whitespace-nowrap rounded-xl border border-border bg-subtle px-4 py-6 font-mono text-[13px] leading-9 sm:px-7 sm:text-[15px]"
-        style={{
-          backgroundImage:
-            'repeating-linear-gradient(to bottom, transparent 0, transparent 35px, hsl(var(--border)) 35px, hsl(var(--border)) 36px)',
-        }}
-      >
-        <div className="flex justify-between gap-4">
-          <span>A/c 1182 · Ramesh K · TV</span>
-          <span>EMI 2450</span>
-        </div>
-        <div>3/10 — paid 2450 ✓</div>
-        <div className={struck}>3/11 — will pay 8th</div>
-        <div className={struck}>8/11 — said 15th</div>
-        <div>15/11 — paid 1200 (bal ??)</div>
-        <div className="text-destructive">late fee? ask bhaiya</div>
-      </div>
-    </figure>
-  );
-}
-
-function AppAccount() {
-  const rows: { dot: string; label: string; meta: string }[] = [
-    { dot: 'bg-success', label: 'EMI 3 paid in full', meta: '3 Oct · ₹2,450' },
-    { dot: 'bg-destructive', label: 'Promise 4.1 broken', meta: '8 Nov' },
-    { dot: 'bg-primary', label: 'Part paid, new date set', meta: '15 Nov · ₹1,200' },
-    { dot: 'bg-warning', label: 'Late fee added', meta: '₹2/day · ₹44' },
+  const modules = [
+    ['Purchases', ICONS.bill],
+    ['Suppliers', ICONS.wallet],
+    ['Stock & IMEI', ICONS.box],
+    ['Sales & GST', ICONS.receipt],
+    ['Installments', ICONS.calendar],
+    ['Bank statements', ICONS.bank],
+    ['Expenses', ICONS.form],
+    ['Reports', ICONS.chart],
   ];
   return (
-    <figure className="m-0 flex min-w-0 flex-[1_1_380px] flex-col gap-3">
-      <figcaption className="text-[13px] font-semibold uppercase tracking-wider text-primary">
-        With RetailERP
-      </figcaption>
-      <div className="flex flex-1 flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-lg">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span className="text-[17px] font-semibold">Ramesh Kumar · LED TV</span>
-          <span className="font-mono text-sm text-muted-foreground">Ledger VE-1182</span>
+    <section id="top">
+      <Container className="flex flex-col items-center gap-5 pt-14 pb-16 text-center">
+        <span className="rounded-full bg-primary-muted px-3 py-1.5 text-[13px] font-semibold text-primary">
+          For electronics, furniture and mobile shops
+        </span>
+        <h1 className="max-w-[16em] text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.06]">
+          Your whole shop, from the supplier’s bill to the last EMI.
+        </h1>
+        <p className="max-w-[38em] text-lg leading-relaxed text-muted-foreground">
+          RetailERP replaces Tally, Marg and the paper register. Purchases, stock, GST billing,
+          supplier dues, installments, expenses and bank statements — for one shop or several, each
+          under its own GSTIN.
+        </p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <PrimaryLink href={demoHref}>Book a demo</PrimaryLink>
+          <a
+            href="#features"
+            className="inline-flex items-center rounded-lg border border-border-strong bg-card px-5 py-3 font-semibold hover:bg-subtle"
+          >
+            See what it does
+          </a>
         </div>
-        <ul className="m-0 list-none p-0 text-sm">
-          {rows.map((r) => (
-            <li key={r.label} className="flex gap-3.5 border-b border-border py-2.5 last:border-0">
-              <span className={`mt-1.5 h-2.5 w-2.5 flex-none rounded-full ${r.dot}`} />
-              <span className="flex-1">{r.label}</span>
-              <span className="font-mono">{r.meta}</span>
+        <ul className="mt-6 grid w-full max-w-4xl list-none grid-cols-2 gap-3 p-0 sm:grid-cols-4">
+          {modules.map(([label, d]) => (
+            <li
+              key={label}
+              className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3.5 py-3 text-left text-[15px] font-medium"
+            >
+              <Icon d={d} className="h-5 w-5 flex-none text-primary" />
+              {label}
             </li>
           ))}
         </ul>
-        <div className="flex justify-between rounded-lg bg-primary-muted px-3.5 py-3 text-[15px]">
-          <span className="font-semibold text-primary">Balance due now</span>
-          <span className="font-mono font-semibold">₹1,294</span>
-        </div>
-      </div>
-    </figure>
+      </Container>
+    </section>
   );
 }
 
@@ -224,8 +243,8 @@ function ReplacesStrip() {
     'Tally',
     'Marg',
     'the installment register',
+    'the supplier khata',
     'bank statement spreadsheets',
-    'WhatsApp notes about who promised what',
   ];
   return (
     <section className="border-y border-border bg-card">
@@ -242,112 +261,250 @@ function ReplacesStrip() {
   );
 }
 
-function FirstDay() {
-  const scenes = [
-    {
-      who: 'The customer says',
-      line: '“I’ll pay next Tuesday.”',
-      body: 'Log the promise in two taps. On Tuesday it is on the collection list; if Tuesday passes it is marked broken and the next promise is numbered, so you know how many times you have heard it.',
-    },
-    {
-      who: 'The customer pays',
-      line: 'Half of this month’s EMI.',
-      body: 'The payment goes to the oldest dues first and the shortfall is spread over the EMIs still to come. Nobody has to work out the balance at the counter.',
-    },
-    {
-      who: 'You ask',
-      line: '“Which shop sold this phone?”',
-      body: 'Search the IMEI. See the distributor bill it came in on, every transfer between your shops, and the customer who bought it.',
-    },
+/** One handset followed through every module — shows the parts are joined up. */
+function ItemJourney() {
+  const steps = [
+    { icon: ICONS.camera, title: 'Bill scanned', body: 'Photo of the supplier’s invoice fills the purchase, IMEI by IMEI.' },
+    { icon: ICONS.box, title: 'Into stock', body: 'The handset is on the shelf of the shop that bought it.' },
+    { icon: ICONS.shops, title: 'Moved', body: 'Sent to your other shop as a proper inter-shop sale.' },
+    { icon: ICONS.receipt, title: 'Sold', body: 'GST invoice printed; profit worked out after input tax.' },
+    { icon: ICONS.calendar, title: 'Paid off', body: 'EMIs collected, promises and late fees tracked.' },
+    { icon: ICONS.bank, title: 'In the bank', body: 'The deposit shows on the statement, already categorised.' },
   ];
   return (
     <section>
       <Container className="py-20">
-        <H2>What changes on the first day</H2>
-        <div className="mt-10 flex flex-col gap-4">
-          {scenes.map((s) => (
-            <div
-              key={s.who}
-              className="flex flex-wrap gap-x-10 gap-y-4 rounded-xl border border-border bg-card px-7 py-6"
-            >
-              <div className="min-w-0 flex-[1_1_280px]">
-                <div className="mb-1.5 text-[13px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {s.who}
-                </div>
-                <div className="text-xl font-semibold">{s.line}</div>
+        <H2>Every part of the shop, joined up</H2>
+        <p className="mt-3 max-w-[40em] text-lg text-muted-foreground">
+          Follow one phone from the distributor to your bank account. Nothing is typed twice.
+        </p>
+        <ol className="mt-10 grid list-none gap-3 p-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))]">
+          {steps.map((s, i) => (
+            <li key={s.title} className="flex flex-col gap-2 rounded-xl border border-border bg-card p-4">
+              <div className="flex items-center justify-between">
+                <Icon d={s.icon} />
+                <span className="font-mono text-xs font-semibold text-muted-foreground">0{i + 1}</span>
               </div>
-              <p className="m-0 min-w-0 flex-[2_1_380px] text-base leading-relaxed text-muted-foreground">
-                {s.body}
-              </p>
-            </div>
+              <span className="font-semibold">{s.title}</span>
+              <span className="text-sm leading-relaxed text-muted-foreground">{s.body}</span>
+            </li>
           ))}
-        </div>
+        </ol>
       </Container>
     </section>
   );
 }
 
-function Icon({ d }: { d: string }) {
+interface ModuleDef {
+  id: string;
+  eyebrow: string;
+  title: string;
+  body: string;
+  points: string[];
+  mock: ReactNode;
+}
+
+function Modules() {
+  const modules: ModuleDef[] = [
+    {
+      id: 'purchases',
+      eyebrow: 'Purchases and suppliers',
+      title: 'Take a photo of the bill. The purchase fills itself in.',
+      body: 'Scan a distributor’s invoice, or bring in a whole Tally purchase register or Excel sheet at once. Items are identified for you, and every handset keeps its own IMEI.',
+      points: [
+        'Duplicate bills and repeated IMEIs are caught before they are saved',
+        'Purchases made without a bill, recorded on their own series',
+        'See what you owe each supplier; pay by cash and cheque at once, settled oldest bill first',
+        'Import your Tally creditors list and fold duplicate suppliers into one',
+      ],
+      mock: (
+        <Mock title="Shree Mobiles · Inv SM/2411" meta={<Pill tone="primary">Read from photo</Pill>}>
+          <Row left="Redmi 13C 4/128 × 3" sub="IMEI 8691…2214, 8691…2230, 8691…2263" right="₹27,600" />
+          <Row left="Samsung A15 6/128 × 2" sub="IMEI 3542…0917, 3542…0925" right="₹31,800" />
+          <Row left="GST 18%" right="₹10,692" />
+          <div className="mt-3 flex justify-between rounded-lg bg-primary-muted px-3 py-2.5">
+            <span className="font-semibold text-primary">Still owed to supplier</span>
+            <span className="font-mono font-semibold">₹22,400</span>
+          </div>
+        </Mock>
+      ),
+    },
+    {
+      id: 'sales',
+      eyebrow: 'Sales and GST billing',
+      title: 'Cash, your own finance or a finance company — one sale screen.',
+      body: 'Pick the item by IMEI or name, choose how it is paid, and print a GST invoice with HSN codes. Every sale carries the ledger number from your office register.',
+      points: [
+        'GST-inclusive prices, discounts and down payments worked out for you',
+        'Real profit on each sale, after input tax credit',
+        'Low-margin sales flagged; staff sales can wait for the owner’s approval',
+        'Finance-company payouts tracked until they arrive',
+      ],
+      mock: (
+        <Mock title="Invoice VE/1251" meta="Ledger VE-1251">
+          <Row left="Samsung A15 6/128" sub="IMEI 3542…0917 · HSN 8517" right="₹17,999" />
+          <Row left="Taxable value" right="₹15,253" />
+          <Row left="CGST 9% + SGST 9%" right="₹2,746" />
+          <Row left="Paid as" right={<Pill tone="info">Own finance · 8 EMIs</Pill>} />
+          <div className="mt-3 flex justify-between rounded-lg bg-success-muted px-3 py-2.5">
+            <span className="font-semibold text-success">Profit after ITC</span>
+            <span className="font-mono font-semibold">₹1,368</span>
+          </div>
+        </Mock>
+      ),
+    },
+    {
+      id: 'installments',
+      eyebrow: 'Installments',
+      title: 'Your EMI register, without the crossed-out dates.',
+      body: 'Interest, file charges and guarantors on each own-finance sale. Full payment, part payment or a new promised date — all kept on the customer’s timeline.',
+      points: [
+        'A daily list of who is due, who is late and whose promise falls today',
+        'Part payments go to the oldest dues; the shortfall spreads over later EMIs',
+        'Your daily late fee, worked out per sale',
+        'Each customer’s payment record turned into a reliability score',
+      ],
+      mock: (
+        <Mock title="Ramesh Kumar · LED TV" meta={<span className="font-mono">Ledger VE-1182</span>}>
+          <Row left="EMI 3 paid in full" right="3 Oct · ₹2,450" />
+          <Row left={<span className="flex items-center gap-2">Promise 4.1 <Pill tone="danger">broken</Pill></span>} right="8 Nov" />
+          <Row left="Part paid, new date set" right="15 Nov · ₹1,200" />
+          <Row left="Late fee" right="₹2/day · ₹44" />
+          <div className="mt-3 flex justify-between rounded-lg bg-primary-muted px-3 py-2.5">
+            <span className="font-semibold text-primary">Balance due now</span>
+            <span className="font-mono font-semibold">₹1,294</span>
+          </div>
+        </Mock>
+      ),
+    },
+    {
+      id: 'bank',
+      eyebrow: 'Bank statements',
+      title: 'Upload any bank’s statement. Get it sorted, not just stored.',
+      body: 'PDF, Excel, CSV or a photo — the bank is recognised and every entry is read out and categorised: your own rules first, then built-in ones, then AI for the rest.',
+      points: [
+        'Each statement checked against its running balance, so no entry goes missing',
+        'Unclear, unusual or duplicate entries set aside for a quick review',
+        'Teach a rule once — “this UPI ID is rent” — and it applies everywhere',
+        'Spending and income by category, exported to Excel',
+      ],
+      mock: (
+        <Mock title="Current account · Nov" meta={<Pill tone="success">Balance check ✓</Pill>}>
+          <Row left="UPI / SHREE MOBILES" sub="Supplier payment" right="−₹22,400" />
+          <Row left="NEFT / HOME FINANCE LTD" sub="Finance-company payout" right="+₹48,200" />
+          <Row left="ELECTRICITY BOARD" sub="Electricity" right="−₹6,180" />
+          <Row
+            left={<span className="flex flex-wrap items-center gap-2">IMPS / 98XXXX4410 <Pill tone="warning">Review</Pill></span>}
+            sub="Large amount to a new payee"
+            right="−₹35,000"
+          />
+        </Mock>
+      ),
+    },
+    {
+      id: 'stock',
+      eyebrow: 'Stock across your shops',
+      title: 'Several shops, each with its own GSTIN — seen together.',
+      body: 'Switch shops in one click. Move stock between them as a proper sale from one GST entity to another, and look up any item’s full history.',
+      points: [
+        'Categories with their own fields — RAM and storage for phones, size for TVs',
+        'Stock grouped by model, down to each serial number',
+        'Transfers sent, received or cancelled with a full record',
+        'Owners see every shop; staff see only theirs',
+      ],
+      mock: (
+        <Mock title="IMEI 8691…2214" meta="Redmi 13C 4/128">
+          <Row left="Bought from Shree Mobiles" sub="Main Road shop" right="2 Nov" />
+          <Row left="Transferred to Station Road shop" sub="Inter-shop sale, GST invoice" right="9 Nov" />
+          <Row left="Sold to Pooja Verma" sub="Own finance · 8 EMIs" right="14 Nov" />
+          <Row left="EMI 1 collected" right="14 Dec" />
+        </Mock>
+      ),
+    },
+    {
+      id: 'owner',
+      eyebrow: 'The owner’s view',
+      title: 'Know how the month is going before the accountant does.',
+      body: 'Sales, collections, overdue accounts and expenses for each shop or all of them, compared with the same month last year.',
+      points: [
+        'Sales trend and best-selling products',
+        'Overdue installments, oldest first',
+        'Expenses by category — rent, salary, transport and the rest',
+        'This year against last, month by month',
+      ],
+      mock: (
+        <div className="grid grid-cols-2 gap-3">
+          {[
+            ['Sales this month', '₹14.2L', '+12% vs last year', 'text-success'],
+            ['Collected', '₹3.8L', '214 EMIs', 'text-muted-foreground'],
+            ['Overdue', '₹1.1L', '37 accounts', 'text-warning'],
+            ['Expenses', '₹92,400', 'Rent, salary, power', 'text-muted-foreground'],
+          ].map(([label, value, note, tone]) => (
+            <div key={label} className="rounded-xl border border-border bg-card p-4 shadow-sm">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
+              <div className="mt-1 font-mono text-2xl font-semibold">{value}</div>
+              <div className={`mt-0.5 text-xs ${tone}`}>{note}</div>
+            </div>
+          ))}
+        </div>
+      ),
+    },
+  ];
+
   return (
-    <svg
-      aria-hidden="true"
-      className="h-7 w-7 text-primary"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={d} />
-    </svg>
+    <section id="features" className="border-t border-border bg-card">
+      <Container className="pt-20 pb-6">
+        <H2>Built for shops like yours, module by module</H2>
+        <p className="mt-3 max-w-[40em] text-lg text-muted-foreground">
+          Generic accounting software stops at the ledger. RetailERP follows the item, the
+          customer and the money.
+        </p>
+      </Container>
+      {modules.map((m, i) => (
+        <Container
+          key={m.id}
+          className={`flex flex-wrap items-center gap-x-14 gap-y-8 border-b border-border py-14 last:border-0 ${
+            i % 2 ? 'flex-row-reverse' : ''
+          }`}
+        >
+          <div id={m.id} className="min-w-0 flex-[1_1_400px]">
+            <div className="mb-2 text-[13px] font-semibold uppercase tracking-wider text-primary">
+              {m.eyebrow}
+            </div>
+            <h3 className="text-2xl sm:text-[28px] font-bold leading-tight">{m.title}</h3>
+            <p className="mt-3 text-base leading-relaxed text-muted-foreground">{m.body}</p>
+            <ul className="mt-5 flex list-none flex-col gap-2.5 p-0 text-[15px]">
+              {m.points.map((p) => (
+                <li key={p} className="flex gap-2.5">
+                  <Icon d="M5 12l5 5L20 7" className="mt-0.5 h-5 w-5 flex-none text-primary" />
+                  {p}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="min-w-0 flex-[1_1_400px]">{m.mock}</div>
+        </Container>
+      ))}
+    </section>
   );
 }
 
-function Features() {
-  const features = [
-    {
-      icon: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 9h18M8 2v4M16 2v4M8 14h3M8 17h6',
-      title: 'Own-finance installments',
-      body: 'Interest, file charges and guarantors on every sale. Full payment, part payment or a new promised date — each one kept on the customer’s timeline.',
-    },
-    {
-      icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
-      title: 'Late fees and promises',
-      body: 'Set your daily late fee once. Shortfalls spread across the remaining EMIs, and a broken promise shows up the morning after.',
-    },
-    {
-      icon: 'M4 21V8l8-5 8 5v13M9 21v-6h6v6',
-      title: 'Several shops, separate GST',
-      body: 'Each shop bills under its own GSTIN. Switch shops in one click; move stock between them as a proper inter-shop sale.',
-    },
-    {
-      icon: 'M9 2h6a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
-      title: 'Stock down to the IMEI',
-      body: 'Follow any phone or appliance from the distributor’s bill, through transfers, to the customer who bought it.',
-    },
-    {
-      icon: 'M3 10h18M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18M12 3l9 5H3z',
-      title: 'Bank statements, sorted',
-      body: 'Upload a PDF or Excel statement. Entries are categorised for you and anything unclear is set aside for a quick review.',
-    },
-    {
-      icon: 'M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 11V7a4 4 0 0 1 8 0v4',
-      title: 'Staff see only their part',
-      body: 'Decide what the accountant, the counter staff and the collection staff can open. Finance terms stay with you.',
-    },
+function AlsoIncluded() {
+  const items = [
+    { icon: ICONS.lock, title: 'Roles down to the field', body: 'Make your own roles. Hide a column, a price or a whole screen from anyone.' },
+    { icon: ICONS.form, title: 'Your own fields', body: 'Add fields to products, customers, suppliers and sales without waiting for us.' },
+    { icon: ICONS.table, title: 'Tables your way', body: 'Choose and size columns on any list; export or print exactly what you picked.' },
+    { icon: ICONS.camera, title: 'Register pages read', body: 'Photograph a page of the sales register and check what was read before saving.' },
+    { icon: ICONS.user, title: 'Customer reliability', body: 'See how a customer paid last time before you give them finance again.' },
+    { icon: ICONS.phone, title: 'On any phone', body: 'Install it from the browser. Light, dim and dark themes for the long day.' },
   ];
   return (
-    <section id="features" className="border-t border-border bg-card">
+    <section>
       <Container className="py-20">
-        <H2>Built around the installment, not bolted on</H2>
-        <p className="mt-3 max-w-[40em] text-lg text-muted-foreground">
-          Generic accounting software treats EMI as an afterthought. Here it is the centre of the
-          book.
-        </p>
+        <H2>And the things you notice on day two</H2>
         <div className="mt-10 grid gap-5 [grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))]">
-          {features.map((f) => (
-            <article key={f.title} className="flex flex-col gap-2.5 rounded-xl border border-border bg-background p-6">
+          {items.map((f) => (
+            <article key={f.title} className="flex flex-col gap-2 rounded-xl border border-border bg-card p-6">
               <Icon d={f.icon} />
               <h3 className="m-0 text-lg font-semibold">{f.title}</h3>
               <p className="m-0 text-[15px] leading-relaxed text-muted-foreground">{f.body}</p>
@@ -361,15 +518,21 @@ function Features() {
 
 function Switching() {
   const steps = [
-    ['Bring your Tally purchases', 'Import the Day Book. Items, suppliers and IMEIs come across with it.'],
+    [
+      'Bring your Tally data',
+      'Import the creditors list as suppliers and the purchase register as stock — items, IMEIs and all.',
+    ],
     [
       'Enter running accounts',
       'Add each open installment with the ledger number from your register, so paper and screen always match.',
     ],
-    ['Start billing', 'New sales, GST invoices and collections from day one. We help you set up on a call.'],
+    [
+      'Start billing',
+      'New sales, GST invoices, collections and bank statements from day one. We help you set up on a call.',
+    ],
   ];
   return (
-    <section id="switch">
+    <section id="switch" className="border-t border-border bg-card">
       <Container className="py-20">
         <H2>Switching takes a week, not a season</H2>
         <ol className="mt-9 grid list-none gap-5 p-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))]">
@@ -398,17 +561,19 @@ function Price({ value, unit }: { value: string | null; unit: string }) {
 
 function Pricing() {
   return (
-    <section id="pricing" className="border-y border-border bg-card">
+    <section id="pricing" className="border-y border-border">
       <Container className="py-20">
         <H2>Simple monthly pricing</H2>
         <p className="mt-3 text-lg text-muted-foreground">Priced per shop. No setup fee.</p>
         <div className="mt-10 grid gap-5 [grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))]">
-          <div className="flex flex-col gap-3.5 rounded-xl border border-border p-7">
+          <div className="flex flex-col gap-3.5 rounded-xl border border-border bg-card p-7">
             <span className="text-lg font-semibold">Single shop</span>
             <Price value={CONFIG.singleShopPrice} unit="/ month" />
             <ul className="m-0 pl-5 text-[15px] leading-8 text-muted-foreground">
-              <li>Sales, installments and GST bills</li>
-              <li>Stock with IMEI</li>
+              <li>Purchases, suppliers and stock with IMEI</li>
+              <li>Sales and GST invoices</li>
+              <li>Installments and collections</li>
+              <li>Expenses</li>
               <li>Staff logins with roles</li>
             </ul>
             <a
@@ -418,14 +583,15 @@ function Pricing() {
               Book a demo
             </a>
           </div>
-          <div className="flex flex-col gap-3.5 rounded-xl border-2 border-primary p-[27px]">
+          <div className="flex flex-col gap-3.5 rounded-xl border-2 border-primary bg-card p-[27px]">
             <span className="text-lg font-semibold">Multi-shop</span>
             <Price value={CONFIG.extraShopPrice} unit="/ extra shop / month" />
             <ul className="m-0 pl-5 text-[15px] leading-8 text-muted-foreground">
               <li>Everything in Single shop</li>
               <li>Inter-shop transfers</li>
               <li>Bank statement analysis</li>
-              <li>All shops on one dashboard</li>
+              <li>Bill scanning and Tally import</li>
+              <li>All shops on one dashboard, year on year</li>
             </ul>
             <a
               href={demoHref}
@@ -447,12 +613,20 @@ function Faq() {
       'No. Every business on RetailERP has its own separate space, and you choose which of your own staff see what.',
     ],
     [
-      'I also sell through finance companies. Does that work?',
-      'Yes. Finance-company sales are recorded alongside your own-finance ones, so the day’s sales are all in one list.',
+      'I keep my books in Tally today. What happens to that data?',
+      'Bring your creditors list and purchase register across from Tally exports. Your past purchases, suppliers and IMEIs come with them.',
+    ],
+    [
+      'Which banks’ statements does it read?',
+      'Most Indian banks’ PDF and Excel statements are recognised automatically, and CSV files and photos work too. Anything it is unsure about is set aside for you to check.',
+    ],
+    [
+      'Do I have to use installments?',
+      'No. Shops that sell only for cash or through finance companies use the same sales, stock, GST and bank features; installments are there when you need them.',
     ],
     [
       'Is there a phone app for collections?',
-      'A collection app for field staff is coming. Until then the web app works in any phone browser.',
+      'A collection app for field staff is coming. Until then the web app works in any phone browser and can be installed to the home screen.',
     ],
   ];
   return (
@@ -482,9 +656,10 @@ function DemoBand() {
     <section id="demo" className="bg-primary text-primary-foreground">
       <Container className="flex flex-wrap items-center justify-between gap-6 py-16">
         <div className="min-w-0 flex-[1_1_420px]">
-          <h2 className="text-3xl font-bold">Send us one page of your register</h2>
+          <h2 className="text-3xl font-bold">See it with your own shop’s numbers</h2>
           <p className="mt-2 text-[17px] opacity-90">
-            We’ll show you those same accounts in RetailERP on a short call.
+            Send a supplier bill, a bank statement and a page of your register. We’ll show you all
+            three in RetailERP on a short call.
           </p>
         </div>
         {CONFIG.whatsapp ? (
