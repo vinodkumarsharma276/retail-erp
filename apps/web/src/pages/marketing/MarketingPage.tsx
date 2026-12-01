@@ -29,6 +29,7 @@ export function MarketingPage() {
       <Hero />
       <ReplacesStrip />
       <ItemJourney />
+      <AiImport />
       <Modules />
       <AlsoIncluded />
       <Switching />
@@ -165,6 +166,7 @@ function Nav() {
         <nav className="hidden flex-1 flex-wrap gap-x-6 text-[15px] sm:flex">
           {[
             ['#features', 'Features'],
+            ['#ai-import', 'AI import'],
             ['#switch', 'Switching'],
             ['#pricing', 'Pricing'],
             ['#faq', 'FAQ'],
@@ -295,6 +297,81 @@ function ItemJourney() {
   );
 }
 
+/**
+ * The purchase-sheet item classifier (apps/api/src/modules/purchases/item-classifier.ts):
+ * the AI reads the shop's shorthand item names, checks itself against the bill's
+ * HSN, and remembers every answer and correction.
+ */
+function AiImport() {
+  const rows: Array<{ raw: string; category: string; detail: string; tag?: ReactNode }> = [
+    { raw: 'SAM LED-UA 32H4680FUXXL', category: 'TV › LED TV', detail: 'Samsung · UA32H4680FUXXL · 32"' },
+    { raw: 'HIAER REF HRD- 2362BUSA-N/215L', category: 'Refrigerator', detail: 'Haier · HRD-2362BUSA-N · 215 L', tag: <Pill tone="info">Spelling fixed</Pill> },
+    { raw: 'VIVO Y28 8+128 GLT GRN', category: 'Mobile › Smartphone', detail: 'Vivo · Y28 · 8 GB / 128 GB · Green' },
+    { raw: 'LG W/M- T80KMMB3Z', category: 'Washing Machine › Top Load', detail: 'LG · T80KMMB3Z', tag: <Pill tone="primary">From last month</Pill> },
+    { raw: 'USHA Mod:-SM BANDHAN COMPOSITE', category: 'Sewing Machine', detail: 'Usha · Bandhan Composite', tag: <Pill tone="warning">Please check</Pill> },
+  ];
+  const points = [
+    ['Reads your shorthand', 'Category, brand, model, colour, RAM, storage and size, from names like “SAM LED-UA 32…”. Display pieces are marked as demo units.'],
+    ['Checks itself against the bill', 'If its answer disagrees with the HSN code your supplier printed, it takes a second look and searches the web for the model.'],
+    ['You stay in charge', 'Every answer is shown before anything is saved; doubtful ones are marked for you. A new category is only created if you approve it.'],
+    ['Learns your shop', 'Names it has seen before cost nothing next month, and your corrections hold for every later import.'],
+  ];
+  return (
+    <section id="ai-import" className="border-t border-border bg-primary-muted">
+      <Container className="flex flex-wrap items-center gap-x-14 gap-y-10 py-20">
+        <div className="min-w-0 flex-[1_1_400px]">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-[13px] font-semibold text-primary-foreground">
+            <Icon d="M12 3l1.8 4.9L19 9.7l-5.2 1.8L12 16.5l-1.8-5L5 9.7l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" className="h-4 w-4" />
+            AI purchase import
+          </span>
+          <div className="mt-4" />
+          <H2>Drop in a month of purchases. AI works out what every item is.</H2>
+          <p className="mt-3 max-w-[36em] text-lg leading-relaxed text-muted-foreground">
+            A Tally purchase register or supplier Excel sheet has no category, brand or model
+            column — just your own shorthand. RetailERP reads the sheet exactly, then uses AI on
+            the one part no rule can handle: turning those names into proper products.
+          </p>
+          <dl className="mt-8 grid gap-x-8 gap-y-5 sm:grid-cols-2">
+            {points.map(([title, body]) => (
+              <div key={title}>
+                <dt className="font-semibold">{title}</dt>
+                <dd className="m-0 mt-1 text-[15px] leading-relaxed text-muted-foreground">{body}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-7 text-[15px] text-muted-foreground">
+            After the import, one click fills in each model’s specifications from the web. A
+            suggested MRP waits for you to accept it; prices are never changed on their own.
+          </p>
+        </div>
+        <div className="min-w-0 flex-[1_1_440px]">
+          <Mock title="Purchase register · Nov 2026.xlsx" meta="212 items · 5 shown">
+            <ul className="m-0 list-none p-0">
+              {rows.map((r) => (
+                <li key={r.raw} className="border-b border-border py-3 last:border-0">
+                  <div className="truncate font-mono text-xs text-muted-foreground">{r.raw}</div>
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span aria-hidden="true" className="text-primary">→</span>
+                      <span className="font-semibold">{r.category}</span>
+                    </span>
+                    {r.tag}
+                  </div>
+                  <div className="pl-5 text-xs text-muted-foreground">{r.detail}</div>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3 flex flex-wrap justify-between gap-2 rounded-lg bg-primary-muted px-3 py-2.5 text-[13px]">
+              <span className="font-semibold text-primary">161 remembered · 51 asked the AI</span>
+              <span className="text-muted-foreground">1 new category to approve</span>
+            </div>
+          </Mock>
+        </div>
+      </Container>
+    </section>
+  );
+}
+
 interface ModuleDef {
   id: string;
   eyebrow: string;
@@ -310,7 +387,7 @@ function Modules() {
       id: 'purchases',
       eyebrow: 'Purchases and suppliers',
       title: 'Take a photo of the bill. The purchase fills itself in.',
-      body: 'Scan a distributor’s invoice, or bring in a whole Tally purchase register or Excel sheet at once. Items are identified for you, and every handset keeps its own IMEI.',
+      body: 'Scan a distributor’s invoice, or bring in a whole Tally purchase register or Excel sheet at once — AI works out what each item is. Every handset keeps its own IMEI.',
       points: [
         'Duplicate bills and repeated IMEIs are caught before they are saved',
         'Purchases made without a bill, recorded on their own series',
@@ -520,7 +597,7 @@ function Switching() {
   const steps = [
     [
       'Bring your Tally data',
-      'Import the creditors list as suppliers and the purchase register as stock — items, IMEIs and all.',
+      'Import the creditors list as suppliers and the purchase register as stock — IMEIs and all, with AI sorting every item into its category.',
     ],
     [
       'Enter running accounts',
@@ -590,7 +667,7 @@ function Pricing() {
               <li>Everything in Single shop</li>
               <li>Inter-shop transfers</li>
               <li>Bank statement analysis</li>
-              <li>Bill scanning and Tally import</li>
+              <li>Bill scanning and AI purchase import</li>
               <li>All shops on one dashboard, year on year</li>
             </ul>
             <a
@@ -614,7 +691,11 @@ function Faq() {
     ],
     [
       'I keep my books in Tally today. What happens to that data?',
-      'Bring your creditors list and purchase register across from Tally exports. Your past purchases, suppliers and IMEIs come with them.',
+      'Bring your creditors list and purchase register across from Tally exports. Your past purchases, suppliers and IMEIs come with them, and AI turns each item name into a product with its category, brand and model.',
+    ],
+    [
+      'Does the AI change anything without asking?',
+      'No. It suggests what each item is and you see every answer before the import is saved. New categories are only made if you approve them, and prices are never filled in on their own.',
     ],
     [
       'Which banks’ statements does it read?',
