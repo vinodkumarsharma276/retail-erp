@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthLayout } from './layouts/AuthLayout';
 import { DashboardLayout } from './layouts/DashboardLayout';
@@ -43,8 +43,12 @@ import { useAuthStore } from './stores/auth-store';
 import { usePreferencesStore } from './stores/preferences-store';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastContainer } from './components/Toast';
-import { isPlatformAdminHost } from './lib/host';
+import { isMarketingHost, isPlatformAdminHost } from './lib/host';
 import { PlatformApp } from './PlatformApp';
+
+const MarketingPage = lazy(() =>
+  import('./pages/marketing/MarketingPage').then((m) => ({ default: m.MarketingPage })),
+);
 
 const BankDashboardPage = lazy(() => import('./pages/bank/BankDashboardPage'));
 const BankUploadPage = lazy(() => import('./pages/bank/BankUploadPage'));
@@ -59,6 +63,14 @@ function App() {
   // once per page load (hostname doesn't change without a full reload).
   if (isPlatformAdminHost()) {
     return <PlatformApp />;
+  }
+  // The bare apex (`retailerp.com`) is the public landing page.
+  if (isMarketingHost()) {
+    return (
+      <Suspense fallback={null}>
+        <MarketingPage />
+      </Suspense>
+    );
   }
 
   return (
@@ -224,6 +236,18 @@ function App() {
           </Route>
         </Route>
       </Route>
+
+      {/* Dev-only preview of the landing page (prod serves it on the apex). */}
+      {import.meta.env.DEV && (
+        <Route
+          path="/welcome"
+          element={
+            <Suspense fallback={null}>
+              <MarketingPage />
+            </Suspense>
+          }
+        />
+      )}
 
       {/* Root redirect */}
       <Route path="/" element={<RootRedirect />} />

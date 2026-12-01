@@ -59,3 +59,33 @@ export function isPlatformAdminHost(): boolean {
 
 /** Useful for status text / nav links. */
 export const PLATFORM_ADMIN_HOST_SUFFIX = PLATFORM_ADMIN_SUBDOMAIN;
+
+/**
+ * Optional env override — set `VITE_FORCE_MARKETING=true` to mount the
+ * public landing page from any host.
+ */
+const FORCE_MARKETING =
+  String(import.meta.env.VITE_FORCE_MARKETING ?? '').toLowerCase() === 'true';
+
+/**
+ * True on the bare apex (`retailerp.com`, `www.retailerp.com`): the
+ * public landing page lives there, tenants on `<slug>.<apex>`.
+ */
+export function isMarketingHost(): boolean {
+  if (FORCE_MARKETING) return true;
+  const host = (typeof window !== 'undefined' ? window.location.hostname : '').toLowerCase();
+  if (!host) return false;
+  return APEX_DOMAINS.some((apex) => host === apex || host === `www.${apex}`);
+}
+
+/**
+ * The domain tenant subdomains hang off for the current environment —
+ * `localhost` in dev (`vn.localhost`), else the first configured apex.
+ */
+export function getApexDomain(): string {
+  const host = (typeof window !== 'undefined' ? window.location.hostname : '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1') {
+    return 'localhost';
+  }
+  return APEX_DOMAINS.find((apex) => host === apex || host.endsWith(`.${apex}`)) ?? APEX_DOMAINS[0];
+}
