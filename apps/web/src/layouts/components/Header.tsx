@@ -29,6 +29,20 @@ import { THEME_LABEL, applyResolvedTheme, currentTheme, nextTheme, resolveTheme,
 import { queryClient } from '../../lib/query-client';
 import { cn } from '../../lib/utils';
 
+/**
+ * Start every shop-bound query again, and leave the rest alone.
+ *
+ * A query marked `shopIndependent` holds something the tenant owns rather
+ * than the shop — what an item name on a purchase sheet means, say. Those
+ * are expensive to fetch again (the sheet is read and the model re-asked),
+ * and the answer would be identical, so a shop switch must not touch them.
+ */
+function resetShopBoundQueries() {
+  queryClient.resetQueries({
+    predicate: (query) => query.meta?.shopIndependent !== true,
+  });
+}
+
 export function Header() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
@@ -123,7 +137,7 @@ export function Header() {
       const shopChanged = next.currentShopId !== now.currentShopId;
       useShopStore.setState(next);
       if (!shopChanged) return;
-      queryClient.resetQueries();
+      resetShopBoundQueries();
       if (next.currentShopId) addToast({ type: 'info', message: 'The shop was changed in another tab — this tab now works in that shop too.' });
     };
     window.addEventListener('storage', onStorage);
@@ -184,7 +198,7 @@ export function Header() {
         //                      active observer with the new X-Shop-Id
         //                      header. This is the "switch shops, see
         //                      new data instantly" behaviour we want.
-        queryClient.resetQueries();
+        resetShopBoundQueries();
 
         addToast({
           type: 'success',
@@ -233,7 +247,7 @@ export function Header() {
       return;
     }
     setShop(ALL_SHOPS_SENTINEL, 'All Shops', 'ALL');
-    queryClient.resetQueries();
+    resetShopBoundQueries();
     addToast({ type: 'success', message: 'Switched to All Shops view' });
     setShopDropdownOpen(false);
   };
