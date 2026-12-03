@@ -1,6 +1,7 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { catalogService } from '../catalog/catalog.service.js';
+import { describeChanges } from './products.changes.js';
 
 export const productsService = {
   /**
@@ -499,7 +500,7 @@ export const productsService = {
     notes?: string | null;
     dynamicAttributes?: Record<string, unknown>;
     status?: string;
-  }) {
+  }, performedBy?: string | null) {
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) {
       return null;
@@ -557,14 +558,40 @@ export const productsService = {
       updateData.dynamicAttributes = data.dynamicAttributes as any;
     }
 
-    const updated = await prisma.product.update({
-      where: { id },
-      data: updateData as any,
-      include: {
-        category: {
-          select: { id: true, name: true, slug: true, path: true },
+    // The edit and the history line saying what it changed land together.
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.product.update({
+        where: { id },
+        data: updateData as any,
+        include: {
+          category: {
+            select: { id: true, name: true, slug: true, path: true },
+          },
         },
-      },
+      });
+
+      const categoryIds = [...new Set([existing.categoryId, saved.categoryId])];
+      const categories = await tx.productCategory.findMany({
+        where: { id: { in: categoryIds } },
+        select: { id: true, name: true, attributes: { select: { attributeName: true, attributeLabel: true } } },
+      });
+      const changes = describeChanges(existing, saved, {
+        categoryNames: new Map(categories.map((c) => [c.id, c.name])),
+        attributeLabels: new Map(
+          categories.flatMap((c) => c.attributes.map((a) => [a.attributeName, a.attributeLabel] as [string, string])),
+        ),
+      });
+      if (changes.length > 0) {
+        await tx.productAuditTrail.create({
+          data: tenantStamped<Prisma.ProductAuditTrailUncheckedCreateInput>({
+            productId: id,
+            eventType: 'edited',
+            notes: changes.join('\n'),
+            performedBy: performedBy ?? null,
+          }),
+        });
+      }
+      return saved;
     });
     await catalogService.learn([{ categoryId: updated.categoryId, brand: updated.brand, model: updated.modelNumber }]);
 

@@ -184,7 +184,7 @@ export const productsController = {
     reply: FastifyReply,
   ) {
     try {
-      const updated = await productsService.update(request.params.id, request.body);
+      const updated = await productsService.update(request.params.id, request.body, request.currentUser?.userId);
       if (!updated) {
         return sendError(reply, 'Product not found', 404);
       }

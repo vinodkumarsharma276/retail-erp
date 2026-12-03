@@ -44,7 +44,16 @@ source of truth, including for future Flutter clients.
   (`products.edit`); saving returns to wherever the edit was opened from. On edit an emptied
   text/number field is sent as `null` and clears the value; a blank price is left unchanged.
   The product detail response carries `purchase.invoiceNumber` for the "came on purchase"
-  note. No audit-trail row is written for a product edit.
+  note.
+- **Every edit is in the unit's history** (2026-12-04). A save that changes anything writes one
+  `edited` audit-trail row, in the same transaction, with who did it and one line per change
+  ("Serial number: none → SN123", "IMEI Numbers: … → …", "Category: Smartphone → Tablet");
+  a save that changes nothing writes nothing.
+  [products.changes](../../apps/api/src/modules/products/products.changes.ts) builds the lines.
+  Only the category's own attributes are compared, so bookkeeping keys (`needsReview`,
+  `mrpSuggestion`…) add no noise. History is visible with `products.audit_trail`, wider than
+  `products.view_dp` / `products.view_distributor`, so cost price, supplier and notes are
+  recorded as "changed" without values. Tests: unit `product-changes.test.ts` (Z).
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,
   customer approval or stock reservation.
 - Enrichment fills blank researchable specifications only, excludes per-unit identifiers,
