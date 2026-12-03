@@ -2,11 +2,11 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCanCheck } from '../../hooks/usePermission';
 import {
-  
-  
   ShoppingCart,
   ArrowRightLeft,
+  FolderInput,
   Loader2 } from 'lucide-react';
+import { RefileModelDialog } from '../../components/RefileModelDialog';
 import { useDebounce } from '../../hooks/useDebounce';
 import { DataTable } from '../../components/DataTable';
 import type { Column } from '../../components/DataTable';
@@ -60,7 +60,10 @@ export function ProductListPage() {
   const canSell = ['sales.create_full_payment', 'sales.create_partial_with_promise', 'sales.create_self_finance', 'sales.create_company_finance'].some(can);
   const canTransfer = can('transfers.initiate');
   const canSeeCost = can('products.view_dp');
+  const canEdit = can('products.edit');
   const [searchParams, setSearchParams] = useSearchParams();
+  /** The model line whose category is being changed. */
+  const [refiling, setRefiling] = useState<ProductGroupRow | null>(null);
 
   // ------ Filters state (URL search params) ------
   const page = Number(searchParams.get('page')) || 1;
@@ -343,12 +346,20 @@ export function ProductListPage() {
       exportable: false,
       resizable: false,
       render: (g) =>
-        g.status === ProductStatus.IN_STOCK && (canSell || canTransfer) ? (
+        (g.status === ProductStatus.IN_STOCK && (canSell || canTransfer)) || canEdit ? (
           <span onClick={(e) => e.stopPropagation()}>
             <DropdownMenu>
               <DropdownMenuIconTrigger label="Product actions" />
               <DropdownMenuContent>
-                {canSell && (
+                {canEdit && (
+                  <DropdownMenuItem
+                    icon={<FolderInput className="h-3.5 w-3.5" />}
+                    onClick={() => setRefiling(g)}
+                  >
+                    Change category
+                  </DropdownMenuItem>
+                )}
+                {g.status === ProductStatus.IN_STOCK && canSell && (
                   <DropdownMenuItem
                     icon={<ShoppingCart className="h-3.5 w-3.5" />}
                     disabled={allShopsMode}
@@ -366,7 +377,7 @@ export function ProductListPage() {
                     Sell this model
                   </DropdownMenuItem>
                 )}
-                {canTransfer && (
+                {g.status === ProductStatus.IN_STOCK && canTransfer && (
                   <DropdownMenuItem
                     icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
                     disabled={allShopsMode}
@@ -539,6 +550,16 @@ export function ProductListPage() {
           ),
         }}
       />
+
+      {refiling && (
+        <RefileModelDialog
+          brand={refiling.brand}
+          modelNumber={refiling.modelNumber}
+          categoryId={refiling.categoryId}
+          categoryLabel={categoryPaths.get(refiling.categoryId) ?? refiling.category?.name ?? 'its category'}
+          onClose={() => setRefiling(null)}
+        />
+      )}
 
       {/* Serial picker dialog (Sell / Transfer from a grouped row) */}
       {pickerState && (

@@ -4,7 +4,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { requirePermission, requireAnyPermission } from '../../middleware/permissions.js';
 import { shopScope } from '../../middleware/shop-scope.js';
 import { validate } from '../../middleware/validate.js';
-import { createProductSchema, updateProductSchema, enrichBatchSchema } from './products.validation.js';
+import { createProductSchema, updateProductSchema, enrichBatchSchema, refileModelSchema } from './products.validation.js';
 
 export async function productRoutes(app: FastifyInstance) {
 
@@ -16,6 +16,11 @@ export async function productRoutes(app: FastifyInstance) {
 
   // Units per category, so the list can open on a category that has stock.
   app.get('/category-counts', { preHandler: [authenticate, shopScope, requirePermission('products.list')] }, productsController.categoryCounts as any);
+
+  // Move every unit of one model to another category.
+  app.post('/refile-model', {
+    preHandler: [authenticate, shopScope, requirePermission('products.edit'), validate(refileModelSchema)],
+  }, productsController.refileModel as any);
 
   // Global search across categories (shop-scoped)
   app.get('/search', { preHandler: [authenticate, shopScope, requireAnyPermission('products.list', 'sales.create_full_payment', 'sales.create_partial_with_promise', 'sales.create_self_finance', 'sales.create_company_finance')] }, productsController.globalSearch as any);

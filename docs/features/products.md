@@ -68,6 +68,14 @@ source of truth, including for future Flutter clients.
   `mrpSuggestion`…) add no noise. History is visible with `products.audit_trail`, wider than
   `products.view_dp` / `products.view_distributor`, so cost price, supplier and notes are
   recorded as "changed" without values. Tests: unit `product-changes.test.ts` (Z).
+- **Re-filing a whole model** (2026-12-04): the stock list's row menu has **Change category**
+  (`products.edit`), calling `POST /products/refile-model { fromCategoryId, toCategoryId, brand,
+  modelNumber }`. Every unit of that brand + model (case-insensitive) in that category moves —
+  any status, in every active shop the person is assigned to — with one `edited` history row
+  each, and `import_item_classifications` rows for the same brand/model/category are pointed
+  at the new category as `decidedBy: 'user'`, so the next purchase sheet files it there.
+  Attributes filled for the old category stay on the unit. Tests: integration
+  `category-move.test.ts` (M2, M4, M5).
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,
   customer approval or stock reservation.
 - Enrichment fills blank researchable specifications only, excludes per-unit identifiers,

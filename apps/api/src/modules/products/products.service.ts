@@ -4,6 +4,9 @@ import { catalogService } from '../catalog/catalog.service.js';
 import { describeChanges } from './products.changes.js';
 import { summariseSpecs } from './products.specs.js';
 
+/** A re-file that cannot be made: same category, or one that does not exist. */
+export class RefileError extends Error {}
+
 /**
  * A category and every category under it, at any depth.
  *
@@ -299,6 +302,64 @@ export const productsService = {
     }));
 
     return { groups: rows, totalItems };
+  },
+
+  /**
+   * File every unit of one model under another category.
+   *
+   * An import can guess a model's category wrong; fixing it one unit at a
+   * time would take as many edits as units bought. Every unit of the model,
+   * whatever its status, in every shop the person works in, moves at once,
+   * each with a line in its history. The stored answer for the sheet names
+   * of that model is corrected too, so the next import files it right.
+   */
+  async refileModel(
+    shopIds: string[],
+    input: { fromCategoryId: string; toCategoryId: string; brand: string; modelNumber: string },
+    performedBy?: string | null,
+  ) {
+    if (input.fromCategoryId === input.toCategoryId) {
+      throw new RefileError('Choose a different category');
+    }
+    const [from, to] = await Promise.all([
+      prisma.productCategory.findUnique({ where: { id: input.fromCategoryId }, select: { id: true, name: true } }),
+      prisma.productCategory.findFirst({ where: { id: input.toCategoryId, isActive: true }, select: { id: true, name: true } }),
+    ]);
+    if (!to) throw new RefileError('Category not found');
+
+    const sameModel = {
+      categoryId: input.fromCategoryId,
+      brand: { equals: input.brand, mode: 'insensitive' as const },
+      modelNumber: { equals: input.modelNumber, mode: 'insensitive' as const },
+    };
+    const units = await prisma.product.findMany({
+      where: { ...sameModel, shopId: { in: shopIds } },
+      select: { id: true },
+    });
+    if (units.length === 0) return { moved: 0, remembered: 0 };
+
+    return prisma.$transaction(async (tx) => {
+      await tx.product.updateMany({
+        where: { id: { in: units.map((u) => u.id) } },
+        data: { categoryId: to.id },
+      });
+      const note = `Category: ${from?.name ?? 'unknown'} → ${to.name} (every unit of ${input.brand} ${input.modelNumber} re-filed together)`;
+      await tx.productAuditTrail.createMany({
+        data: units.map((unit) =>
+          tenantStamped<Prisma.ProductAuditTrailUncheckedCreateInput>({
+            productId: unit.id,
+            eventType: 'edited',
+            notes: note,
+            performedBy: performedBy ?? null,
+          }),
+        ),
+      });
+      const remembered = await tx.importItemClassification.updateMany({
+        where: sameModel,
+        data: { categoryId: to.id, decidedBy: 'user' },
+      });
+      return { moved: units.length, remembered: remembered.count };
+    });
   },
 
   /**
