@@ -22,6 +22,9 @@ interface CategoryTreeNode {
 /** Raised when a category would be the second of its name in the same place. */
 export class DuplicateCategoryError extends Error {}
 
+/** A move that cannot be made, e.g. a category under its own sub-category. */
+export class CategoryMoveError extends Error {}
+
 /**
  * The sibling that already is what this category is about to become.
  *
@@ -202,6 +205,11 @@ export const categoriesService = {
         if (!parent) {
           throw new Error('Parent category not found');
         }
+        // A category under itself, or under one of its own sub-categories,
+        // would be a loop with no top.
+        if (parent.id === id || parent.path.startsWith(`${existing.path}.`)) {
+          throw new CategoryMoveError('A category cannot be moved under itself or one of its own sub-categories');
+        }
         updateData.level = parent.level + 1;
         updateData.path = `${parent.path}.${newSlug}`;
       } else {
@@ -220,9 +228,47 @@ export const categoriesService = {
       });
     }
 
-    const updated = await prisma.productCategory.update({
-      where: { id },
-      data: updateData,
+    const pathChanged = typeof updateData.path === 'string' && updateData.path !== existing.path;
+    const moved = data.parentId !== undefined && newParentId !== existing.parentId;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.productCategory.update({
+        where: { id },
+        data: updateData,
+      });
+
+      // Everything under it moves with it: "tv.led-tv" becomes
+      // "electronics.tv.led-tv", one level deeper. Filters and the stock
+      // list read the path, so a stale one would hide those units.
+      if (pathChanged) {
+        const below = await tx.productCategory.findMany({
+          where: { path: { startsWith: `${existing.path}.` } },
+          select: { id: true, path: true, level: true },
+        });
+        const shift = saved.level - existing.level;
+        for (const child of below) {
+          await tx.productCategory.update({
+            where: { id: child.id },
+            data: { path: saved.path + child.path.slice(existing.path.length), level: child.level + shift },
+          });
+        }
+      }
+
+      // A family that gains a member is no longer a leaf; one left empty is.
+      if (moved) {
+        if (newParentId) {
+          await tx.productCategory.update({ where: { id: newParentId }, data: { isLeaf: false } });
+        }
+        if (existing.parentId) {
+          const left = await tx.productCategory.count({
+            where: { parentId: existing.parentId, isActive: true },
+          });
+          if (left === 0) {
+            await tx.productCategory.update({ where: { id: existing.parentId }, data: { isLeaf: true } });
+          }
+        }
+      }
+      return saved;
     });
 
     return updated;
@@ -258,7 +304,12 @@ export const categoriesService = {
     return updated;
   },
 
-  async getAttributes(categoryId: string) {
+  /**
+   * A category's attributes. With `includeSubcategories`, those of every
+   * category under it too — the details a whole family such as "TV" is
+   * described by — once per name, the nearest category's definition first.
+   */
+  async getAttributes(categoryId: string, includeSubcategories = false) {
     const category = await prisma.productCategory.findUnique({
       where: { id: categoryId },
     });
@@ -266,12 +317,29 @@ export const categoriesService = {
       return null;
     }
 
-    const attributes = await prisma.categoryAttribute.findMany({
-      where: { categoryId, isActive: true },
-      orderBy: { displayOrder: 'asc' },
-    });
+    if (!includeSubcategories) {
+      return prisma.categoryAttribute.findMany({
+        where: { categoryId, isActive: true },
+        orderBy: { displayOrder: 'asc' },
+      });
+    }
 
-    return attributes;
+    const family = await prisma.productCategory.findMany({
+      where: { OR: [{ id: categoryId }, { path: { startsWith: `${category.path}.` } }] },
+      select: { id: true, level: true },
+    });
+    const depth = new Map(family.map((c) => [c.id, c.level]));
+    const attributes = await prisma.categoryAttribute.findMany({
+      where: { categoryId: { in: family.map((c) => c.id) }, isActive: true },
+    });
+    attributes.sort(
+      (a, b) => (depth.get(a.categoryId) ?? 0) - (depth.get(b.categoryId) ?? 0) || a.displayOrder - b.displayOrder,
+    );
+    const byName = new Map<string, (typeof attributes)[number]>();
+    for (const attribute of attributes) {
+      if (!byName.has(attribute.attributeName)) byName.set(attribute.attributeName, attribute);
+    }
+    return [...byName.values()];
   },
 
   async addAttribute(categoryId: string, data: {

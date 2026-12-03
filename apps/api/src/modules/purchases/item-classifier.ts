@@ -11,6 +11,15 @@ import type {
 } from '@retailerp/shared-types';
 import { prisma } from '../../config/database.js';
 import { config as appConfig } from '../../config/index.js';
+import { placeCategory } from './category-placement.js';
+import {
+  DecisionIndex,
+  brandFor,
+  explainMatch,
+  outranksTheModel,
+  type NearMatch,
+  type PastDecision,
+} from './similar-items.js';
 import { resolveProductSpecsByWebSearch } from '../ocr/providers/openai-vision.provider.js';
 import { researchableAttributes } from '../ocr/researchable.js';
 import { identifyProductByWebSearch } from '../ocr/providers/openai-vision.provider.js';
@@ -394,37 +403,11 @@ function simplify(name: string): string {
   return String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/**
- * The existing category a proposed new one really means, if any.
- *
- * Models reach for a new category far too readily — proposing "Iron" when
- * "Small Appliances > Iron" is already on the list, or "Juicer Mixer Grinder"
- * for what the shop files under "Mixer Grinder". Creating those would split
- * one product type across two categories for ever, so a proposal is matched
- * back by name first: exactly, then by an existing name appearing whole
- * inside the proposed one, longest match winning.
+/*
+ * Matching a proposal back to a category the shop already has — models reach
+ * for a new one far too readily — and deciding where a genuinely new one
+ * belongs both live in [category-placement](./category-placement.ts).
  */
-function existingCategoryFor(
-  proposedName: string,
-  categoryByName: Map<string, CategoryNode>,
-): CategoryNode | null {
-  const proposed = simplify(proposedName);
-  if (!proposed) return null;
-  const exact = categoryByName.get(proposed);
-  if (exact) return exact;
-
-  let best: CategoryNode | null = null;
-  let bestLength = 0;
-  for (const [name, category] of categoryByName) {
-    if (name.length <= bestLength) continue;
-    // Whole words only, so "Iron" never matches "Ironing Board".
-    if (new RegExp(`(^| )${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`).test(proposed)) {
-      best = category;
-      bestLength = name.length;
-    }
-  }
-  return best;
-}
 
 const titleCase = (value: string) =>
   value
@@ -475,6 +458,58 @@ function unresolved(rawName: string, note: string): ItemClassification {
   };
 }
 
+/**
+ * Confidence given to a category taken from a nearly identical name. Below
+ * the threshold the screen checks against, on purpose: it is a sound default,
+ * not a settled answer, so it stays on the "worth checking" list.
+ */
+const SIMILAR_NAME_CONFIDENCE = 0.5;
+/** Past decisions read for near-matching. Newest first; 8,000 is years of sheets. */
+const PAST_DECISIONS_LIMIT = 8000;
+
+/** Everything decided before that carries a category, for near-matching. */
+async function loadPastDecisions(tenantId: string): Promise<PastDecision[]> {
+  const rows = await prisma.importItemClassification.findMany({
+    where: { tenantId, categoryId: { not: null } },
+    select: { nameKey: true, rawName: true, categoryId: true, brand: true, decidedBy: true, updatedAt: true },
+    orderBy: { updatedAt: 'desc' },
+    take: PAST_DECISIONS_LIMIT,
+  });
+  return rows.map((row) => ({
+    nameKey: row.nameKey,
+    rawName: row.rawName,
+    categoryId: row.categoryId!,
+    brand: row.brand,
+    byUser: row.decidedBy === 'user',
+    decidedAt: row.updatedAt.getTime(),
+  }));
+}
+
+/** A default taken from a nearly identical name settled earlier. */
+function fromSimilarName(
+  rawName: string,
+  nameKey: string,
+  match: NearMatch,
+  categoryLabel: string | null,
+): ItemClassification {
+  return {
+    rawName,
+    nameKey,
+    categoryId: match.decision.categoryId,
+    categoryLabel,
+    brand: brandFor(rawName, match),
+    modelNumber: rawName,
+    color: null,
+    attributes: {},
+    isDemoUnit: false,
+    confidence: SIMILAR_NAME_CONFIDENCE,
+    decidedBy: 'similar',
+    suggestedCategory: null,
+    note: explainMatch(match),
+    hsnMismatch: null,
+  };
+}
+
 export interface ClassifierContext {
   tenantId: string;
 }
@@ -503,6 +538,7 @@ export const itemClassifier = {
       return {
         classifications: [],
         fromCache: 0,
+        fromSimilar: 0,
         fromModel: 0,
         suggestedCategories: [],
         aiEnabled: classifierEnabled(),
@@ -517,15 +553,6 @@ export const itemClassifier = {
     ]);
     const categoryById = new Map(categories.map((category) => [category.id, category]));
     const categoryByLabel = new Map(categories.map((category) => [category.label.toLowerCase(), category]));
-    // By plain name, a leaf winning over a parent of the same name: used to
-    // catch a proposal for a category the tenant already has.
-    const categoryByName = new Map<string, CategoryNode>();
-    for (const category of [...categories].sort((a, b) => Number(a.isLeaf) - Number(b.isLeaf))) {
-      categoryByName.set(simplify(category.name), category);
-    }
-    const topLevelByName = new Map(
-      categories.filter((category) => !category.parentId).map((category) => [category.name.toLowerCase(), category]),
-    );
 
     const results = new Map<string, ItemClassification>();
     for (const row of cached) {
@@ -570,10 +597,39 @@ export const itemClassifier = {
     const pending = keys.filter((key) => !results.has(key));
     let error: string | undefined;
     let fromModel = 0;
+    let fromSimilar = 0;
+
+    /**
+     * A name never seen before may still be a sibling of one that was: the
+     * same product family with a different model code. The nearest earlier
+     * decision stands in wherever the model has nothing to say — which is
+     * every name when there is no key, no credit or a failed request.
+     */
+    const similar = new Map<string, NearMatch>();
+    if (pending.length > 0) {
+      const index = new DecisionIndex(await loadPastDecisions(ctx.tenantId));
+      for (const key of pending) {
+        const match = index.nearest(byKey.get(key)!, key);
+        // A category switched off or deleted since is no help to anyone.
+        if (match && categoryById.has(match.decision.categoryId)) similar.set(key, match);
+      }
+    }
+    /** The nearest earlier decision, or nothing resolved at all. */
+    const fallback = (key: string, note: string): ItemClassification => {
+      const match = similar.get(key);
+      if (!match) return unresolved(byKey.get(key)!, note);
+      fromSimilar += 1;
+      return fromSimilarName(
+        byKey.get(key)!,
+        key,
+        match,
+        categoryById.get(match.decision.categoryId)?.label ?? null,
+      );
+    };
 
     if (pending.length > 0 && !classifierEnabled()) {
       error = 'Product identification is switched off. Set OPENAI_API_KEY to have item names read automatically, or choose categories by hand below.';
-      for (const key of pending) results.set(key, unresolved(byKey.get(key)!, 'Not identified — no AI key configured.'));
+      for (const key of pending) results.set(key, fallback(key, 'Not identified — no AI key configured.'));
     } else if (pending.length > 0) {
       const categoryList = describeCategories(categories);
       const batches: string[][] = [];
@@ -602,7 +658,7 @@ export const itemClassifier = {
               ? `Could not identify some items: ${answer.cause.message}`
               : 'Could not identify some items.';
           for (const key of answer.batch) {
-            results.set(key, unresolved(byKey.get(key)!, 'Not identified — the request to the model failed.'));
+            results.set(key, fallback(key, 'Not identified — the request to the model failed.'));
           }
           continue;
         }
@@ -611,26 +667,26 @@ export const itemClassifier = {
           const item = byIndex.get(index);
           const rawName = byKey.get(key)!;
           if (!item) {
-            results.set(key, unresolved(rawName, 'The model returned no answer for this name.'));
+            results.set(key, fallback(key, 'The model returned no answer for this name.'));
             return;
           }
           let category = item.category_path
             ? categoryByLabel.get(item.category_path.toLowerCase().replace(/\s*>\s*/g, ' > ')) ?? null
             : null;
-          // A proposal for something the tenant already has is that existing
-          // category, not a new one.
+          // A proposal is placed against the tree the shop already has: it may
+          // be a category it holds under another name, or a sub-type of one of
+          // its families rather than a family of its own.
+          let suggestion: ItemClassification['suggestedCategory'] = null;
           if (!category && item.new_category?.name) {
-            category = existingCategoryFor(item.new_category.name, categoryByName);
+            const placed = placeCategory(
+              { name: item.new_category.name, parent: item.new_category.parent },
+              categories,
+            );
+            if (placed?.kind === 'existing') category = categoryById.get(placed.category.id) ?? null;
+            else if (placed?.kind === 'create') {
+              suggestion = { name: placed.name.slice(0, 100), parentName: placed.parent?.label ?? null };
+            }
           }
-          const suggestion =
-            !category && item.new_category?.name
-              ? {
-                  name: titleCase(item.new_category.name).slice(0, 100),
-                  parentName: item.new_category.parent
-                    ? topLevelByName.get(item.new_category.parent.toLowerCase())?.name ?? null
-                    : null,
-                }
-              : null;
 
           const classification: ItemClassification = {
             rawName,
@@ -653,10 +709,36 @@ export const itemClassifier = {
                   : null,
             hsnMismatch: hsnConflict(category, hsnByKey.get(key), categories),
           };
+          // What a sibling name was filed under earlier. It fills a category
+          // the model could not work out, and stands against one it did only
+          // when the two names carry the very same words and a person chose
+          // it — their answer for "LG LED 32LR573B6LA" is the answer for
+          // "…B6LB". Everything else the model found is kept.
+          const match = similar.get(key);
+          const settled = match ? categoryById.get(match.decision.categoryId) ?? null : null;
+          if (
+            match &&
+            settled &&
+            (!classification.categoryId ||
+              (outranksTheModel(match) && classification.categoryId !== settled.id))
+          ) {
+            classification.categoryId = settled.id;
+            classification.categoryLabel = settled.label;
+            classification.attributes = cleanAttributes(item.attributes, settled);
+            classification.suggestedCategory = null;
+            classification.confidence = Math.min(classification.confidence, SIMILAR_NAME_CONFIDENCE);
+            classification.decidedBy = 'similar';
+            classification.note = explainMatch(match);
+            classification.hsnMismatch = hsnConflict(settled, hsnByKey.get(key), categories);
+            if (!classification.brand.trim()) classification.brand = brandFor(rawName, match);
+            fromSimilar += 1;
+          }
           results.set(key, classification);
-          // Only answers that settled on a category are worth remembering;
-          // a suggestion becomes storable once the category exists.
-          if (classification.categoryId) toStore.set(key, classification);
+          // Only answers that settled on a category are worth remembering; a
+          // suggestion becomes storable once the category exists, and a
+          // default borrowed from another name is never stored as this name's
+          // own answer — keeping it is the person's to decide.
+          if (classification.categoryId && classification.decidedBy === 'ai') toStore.set(key, classification);
           fromModel += 1;
         });
       }
@@ -724,9 +806,25 @@ export const itemClassifier = {
               item.note = found.note ?? `Identified from the web as ${found.productType ?? category.name}.`;
               toStore.set(item.nameKey, item);
             } else if (found.productType) {
-              // Known product, nowhere to put it: that is a category to add.
-              item.suggestedCategory = { name: titleCase(found.productType).slice(0, 100), parentName: null };
-              item.note = found.note ?? `The web says this is a ${found.productType}.`;
+              // Known product, nothing on the list named it. It may still be a
+              // category the shop has, and if it is new it belongs under the
+              // family it names — a "desert air cooler" under Air Cooler, not
+              // beside it.
+              const placed = placeCategory({ name: found.productType, parent: found.family }, categories);
+              if (placed?.kind === 'existing') {
+                item.categoryId = placed.category.id;
+                item.categoryLabel = placed.category.label;
+                item.suggestedCategory = null;
+                item.confidence = Math.max(item.confidence, 0.7);
+                item.note = found.note ?? `Identified from the web as ${found.productType}.`;
+                toStore.set(item.nameKey, item);
+              } else if (placed?.kind === 'create') {
+                item.suggestedCategory = {
+                  name: placed.name.slice(0, 100),
+                  parentName: placed.parent?.label ?? null,
+                };
+                item.note = found.note ?? `The web says this is a ${found.productType}.`;
+              }
             } else if (found.note) {
               item.note = found.note;
             }
@@ -762,13 +860,20 @@ export const itemClassifier = {
       suggestions.set(key, entry);
     }
     for (const entry of suggestions.values()) {
-      if (entry.parents.size > 1) entry.parentName = null;
+      // The parents disagree across batches, so neither is evidence. Placing
+      // the name on its own gives the same answer every time — and that is
+      // usually still a family, not the top level.
+      if (entry.parents.size > 1) {
+        const placed = placeCategory({ name: entry.name }, categories);
+        entry.parentName = placed?.kind === 'create' ? placed.parent?.label ?? null : null;
+      }
     }
 
     return {
       classifications: keys.map((key) => results.get(key)!),
       fromCache,
       fromModel,
+      fromSimilar,
       suggestedCategories: [...suggestions.values()]
         .map(({ parents, ...entry }) => entry)
         .sort((a, b) => b.items - a.items),

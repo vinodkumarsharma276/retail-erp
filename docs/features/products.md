@@ -26,7 +26,21 @@ source of truth, including for future Flutter clients.
   different shops/statuses remain separate.
 - List filters search brand/model/serial case-insensitively. A full 15-digit search also
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
-  A non-leaf category filter includes its immediate children, not arbitrary descendants.
+  A category filter includes **every category under it at any depth** (by `path` prefix,
+  2026-12-04; before, only immediate children).
+- **The stock list opens on a category, not on everything** (2026-12-04, owner request). With
+  no category in the URL it picks the first top-level category (tree order) that holds stock,
+  from `GET /products/category-counts` (units per category id, shop-scoped, optional status);
+  "All categories" is an explicit choice (`rootCategoryId=all`). The pickers show unit counts
+  ("TV (12)") rolled up through sub-categories, and the Category column shows the full path
+  ("TV › LED TV") so a sub-type no longer reads as a family of its own.
+- With a category chosen, its details become columns: `GET /categories/:id/attributes
+  ?includeSubcategories=true` returns the attributes of the category and everything under it,
+  once per name. The first four are shown and the rest wait in the column picker (DataTable
+  `defaultHidden`, remembered per browser in `table-prefs`' `shown` list). Brand and IMEIs are
+  not columns. Each grouped row carries `specs`
+  ([products.specs](../../apps/api/src/modules/products/products.specs.ts)): the value its units
+  share, or the variants ("6 GB / 8 GB", then "+N more"). Tests: unit `product-specs.test.ts` (AA).
 - Direct creation validates category and required active category attributes, optional
   supplier (it must be **the product's shop's** supplier — suppliers are per shop since
   2026-11-15) and positive prices. Missing selling price falls back to MRP/cost
@@ -36,6 +50,32 @@ source of truth, including for future Flutter clients.
   transferred unit keeps who first sold it) and adjust
   warranty expiry from original creation date. Direct creation sets warranty from now.
   These are inventory-date calculations, not a promise of sale-date warranty commencement.
+- **A purchase's units are these product rows** (`Product.purchaseId`); there is no separate
+  purchase-line table. Correcting a unit (serial, IMEI, colour, model…) therefore changes what
+  its purchase shows, and the web re-reads purchases after a product save. Editing does not
+  touch the bill's totals, which stay as the supplier billed (2026-12-04). Edit is offered per
+  unit in the stock list's expanded rows, on the product page and on each purchase row
+  (`products.edit`); saving returns to wherever the edit was opened from. On edit an emptied
+  text/number field is sent as `null` and clears the value; a blank price is left unchanged.
+  The product detail response carries `purchase.invoiceNumber` for the "came on purchase"
+  note.
+- **Every edit is in the unit's history** (2026-12-04). A save that changes anything writes one
+  `edited` audit-trail row, in the same transaction, with who did it and one line per change
+  ("Serial number: none → SN123", "IMEI Numbers: … → …", "Category: Smartphone → Tablet");
+  a save that changes nothing writes nothing.
+  [products.changes](../../apps/api/src/modules/products/products.changes.ts) builds the lines.
+  Only the category's own attributes are compared, so bookkeeping keys (`needsReview`,
+  `mrpSuggestion`…) add no noise. History is visible with `products.audit_trail`, wider than
+  `products.view_dp` / `products.view_distributor`, so cost price, supplier and notes are
+  recorded as "changed" without values. Tests: unit `product-changes.test.ts` (Z).
+- **Re-filing a whole model** (2026-12-04): the stock list's row menu has **Change category**
+  (`products.edit`), calling `POST /products/refile-model { fromCategoryId, toCategoryId, brand,
+  modelNumber }`. Every unit of that brand + model (case-insensitive) in that category moves —
+  any status, in every active shop the person is assigned to — with one `edited` history row
+  each, and `import_item_classifications` rows for the same brand/model/category are pointed
+  at the new category as `decidedBy: 'user'`, so the next purchase sheet files it there.
+  Attributes filled for the old category stay on the unit. Tests: integration
+  `category-move.test.ts` (M2, M4, M5).
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,
   customer approval or stock reservation.
 - Enrichment fills blank researchable specifications only, excludes per-unit identifiers,

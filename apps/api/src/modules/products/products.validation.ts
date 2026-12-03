@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+/** Every unit of one model, moved from one category to another. */
+export const refileModelSchema = z.object({
+  fromCategoryId: z.string().uuid(),
+  toCategoryId: z.string().uuid(),
+  brand: z.string().min(1).max(200),
+  modelNumber: z.string().min(1).max(200),
+});
+
 export const createProductSchema = z.object({
   categoryId: z.string().uuid('Category ID must be a valid UUID'),
   brand: z.string().min(1, 'Brand is required').max(200),
