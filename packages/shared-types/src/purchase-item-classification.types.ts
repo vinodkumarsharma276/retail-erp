@@ -39,6 +39,11 @@ export interface ItemClassification {
   /**
    * A category the classifier wanted but the tenant does not have. Nothing is
    * created until the import is confirmed with the suggestion approved.
+   *
+   * `parentName` is the whole path of the family it belongs under, at any
+   * depth ("Refrigerator", "Small Appliances > Iron"), so a new type joins
+   * the family it belongs to instead of starting one beside it. Null means
+   * no existing family holds it.
    */
   suggestedCategory: { name: string; parentName: string | null } | null;
   /** Why the classifier was unsure, when it was. */

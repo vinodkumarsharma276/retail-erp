@@ -11,6 +11,7 @@ import type {
 } from '@retailerp/shared-types';
 import { prisma } from '../../config/database.js';
 import { config as appConfig } from '../../config/index.js';
+import { placeCategory } from './category-placement.js';
 import {
   DecisionIndex,
   brandFor,
@@ -402,37 +403,11 @@ function simplify(name: string): string {
   return String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/**
- * The existing category a proposed new one really means, if any.
- *
- * Models reach for a new category far too readily — proposing "Iron" when
- * "Small Appliances > Iron" is already on the list, or "Juicer Mixer Grinder"
- * for what the shop files under "Mixer Grinder". Creating those would split
- * one product type across two categories for ever, so a proposal is matched
- * back by name first: exactly, then by an existing name appearing whole
- * inside the proposed one, longest match winning.
+/*
+ * Matching a proposal back to a category the shop already has — models reach
+ * for a new one far too readily — and deciding where a genuinely new one
+ * belongs both live in [category-placement](./category-placement.ts).
  */
-function existingCategoryFor(
-  proposedName: string,
-  categoryByName: Map<string, CategoryNode>,
-): CategoryNode | null {
-  const proposed = simplify(proposedName);
-  if (!proposed) return null;
-  const exact = categoryByName.get(proposed);
-  if (exact) return exact;
-
-  let best: CategoryNode | null = null;
-  let bestLength = 0;
-  for (const [name, category] of categoryByName) {
-    if (name.length <= bestLength) continue;
-    // Whole words only, so "Iron" never matches "Ironing Board".
-    if (new RegExp(`(^| )${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`).test(proposed)) {
-      best = category;
-      bestLength = name.length;
-    }
-  }
-  return best;
-}
 
 const titleCase = (value: string) =>
   value
@@ -578,15 +553,6 @@ export const itemClassifier = {
     ]);
     const categoryById = new Map(categories.map((category) => [category.id, category]));
     const categoryByLabel = new Map(categories.map((category) => [category.label.toLowerCase(), category]));
-    // By plain name, a leaf winning over a parent of the same name: used to
-    // catch a proposal for a category the tenant already has.
-    const categoryByName = new Map<string, CategoryNode>();
-    for (const category of [...categories].sort((a, b) => Number(a.isLeaf) - Number(b.isLeaf))) {
-      categoryByName.set(simplify(category.name), category);
-    }
-    const topLevelByName = new Map(
-      categories.filter((category) => !category.parentId).map((category) => [category.name.toLowerCase(), category]),
-    );
 
     const results = new Map<string, ItemClassification>();
     for (const row of cached) {
@@ -707,20 +673,20 @@ export const itemClassifier = {
           let category = item.category_path
             ? categoryByLabel.get(item.category_path.toLowerCase().replace(/\s*>\s*/g, ' > ')) ?? null
             : null;
-          // A proposal for something the tenant already has is that existing
-          // category, not a new one.
+          // A proposal is placed against the tree the shop already has: it may
+          // be a category it holds under another name, or a sub-type of one of
+          // its families rather than a family of its own.
+          let suggestion: ItemClassification['suggestedCategory'] = null;
           if (!category && item.new_category?.name) {
-            category = existingCategoryFor(item.new_category.name, categoryByName);
+            const placed = placeCategory(
+              { name: item.new_category.name, parent: item.new_category.parent },
+              categories,
+            );
+            if (placed?.kind === 'existing') category = categoryById.get(placed.category.id) ?? null;
+            else if (placed?.kind === 'create') {
+              suggestion = { name: placed.name.slice(0, 100), parentName: placed.parent?.label ?? null };
+            }
           }
-          const suggestion =
-            !category && item.new_category?.name
-              ? {
-                  name: titleCase(item.new_category.name).slice(0, 100),
-                  parentName: item.new_category.parent
-                    ? topLevelByName.get(item.new_category.parent.toLowerCase())?.name ?? null
-                    : null,
-                }
-              : null;
 
           const classification: ItemClassification = {
             rawName,
@@ -840,9 +806,25 @@ export const itemClassifier = {
               item.note = found.note ?? `Identified from the web as ${found.productType ?? category.name}.`;
               toStore.set(item.nameKey, item);
             } else if (found.productType) {
-              // Known product, nowhere to put it: that is a category to add.
-              item.suggestedCategory = { name: titleCase(found.productType).slice(0, 100), parentName: null };
-              item.note = found.note ?? `The web says this is a ${found.productType}.`;
+              // Known product, nothing on the list named it. It may still be a
+              // category the shop has, and if it is new it belongs under the
+              // family it names — a "desert air cooler" under Air Cooler, not
+              // beside it.
+              const placed = placeCategory({ name: found.productType, parent: found.family }, categories);
+              if (placed?.kind === 'existing') {
+                item.categoryId = placed.category.id;
+                item.categoryLabel = placed.category.label;
+                item.suggestedCategory = null;
+                item.confidence = Math.max(item.confidence, 0.7);
+                item.note = found.note ?? `Identified from the web as ${found.productType}.`;
+                toStore.set(item.nameKey, item);
+              } else if (placed?.kind === 'create') {
+                item.suggestedCategory = {
+                  name: placed.name.slice(0, 100),
+                  parentName: placed.parent?.label ?? null,
+                };
+                item.note = found.note ?? `The web says this is a ${found.productType}.`;
+              }
             } else if (found.note) {
               item.note = found.note;
             }
@@ -878,7 +860,13 @@ export const itemClassifier = {
       suggestions.set(key, entry);
     }
     for (const entry of suggestions.values()) {
-      if (entry.parents.size > 1) entry.parentName = null;
+      // The parents disagree across batches, so neither is evidence. Placing
+      // the name on its own gives the same answer every time — and that is
+      // usually still a family, not the top level.
+      if (entry.parents.size > 1) {
+        const placed = placeCategory({ name: entry.name }, categories);
+        entry.parentName = placed?.kind === 'create' ? placed.parent?.label ?? null : null;
+      }
     }
 
     return {

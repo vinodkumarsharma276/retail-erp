@@ -210,11 +210,6 @@ export function PurchaseImportPage() {
   const saveCorrections = useSaveClassificationsMutation();
   const { data: categoryTree } = useCategoryTreeQuery();
   const categoryOptions = useMemo(() => flattenCategories(categoryTree), [categoryTree]);
-  const topLevelCategories = useMemo(
-    () => (categoryTree ?? []).map((category) => ({ id: category.id, name: category.name })),
-    [categoryTree],
-  );
-
   /** Every category by name, so a sheet naming its own types can be matched. */
   const categoryChoices = useMemo<CategoryChoice[]>(() => {
     const out: CategoryChoice[] = [];
@@ -1100,7 +1095,6 @@ export function PurchaseImportPage() {
             done={doneInvoices}
             hsnCodes={itemHsnCodes}
             categoryOptions={categoryOptions}
-            topLevelCategories={topLevelCategories}
             onBack={reset}
             continuing={previewMutation.isPending}
             onContinue={({ classifications, focus }) => {

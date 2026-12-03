@@ -67,9 +67,11 @@ interface Props {
   invoices: IdentifyInvoice[];
   /** Invoices already imported, already on file or set aside, by `importKey`. */
   done?: Map<string, DoneInvoice>;
+  /**
+   * Every category with its full path: for the dropdowns, and so a new one
+   * approved on this screen can be filed under any of them, at any depth.
+   */
   categoryOptions: Array<{ id: string; label: string }>;
-  /** Top-level categories, so an approved new one can be filed under one. */
-  topLevelCategories: Array<{ id: string; name: string }>;
   /**
    * True when the sheet carried a model number column of its own.
    *
@@ -178,6 +180,47 @@ export function ItemIdentifyStep(props: Props) {
     setForceReask(false);
     setRefreshToken((token) => token + 1);
   }, []);
+
+  /**
+   * Categories just approved in the panel below.
+   *
+   * The items that asked for each one are filed under it and remembered
+   * before the step runs again, so the re-identify answers them from the
+   * store instead of putting the whole sheet to the model a second time.
+   */
+  const categoriesCreated = useCallback(
+    async (created: Array<{ suggestionName: string; categoryId: string }>) => {
+      const byName = new Map(created.map((entry) => [entry.suggestionName.toLowerCase(), entry.categoryId]));
+      const filed = (classify.data?.classifications ?? []).flatMap((item) => {
+        const categoryId = item.suggestedCategory
+          ? byName.get(item.suggestedCategory.name.toLowerCase())
+          : undefined;
+        return categoryId ? [{ ...item, categoryId }] : [];
+      });
+      if (filed.length > 0) {
+        try {
+          await saveCorrections.mutateAsync({
+            classifications: filed.map((item) => ({
+              nameKey: item.nameKey,
+              rawName: item.rawName,
+              categoryId: item.categoryId,
+              brand: item.brand,
+              modelNumber: item.modelNumber,
+              color: item.color,
+              attributes: item.attributes,
+              isDemoUnit: item.isDemoUnit,
+            })),
+          });
+        } catch {
+          // Not worth stopping for: the re-identify below still places them,
+          // it just costs a model call.
+        }
+      }
+      recheck();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [classify.data, recheck],
+  );
 
   /** An item as it now stands, with any correction applied. */
   const resolve = (item: ItemClassification): ItemClassification => {
@@ -483,8 +526,8 @@ export function ItemIdentifyStep(props: Props) {
       {suggestions.length > 0 && (
         <NewCategoriesPanel
           suggestions={suggestions}
-          topLevelCategories={props.topLevelCategories}
-          onCreated={recheck}
+          categoryOptions={props.categoryOptions}
+          onCreated={categoriesCreated}
         />
       )}
 
@@ -876,9 +919,14 @@ const IdentifyRow = memo(function IdentifyRow({
 
 interface NewCategoriesPanelProps {
   suggestions: ClassifyItemsResponse['suggestedCategories'];
-  topLevelCategories: Array<{ id: string; name: string }>;
-  /** Called once the ticked categories exist, to re-identify the items. */
-  onCreated: () => void;
+  /** Every category with its full path, so a new one can be filed under any of them. */
+  categoryOptions: Array<{ id: string; label: string }>;
+  /**
+   * Called once the ticked categories exist, with the category each
+   * suggestion became, so the items that wanted it can be filed without
+   * asking the model about them again.
+   */
+  onCreated: (created: Array<{ suggestionName: string; categoryId: string }>) => void;
 }
 
 /**
@@ -889,7 +937,7 @@ interface NewCategoriesPanelProps {
  */
 const NewCategoriesPanel = memo(function NewCategoriesPanel({
   suggestions,
-  topLevelCategories,
+  categoryOptions,
   onCreated,
 }: NewCategoriesPanelProps) {
   const createCategory = useCreateCategoryMutation();
@@ -904,21 +952,25 @@ const NewCategoriesPanel = memo(function NewCategoriesPanel({
     setCreating(true);
     setCreateError(null);
     try {
+      const created: Array<{ suggestionName: string; categoryId: string }> = [];
       for (const suggestion of wanted) {
+        // The parent comes back as a whole path and may sit at any depth, so
+        // it is matched against every category, not only the top-level ones.
         const parent = suggestion.parentName
-          ? topLevelCategories.find(
-              (category) => category.name.toLowerCase() === suggestion.parentName!.toLowerCase(),
+          ? categoryOptions.find(
+              (category) => category.label.toLowerCase() === suggestion.parentName!.toLowerCase(),
             )
           : undefined;
-        await createCategory.mutateAsync({
+        const category = await createCategory.mutateAsync({
           name: suggestion.name,
           // A new category added here holds products directly.
           isLeaf: true,
           parentId: parent?.id ?? null,
         });
+        if (category?.id) created.push({ suggestionName: suggestion.name, categoryId: category.id });
       }
       setApproved({});
-      onCreated();
+      onCreated(created);
     } catch (error) {
       const e = error as { response?: { data?: { error?: string } }; message?: string };
       setCreateError(e?.response?.data?.error ?? e?.message ?? 'Could not create the categories.');
