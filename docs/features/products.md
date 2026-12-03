@@ -36,6 +36,15 @@ source of truth, including for future Flutter clients.
   transferred unit keeps who first sold it) and adjust
   warranty expiry from original creation date. Direct creation sets warranty from now.
   These are inventory-date calculations, not a promise of sale-date warranty commencement.
+- **A purchase's units are these product rows** (`Product.purchaseId`); there is no separate
+  purchase-line table. Correcting a unit (serial, IMEI, colour, model…) therefore changes what
+  its purchase shows, and the web re-reads purchases after a product save. Editing does not
+  touch the bill's totals, which stay as the supplier billed (2026-12-04). Edit is offered per
+  unit in the stock list's expanded rows, on the product page and on each purchase row
+  (`products.edit`); saving returns to wherever the edit was opened from. On edit an emptied
+  text/number field is sent as `null` and clears the value; a blank price is left unchanged.
+  The product detail response carries `purchase.invoiceNumber` for the "came on purchase"
+  note. No audit-trail row is written for a product edit.
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,
   customer approval or stock reservation.
 - Enrichment fills blank researchable specifications only, excludes per-unit identifiers,

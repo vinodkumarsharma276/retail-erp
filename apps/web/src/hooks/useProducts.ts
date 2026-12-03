@@ -241,6 +241,8 @@ export function useUpdateProductMutation() {
       queryClient.invalidateQueries({
         queryKey: keys.productDetail(variables.id),
       });
+      // A purchase lists these same unit rows, so it must re-read them.
+      queryClient.invalidateQueries({ queryKey: ['purchases'] });
     },
   });
 }

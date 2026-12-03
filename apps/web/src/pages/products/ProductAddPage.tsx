@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import { useForm, FormProvider } from 'react-hook-form';
-import { Loader2, Save, ArrowLeft, AlertCircle } from 'lucide-react';
+import { Loader2, Save, ArrowLeft, AlertCircle, Receipt } from 'lucide-react';
+import { formatDateIN } from '@retailerp/shared-utils';
 import { useValidationDialog, issuesFromFormErrors } from '../../components/ValidationDialog';
 import { cn } from '../../lib/utils';
 import { CategoryCascader } from '../../components/CategoryCascader';
@@ -46,8 +47,17 @@ const defaultValues: ProductFormValues = {
 
 export function ProductAddPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { id } = useParams<{ id: string }>();
   const isEditMode = !!id;
+
+  // An edit is reached from the product, the stock list or a purchase; going
+  // back returns there. Opened directly, it falls back to the product.
+  const cameFromApp = location.key !== 'default';
+  const leave = () => {
+    if (isEditMode && cameFromApp) navigate(-1);
+    else navigate(isEditMode && id ? `/products/${id}` : '/products', { replace: true });
+  };
 
   // Category selection state
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | undefined>();
@@ -100,33 +110,31 @@ export function ProductAddPage() {
   }, [existingProduct, isEditMode, reset]);
 
   const onSubmit = (formData: ProductFormValues) => {
+    // Editing, an emptied field clears what was there: `undefined` would
+    // leave the old serial number in place. A price left blank is unchanged.
+    const blank = isEditMode ? null : undefined;
+    const text = (value: string) => value.trim() || blank;
+    const isEmpty = (value: unknown) => value === '' || value === null || value === undefined;
+    const number = (value: number | '') => (isEmpty(value) ? blank : Number(value));
+    const price = (value: number | '') => (isEmpty(value) ? undefined : Number(value));
     const payload: Record<string, unknown> = {
       categoryId: selectedCategoryId,
       brand: formData.brand.trim(),
       modelNumber: formData.modelNumber.trim(),
-      serialNumber: formData.serialNumber.trim() || undefined,
-      mrp: Number(formData.mrp),
-      sellingPrice: Number(formData.sellingPrice),
-      purchasePrice: Number(formData.purchasePrice),
-      color: formData.color.trim() || undefined,
-      weightKg: formData.weightKg ? Number(formData.weightKg) : undefined,
-      warrantyMonths: formData.warrantyMonths
-        ? Number(formData.warrantyMonths)
-        : undefined,
-      barcode: formData.barcode.trim() || undefined,
-      notes: formData.notes.trim() || undefined,
+      serialNumber: text(formData.serialNumber),
+      mrp: price(formData.mrp),
+      sellingPrice: price(formData.sellingPrice),
+      purchasePrice: price(formData.purchasePrice),
+      color: text(formData.color),
+      weightKg: number(formData.weightKg),
+      warrantyMonths: number(formData.warrantyMonths),
+      barcode: text(formData.barcode),
+      notes: text(formData.notes),
       dynamicAttributes: formData.dynamicAttributes,
     };
 
     if (isEditMode && id) {
-      updateMutation.mutate(
-        { id, payload },
-        {
-          onSuccess: () => {
-            navigate('/products', { replace: true });
-          },
-        },
-      );
+      updateMutation.mutate({ id, payload }, { onSuccess: leave });
     } else {
       createMutation.mutate(payload, {
         onSuccess: () => {
@@ -157,16 +165,38 @@ export function ProductAddPage() {
     <div className="max-w-6xl">
       {/* Page header */}
       <div className="flex items-center gap-4 mb-6">
-        <Link
-          to="/products"
+        <button
+          type="button"
+          onClick={leave}
+          aria-label="Back"
           className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
         >
           <ArrowLeft className="h-5 w-5" />
-        </Link>
+        </button>
         <h1 className="text-display">
           {isEditMode ? 'Edit Product' : 'Add Product'}
         </h1>
       </div>
+
+      {isEditMode && existingProduct?.purchase && (
+        <div className="mb-6 flex items-start gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
+          <Receipt className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          <p>
+            This unit came on purchase{' '}
+            <Link
+              to={`/purchases/${existingProduct.purchase.id}`}
+              className="font-medium text-primary hover:underline"
+            >
+              {existingProduct.purchase.invoiceNumber ?? 'bill'}
+            </Link>
+            {existingProduct.purchase.invoiceDate
+              ? ` of ${formatDateIN(existingProduct.purchase.invoiceDate)}`
+              : ''}
+            . That purchase lists this same unit, so what you change here shows there too. Its
+            bill total stays as the supplier billed it.
+          </p>
+        </div>
+      )}
 
       <FormProvider {...methods}>
         <form onSubmit={handleSubmit(onSubmit, showFieldErrors)} className="space-y-8">
@@ -478,12 +508,13 @@ export function ProductAddPage() {
                 </>
               )}
             </button>
-            <Link
-              to="/products"
+            <button
+              type="button"
+              onClick={leave}
               className="rounded-md border px-6 py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors"
             >
               Cancel
-            </Link>
+            </button>
           </div>
         </form>
       </FormProvider>

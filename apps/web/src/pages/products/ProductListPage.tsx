@@ -523,6 +523,7 @@ function ExpandedGroupUnits({
   const canTransfer = can('transfers.initiate');
   const canSeeCost = can('products.view_dp');
   const canSeeSupplier = can('products.view_distributor');
+  const canEdit = can('products.edit');
   const q = useProductsQuery({
     page: 1,
     pageSize: 200,
@@ -597,6 +598,14 @@ function ExpandedGroupUnits({
                     className="rounded-md border px-2 py-0.5 text-xs hover:bg-accent"
                   >
                     View
+                  </button>
+                  )}
+                  {canEdit && (
+                  <button
+                    onClick={() => navigate(`/products/${u.id}/edit`)}
+                    className="rounded-md border px-2 py-0.5 text-xs hover:bg-accent"
+                  >
+                    Edit
                   </button>
                   )}
                   {inStock && (

@@ -330,7 +330,7 @@ export const productsService = {
           select: { id: true, name: true, slug: true, path: true },
         },
         purchase: {
-          select: { id: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
+          select: { id: true, invoiceNumber: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
         },
         shop: {
           select: { id: true, name: true, code: true },
@@ -359,7 +359,7 @@ export const productsService = {
           select: { id: true, companyName: true, contactPerson: true },
         },
         purchase: {
-          select: { id: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
+          select: { id: true, invoiceNumber: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
         },
         creator: {
           select: { id: true, username: true, fullName: true },

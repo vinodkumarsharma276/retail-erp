@@ -55,6 +55,7 @@ export interface Product {
   updatedAt: string;
   purchase?: {
     id: string;
+    invoiceNumber?: string;
     invoiceDate?: string;
     gstAmount?: number;
     totalAmount?: number;
