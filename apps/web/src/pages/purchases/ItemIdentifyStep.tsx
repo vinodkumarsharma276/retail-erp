@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, CheckCircle2, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Copy, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import type { ClassifyItemsResponse, ItemClassification } from '@retailerp/shared-types';
 import { formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { cn } from '../../lib/utils';
@@ -120,7 +120,9 @@ function hasBrand(item: ItemClassification): boolean {
  * went unchecked for weeks.
  */
 function isUnsure(item: ItemClassification): boolean {
-  const machine = item.decidedBy === 'ai' || item.decidedBy === 'cache';
+  // A category borrowed from a sibling name counts: it was a sound default,
+  // not a decision about this item.
+  const machine = item.decidedBy === 'ai' || item.decidedBy === 'cache' || item.decidedBy === 'similar';
   return (machine && item.confidence <= LOW_CONFIDENCE) || Boolean(item.hsnMismatch);
 }
 
@@ -461,6 +463,12 @@ export function ItemIdentifyStep(props: Props) {
             <Sparkles className="h-3.5 w-3.5" />
             {classify.data.fromModel} identified now
           </span>
+          {classify.data.fromSimilar > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <Copy className="h-3.5 w-3.5" />
+              {classify.data.fromSimilar} from a similar item
+            </span>
+          )}
           <button type="button" onClick={reaskEverything} className="inline-flex items-center gap-1.5 underline hover:text-foreground">
             <RefreshCw className={cn('h-3.5 w-3.5', classify.isFetching && 'animate-spin')} />
             Identify all again
@@ -773,6 +781,7 @@ const IdentifyRow = memo(function IdentifyRow({
         <div className="mt-1 flex flex-wrap items-center gap-1">
           {item.decidedBy === 'user' && <Badge tone="neutral">Your choice</Badge>}
           {item.decidedBy === 'cache' && <Badge tone="neutral">From an earlier import</Badge>}
+          {item.decidedBy === 'similar' && <Badge tone="neutral">Same as a similar item</Badge>}
           {categoryChanged && <Badge tone="neutral">Changed</Badge>}
           {unsure && <Badge tone="warning">Please check</Badge>}
           {/* A stored answer can be plainly wrong. Correcting it above is

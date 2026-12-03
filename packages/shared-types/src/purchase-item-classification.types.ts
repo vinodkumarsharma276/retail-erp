@@ -30,8 +30,12 @@ export interface ItemClassification {
   isDemoUnit: boolean;
   /** How sure the classifier was, 0 to 1. */
   confidence: number;
-  /** Where the answer came from. A user decision outranks a later AI run. */
-  decidedBy: 'ai' | 'user' | 'cache';
+  /**
+   * Where the answer came from. A user decision outranks a later AI run.
+   * `similar` is a default taken from a nearly identical name decided
+   * earlier; it is only ever a suggestion, and is never stored on its own.
+   */
+  decidedBy: 'ai' | 'user' | 'cache' | 'similar';
   /**
    * A category the classifier wanted but the tenant does not have. Nothing is
    * created until the import is confirmed with the suggestion approved.
@@ -66,6 +70,11 @@ export interface ClassifyItemsResponse {
   fromCache: number;
   /** Names the model was asked about in this call. */
   fromModel: number;
+  /**
+   * Names given a category borrowed from a nearly identical name decided
+   * earlier, because the model had none for them.
+   */
+  fromSimilar: number;
   /** Categories the classifier asked for that the tenant does not have yet. */
   suggestedCategories: Array<{
     name: string;
