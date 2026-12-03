@@ -116,6 +116,8 @@ export interface ProductGroupRow {
   quantity: number;
   /** Units of this group still missing something, by what is missing. */
   needsAttention?: { model: number; price: number; specs: number };
+  /** Category details the group's units share, by attribute name ("6 GB / 8 GB" when they differ). */
+  specs?: Record<string, string>;
   mrpMin: string | null;
   mrpMax: string | null;
   purchasePriceMin: string | null;
@@ -124,9 +126,10 @@ export interface ProductGroupRow {
   latestPurchase: string | null;
 }
 
-export function useProductsGroupedQuery(filters: ProductFilters) {
+export function useProductsGroupedQuery(filters: ProductFilters, enabled = true) {
   return useQuery({
     queryKey: ['products', 'grouped', filters] as const,
+    enabled,
     queryFn: async () => {
       const params = new URLSearchParams();
       if (filters.page) params.set('page', String(filters.page));
@@ -143,6 +146,38 @@ export function useProductsGroupedQuery(filters: ProductFilters) {
       return data;
     },
     placeholderData: keepPreviousData,
+  });
+}
+
+/** Units per category id in the current shop, for picking a category that has stock. */
+export function useProductCategoryCountsQuery(status?: string) {
+  return useQuery({
+    queryKey: ['products', 'category-counts', status ?? ''] as const,
+    queryFn: async () => {
+      const params = status ? `?status=${encodeURIComponent(status)}` : '';
+      const { data } = await apiClient.get<ApiResponse<Record<string, number>>>(
+        `/products/category-counts${params}`,
+      );
+      return data.data ?? {};
+    },
+  });
+}
+
+/**
+ * The details a category and everything under it are described by — the
+ * columns of the stock list when that category is chosen.
+ */
+export function useCategoryFamilyAttributesQuery(categoryId: string | undefined) {
+  return useQuery({
+    queryKey: ['categories', categoryId ?? '', 'attributes', 'family'] as const,
+    queryFn: async () => {
+      const { data } = await apiClient.get<ApiResponse<CategoryAttribute[]>>(
+        `/categories/${categoryId}/attributes?includeSubcategories=true`,
+      );
+      return data.data ?? [];
+    },
+    enabled: !!categoryId,
+    staleTime: 60 * 1000,
   });
 }
 

@@ -258,7 +258,12 @@ export const categoriesService = {
     return updated;
   },
 
-  async getAttributes(categoryId: string) {
+  /**
+   * A category's attributes. With `includeSubcategories`, those of every
+   * category under it too — the details a whole family such as "TV" is
+   * described by — once per name, the nearest category's definition first.
+   */
+  async getAttributes(categoryId: string, includeSubcategories = false) {
     const category = await prisma.productCategory.findUnique({
       where: { id: categoryId },
     });
@@ -266,12 +271,29 @@ export const categoriesService = {
       return null;
     }
 
-    const attributes = await prisma.categoryAttribute.findMany({
-      where: { categoryId, isActive: true },
-      orderBy: { displayOrder: 'asc' },
-    });
+    if (!includeSubcategories) {
+      return prisma.categoryAttribute.findMany({
+        where: { categoryId, isActive: true },
+        orderBy: { displayOrder: 'asc' },
+      });
+    }
 
-    return attributes;
+    const family = await prisma.productCategory.findMany({
+      where: { OR: [{ id: categoryId }, { path: { startsWith: `${category.path}.` } }] },
+      select: { id: true, level: true },
+    });
+    const depth = new Map(family.map((c) => [c.id, c.level]));
+    const attributes = await prisma.categoryAttribute.findMany({
+      where: { categoryId: { in: family.map((c) => c.id) }, isActive: true },
+    });
+    attributes.sort(
+      (a, b) => (depth.get(a.categoryId) ?? 0) - (depth.get(b.categoryId) ?? 0) || a.displayOrder - b.displayOrder,
+    );
+    const byName = new Map<string, (typeof attributes)[number]>();
+    for (const attribute of attributes) {
+      if (!byName.has(attribute.attributeName)) byName.set(attribute.attributeName, attribute);
+    }
+    return [...byName.values()];
   },
 
   async addAttribute(categoryId: string, data: {

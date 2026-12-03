@@ -26,7 +26,21 @@ source of truth, including for future Flutter clients.
   different shops/statuses remain separate.
 - List filters search brand/model/serial case-insensitively. A full 15-digit search also
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
-  A non-leaf category filter includes its immediate children, not arbitrary descendants.
+  A category filter includes **every category under it at any depth** (by `path` prefix,
+  2026-12-04; before, only immediate children).
+- **The stock list opens on a category, not on everything** (2026-12-04, owner request). With
+  no category in the URL it picks the first top-level category (tree order) that holds stock,
+  from `GET /products/category-counts` (units per category id, shop-scoped, optional status);
+  "All categories" is an explicit choice (`rootCategoryId=all`). The pickers show unit counts
+  ("TV (12)") rolled up through sub-categories, and the Category column shows the full path
+  ("TV › LED TV") so a sub-type no longer reads as a family of its own.
+- With a category chosen, its details become columns: `GET /categories/:id/attributes
+  ?includeSubcategories=true` returns the attributes of the category and everything under it,
+  once per name. The first four are shown and the rest wait in the column picker (DataTable
+  `defaultHidden`, remembered per browser in `table-prefs`' `shown` list). Brand and IMEIs are
+  not columns. Each grouped row carries `specs`
+  ([products.specs](../../apps/api/src/modules/products/products.specs.ts)): the value its units
+  share, or the variants ("6 GB / 8 GB", then "+N more"). Tests: unit `product-specs.test.ts` (AA).
 - Direct creation validates category and required active category attributes, optional
   supplier (it must be **the product's shop's** supplier — suppliers are per shop since
   2026-11-15) and positive prices. Missing selling price falls back to MRP/cost

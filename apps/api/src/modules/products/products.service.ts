@@ -2,6 +2,27 @@ import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { catalogService } from '../catalog/catalog.service.js';
 import { describeChanges } from './products.changes.js';
+import { summariseSpecs } from './products.specs.js';
+
+/**
+ * A category and every category under it, at any depth.
+ *
+ * Choosing "TV" has to show the LED and OLED sets filed under it, and
+ * "Small Appliances" the steam presses filed under Iron. The stored path
+ * ("tv.led-tv") says what lies under what.
+ */
+async function categoryWithDescendants(categoryId: string): Promise<string[]> {
+  const category = await prisma.productCategory.findUnique({
+    where: { id: categoryId },
+    select: { id: true, path: true },
+  });
+  if (!category) return [categoryId];
+  const below = await prisma.productCategory.findMany({
+    where: { path: { startsWith: `${category.path}.` } },
+    select: { id: true },
+  });
+  return [category.id, ...below.map((c) => c.id)];
+}
 
 export const productsService = {
   /**
@@ -34,20 +55,7 @@ export const productsService = {
         : { shopId: scope.shopId };
 
     if (filters.categoryId) {
-      // Check if this is a root category (has children) — if so, filter by all child IDs
-      const category = await prisma.productCategory.findUnique({
-        where: { id: filters.categoryId },
-        select: { isLeaf: true },
-      });
-      if (category && !category.isLeaf) {
-        const children = await prisma.productCategory.findMany({
-          where: { parentId: filters.categoryId },
-          select: { id: true },
-        });
-        where.categoryId = { in: children.map((c) => c.id) };
-      } else {
-        where.categoryId = filters.categoryId;
-      }
+      where.categoryId = { in: await categoryWithDescendants(filters.categoryId) };
     }
 
     if (filters.status) {
@@ -146,19 +154,7 @@ export const productsService = {
         : { shopId: scope.shopId };
 
     if (filters.categoryId) {
-      const category = await prisma.productCategory.findUnique({
-        where: { id: filters.categoryId },
-        select: { isLeaf: true },
-      });
-      if (category && !category.isLeaf) {
-        const children = await prisma.productCategory.findMany({
-          where: { parentId: filters.categoryId },
-          select: { id: true },
-        });
-        where.categoryId = { in: children.map((c) => c.id) };
-      } else {
-        where.categoryId = filters.categoryId;
-      }
+      where.categoryId = { in: await categoryWithDescendants(filters.categoryId) };
     }
     if (filters.status) where.status = filters.status as any;
     if (filters.brand) where.brand = { contains: filters.brand, mode: 'insensitive' };
@@ -237,6 +233,7 @@ export const productsService = {
     const groupKey = (g: { shopId: string; categoryId: string; brand: string; modelNumber: string; status: string }) =>
       [g.shopId, g.categoryId, g.brand, g.modelNumber, g.status].join("|");
     const incomplete = new Map<string, { model: number; price: number; specs: number }>();
+    const specsByGroup = new Map<string, Array<Record<string, unknown>>>();
     if (pageSlice.length > 0) {
       const units = await prisma.product.findMany({
         where: {
@@ -276,6 +273,9 @@ export const productsService = {
         );
         if (!hasSpecs || missesRequired) entry.specs += 1;
         incomplete.set(key, entry);
+        const seen = specsByGroup.get(key) ?? [];
+        seen.push(attributes);
+        specsByGroup.set(key, seen);
       }
     }
 
@@ -289,6 +289,7 @@ export const productsService = {
       status: g.status,
       quantity: g._count._all,
       needsAttention: incomplete.get(groupKey(g)) ?? { model: 0, price: 0, specs: 0 },
+      specs: summariseSpecs(specsByGroup.get(groupKey(g)) ?? []),
       mrpMin: g._min.mrp,
       mrpMax: g._max.mrp,
       purchasePriceMin: g._min.purchasePrice,
@@ -298,6 +299,24 @@ export const productsService = {
     }));
 
     return { groups: rows, totalItems };
+  },
+
+  /**
+   * How many units each category holds, for the list's category picker: it
+   * opens on the first category that has stock rather than on everything.
+   */
+  async countByCategory(scope: { shopId: string; shopIds?: string[] }, status?: string) {
+    const where: Prisma.ProductWhereInput =
+      scope.shopIds && scope.shopIds.length > 0
+        ? { shopId: { in: scope.shopIds } }
+        : { shopId: scope.shopId };
+    if (status) where.status = status as any;
+    const groups = await prisma.product.groupBy({
+      by: ['categoryId'],
+      where,
+      _count: { _all: true },
+    });
+    return Object.fromEntries(groups.map((g) => [g.categoryId, g._count._all]));
   },
 
   async globalSearch(

@@ -14,6 +14,9 @@ export async function productRoutes(app: FastifyInstance) {
   // List products grouped by (shop, category, brand, model, status) with qty
   app.get('/grouped', { preHandler: [authenticate, shopScope, requirePermission('products.list')] }, productsController.listGrouped as any);
 
+  // Units per category, so the list can open on a category that has stock.
+  app.get('/category-counts', { preHandler: [authenticate, shopScope, requirePermission('products.list')] }, productsController.categoryCounts as any);
+
   // Global search across categories (shop-scoped)
   app.get('/search', { preHandler: [authenticate, shopScope, requireAnyPermission('products.list', 'sales.create_full_payment', 'sales.create_partial_with_promise', 'sales.create_self_finance', 'sales.create_company_finance')] }, productsController.globalSearch as any);
 

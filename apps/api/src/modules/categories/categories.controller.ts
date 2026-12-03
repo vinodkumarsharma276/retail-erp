@@ -115,11 +115,14 @@ export const categoriesController = {
   },
 
   async getAttributes(
-    request: FastifyRequest<{ Params: { id: string } }>,
+    request: FastifyRequest<{ Params: { id: string }; Querystring: { includeSubcategories?: string } }>,
     reply: FastifyReply,
   ) {
     try {
-      const attributes = await categoriesService.getAttributes(request.params.id);
+      const attributes = await categoriesService.getAttributes(
+        request.params.id,
+        request.query.includeSubcategories === 'true',
+      );
       if (attributes === null) {
         return sendError(reply, 'Category not found', 404);
       }

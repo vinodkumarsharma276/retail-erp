@@ -160,6 +160,23 @@ export const productsController = {
     }
   },
 
+  async categoryCounts(
+    request: FastifyRequest<{ Querystring: { status?: string } }>,
+    reply: FastifyReply,
+  ) {
+    try {
+      const { shopId, shopIds, allShops } = request.shopFilter!;
+      const counts = await productsService.countByCategory(
+        { shopId, shopIds: allShops ? shopIds : undefined },
+        request.query.status || undefined,
+      );
+      return sendSuccess(reply, counts);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to count products';
+      return sendError(reply, message, 500);
+    }
+  },
+
   async update(
     request: FastifyRequest<{
       Params: { id: string };
