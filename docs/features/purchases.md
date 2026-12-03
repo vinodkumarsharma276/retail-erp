@@ -249,6 +249,28 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   confidence 0.5, so it stays on the "worth checking" list and becomes a decision only when
   kept. `fromSimilar` counts them in the classify response, and such answers are not sent for a
   paid web lookup. Tests: unit `similar-items.test.ts` (S, T, U, V).
+- **Where a new category is filed (2026-12-03).** A proposed category used to be offered as a
+  bare top-level name, because the parent the model named was looked up only among top-level
+  categories and the web-search path proposed its product type with no parent at all — so
+  "Deep Freezer", "Desert Air Cooler" and "Gaming Laptop" each started a family beside
+  Refrigerator, Air Cooler and Laptop.
+  [category-placement](../../apps/api/src/modules/purchases/category-placement.ts) now resolves
+  every proposal against the shop's own tree before anything is proposed, in this order: an
+  exact path or leaf name is that category; a category whose name appears as **whole words**
+  inside the proposal is too, longest match winning, so "Juicer Mixer Grinder" reuses Mixer
+  Grinder and "Dry Iron" reuses Iron while "Ironing Board" does not; otherwise the new name is
+  proposed under the deepest existing family that holds it — the longest matching path prefix,
+  else the parent the classifier named resolved **at any depth** by path or plain name, else
+  top level. A parent that does not exist is dropped rather than invented, and a category is
+  never filed under one of the same name. `suggestedCategory.parentName` therefore carries a
+  whole path ("Refrigerator", "Small Appliances > Iron"). The web lookup is asked for the
+  product's `family` as well as its type, which becomes that parent. Approving a new category
+  also saves the items filed under it through `saveCorrections`, so those names cost no tokens
+  on the next import. Tests: unit `category-placement.test.ts` (W, X, Y).
+  *Not fixed by this:* categories already fragmented at the top level (Deep Freezer, Desert
+  Air Cooler, Almirah beside Furniture > Wardrobe, …) need a data cleanup; and a proposal the
+  user leaves unapproved is still not stored, since `import_item_classifications` has no column
+  for a pending suggestion.
 - Review step invoices carry a status-coloured left rail (ready / problems / already recorded)
   through their item card, with a gap after an open invoice; the Identify step heads each
   invoice with a tinted band, receipt icon and boxed invoice number.
@@ -286,6 +308,7 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
   [import](../../apps/api/src/modules/purchases/purchases.import.ts),
   [item classifier](../../apps/api/src/modules/purchases/item-classifier.ts),
   [sibling names](../../apps/api/src/modules/purchases/similar-items.ts),
+  [category placement](../../apps/api/src/modules/purchases/category-placement.ts),
   [numbering](../../apps/api/src/modules/purchases/unbilled-series.ts).
 - Web [pages](../../apps/web/src/pages/purchases),
   [hook](../../apps/web/src/hooks/usePurchases.ts),
