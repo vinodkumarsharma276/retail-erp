@@ -301,11 +301,37 @@ export function PurchaseImportPage() {
   ) => {
     setSourceRows(readRows);
     setSheetMeta(meta);
+    unsavedSheet.current = { readRows, meta, stage, name, skipped };
+    saveSheet(then);
+  };
+
+  /**
+   * The sheet as read, while it has not been saved yet. A failed save is
+   * tried again — from the warning's button, and on its own before the next
+   * check or import — rather than given up on: a sheet that is never saved
+   * is gone the moment the page is left.
+   */
+  const unsavedSheet = useRef<{
+    readRows: PurchaseImportRow[];
+    meta: SheetMeta;
+    stage: 'identify' | 'review';
+    name: string;
+    skipped: number[];
+  } | null>(null);
+
+  const saveSheet = (then?: (id: string | null) => void) => {
+    const sheetToSave = unsavedSheet.current;
+    if (!sheetToSave) {
+      then?.(draftId);
+      return;
+    }
+    const { readRows, meta, stage, name, skipped } = sheetToSave;
     setDraftSaveError(null);
     createDraft.mutate(
       { fileName: name, ...meta, stage, rows: readRows, skippedRows: skipped },
       {
         onSuccess: (draft) => {
+          unsavedSheet.current = null;
           setDraftId(draft.id);
           navigate(`/purchases/import/${draft.id}`, { replace: true });
           then?.(draft.id);
@@ -470,6 +496,11 @@ export function PurchaseImportPage() {
 
   /** Check on the server — which, for a saved import, also saves the rows and answers. */
   const runPreview = (changes: Partial<PreviewInputs> = {}, forDraft: string | null = draftId, meta = importMeta()) => {
+    // A sheet whose save failed is saved first, so this check is kept with it.
+    if (!forDraft && draftSaveError && unsavedSheet.current && !createDraft.isPending) {
+      saveSheet((id) => runPreview(changes, id, meta));
+      return;
+    }
     const body: PurchaseImportRequest = { ...meta, ...inputs(changes), draftId: forDraft ?? undefined };
     previewMutation.mutate(body, {
       onSuccess: (data) => {
@@ -520,14 +551,20 @@ export function PurchaseImportPage() {
    * into this file's single import record. The whole sheet is still sent,
    * so the checks that span invoices see all of it.
    */
-  const importInvoices = (keys: string[], finish: boolean) => {
+  const importInvoices = (keys: string[], finish: boolean, forDraft: string | null = draftId) => {
+    // Save a sheet that failed to save before importing from it, so the rest
+    // of its invoices stay under review afterwards.
+    if (!forDraft && draftSaveError && unsavedSheet.current && !createDraft.isPending) {
+      saveSheet((id) => importInvoices(keys, finish, id));
+      return;
+    }
     commitMutation.mutate(
       {
         ...importMeta(),
         ...inputs(),
         invoiceKeys: keys,
         batchId: batchId ?? undefined,
-        draftId: draftId ?? undefined,
+        draftId: forDraft ?? undefined,
       },
       {
         onSuccess: (data) => {
@@ -822,6 +859,7 @@ export function PurchaseImportPage() {
   };
 
   const reset = () => {
+    unsavedSheet.current = null;
     setDraftId(null);
     setSourceRows([]);
     setSheetMeta(null);
@@ -896,9 +934,12 @@ export function PurchaseImportPage() {
             <>
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <span>
-                This sheet could not be saved for later ({draftSaveError}). You can still review and import it now, but
-                a refresh would lose it.
+                This sheet could not be saved for later ({draftSaveError}). It will be tried again before the next
+                check or import; until it is saved, leaving this page loses it.
               </span>
+              <Button size="xs" variant="outline" className="ml-auto" onClick={() => saveSheet()}>
+                Try again
+              </Button>
             </>
           ) : createDraft.isPending ? (
             <>

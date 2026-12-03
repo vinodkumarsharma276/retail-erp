@@ -74,7 +74,12 @@ the business/data source of truth.
 5. `/purchases/import`: upload/read a sheet — it is **saved at once** and the address becomes
    `/purchases/import/:draftId`, so a refresh or a later visit resumes the same step (identify
    or review) with every answer; **Purchases › Under review** lists each waiting invoice
-   (opens its review on that invoice) and one card per sheet (continue / discard). Map when
+   (opens its review on that invoice) and one card per sheet (continue / discard). If that
+   save fails, the page says so and **tries again** — from the warning's **Try again**, and on
+   its own before the next check or import — so importing one invoice also keeps the rest
+   (2026-12-04: a sheet read while `purchase_import_drafts` was missing was never saved and was
+   lost on leaving the page). Re-uploading a sheet is safe: invoices already on file show as
+   `recorded`, not pending. Map when
    needed, identify items (unfinished items
    no longer block the step; **Check the invoices** sits above and below the table), then
    review — the whole sheet, or one invoice via its heading's **Review & import** (the review
