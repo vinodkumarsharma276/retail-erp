@@ -233,6 +233,22 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   web cannot settle stays flagged ("Please check" + reason) at confidence 0.5, which stops it
   being re-asked on later imports. A person's choice is never checked. Category HSN codes are
   patchy (e.g. Almirah blank vs Furniture 9403), so filling them in sharpens the check.
+- **A category borrowed from a sibling name (2026-12-03).** Stored answers are keyed on the
+  whole item name, so "LG LED 32LR573B6LB" is a name never seen before although "…B6LA" was
+  settled weeks ago — and with the model unreachable (no key, no credit, a failed request) it
+  arrived with no category at all.
+  [similar-items](../../apps/api/src/modules/purchases/similar-items.ts) reads each name as
+  words (the make and what the thing is; single letters kept, so W/M and A/C survive) and
+  codes (anything with a digit), and offers the nearest earlier decision: the same words in
+  any order, then most of the words (Dice ≥ 0.75), then the same leading make-and-type pair
+  ("ALMIRAH TRIVENI" ≡ "TRIVENI ALMIRAH"), then a shared model-code family (four characters,
+  three of them letters). A category since switched off is not offered. It fills a category the
+  model had none for, and argues with one the model gave only when the words are identical and
+  a person chose it; the brand travels when the name says it or when every word matches ("SAM
+  REF-…" is Samsung twice). Nothing is stored: it shows as "Same as a similar item" at
+  confidence 0.5, so it stays on the "worth checking" list and becomes a decision only when
+  kept. `fromSimilar` counts them in the classify response, and such answers are not sent for a
+  paid web lookup. Tests: unit `similar-items.test.ts` (S, T, U, V).
 - Review step invoices carry a status-coloured left rail (ready / problems / already recorded)
   through their item card, with a gap after an open invoice; the Identify step heads each
   invoice with a tinted band, receipt icon and boxed invoice number.
@@ -268,6 +284,8 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
   [service](../../apps/api/src/modules/purchases/purchases.service.ts),
   [validation](../../apps/api/src/modules/purchases/purchases.validation.ts),
   [import](../../apps/api/src/modules/purchases/purchases.import.ts),
+  [item classifier](../../apps/api/src/modules/purchases/item-classifier.ts),
+  [sibling names](../../apps/api/src/modules/purchases/similar-items.ts),
   [numbering](../../apps/api/src/modules/purchases/unbilled-series.ts).
 - Web [pages](../../apps/web/src/pages/purchases),
   [hook](../../apps/web/src/hooks/usePurchases.ts),
