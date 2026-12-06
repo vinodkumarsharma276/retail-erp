@@ -397,9 +397,9 @@
       }
     },
     "purchases": {
-      "reviewedAt": "2026-12-06T06:56:11.189Z",
-      "head": "eb5980f6e1595530d5ff0558c3dce328cc6e22ec",
-      "docHash": "3d476cb502922edfc772fa96081a0c24758fa81f9c24bb408e43e7234b13c86e",
+      "reviewedAt": "2026-12-06T07:21:48.912Z",
+      "head": "8e8226c5800a980465a3fac4ea55d72f5122d06b",
+      "docHash": "64fd1fd922de4bd9599b85c296162b0e8af6aba14bca5320db16307593fe446d",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
         "apps/api/prisma/migrations/20260417164630_add_purchase_gst_to_sales/migration.sql": "027d9d77ebf209d786fb3075e2b5d9f87bb575a2dac632cfcea38e138733b1cf",
@@ -467,7 +467,7 @@
         "apps/api/src/modules/ocr/schemas/register.schema.ts": "9bef49440a6ee0ca4b9e1f33e8114df796ab12ce1433b8ac05c06d44e9690acf",
         "apps/api/src/modules/ocr/utils/distributor-match.ts": "b023457d60abbda79a4d61217bd587226a32ed56df1ea569478c851f34b745e8",
         "apps/api/src/modules/purchases/category-placement.ts": "237b31553d08b8c043abcc0abdae83fa69c50c212a30aed40e3c1e67b51abc4c",
-        "apps/api/src/modules/purchases/item-classifier.ts": "fa6b7f5c717c62a78146515053069ae543a5752bd6e166d360c725079c383817",
+        "apps/api/src/modules/purchases/item-classifier.ts": "2107c77a1788482f08bff6caaee3317db948074c572daddc592d8e43b29e95ff",
         "apps/api/src/modules/purchases/purchases.controller.ts": "a1e9c00e2337d4b2f03af3be901b788ee71ff5018ff8b92211b37892c3042b84",
         "apps/api/src/modules/purchases/purchases.drafts.ts": "1b6cd68eefb38e2d0d0cb5bd4685df189a2200fdb8f24672f34aab0ee8989dc8",
         "apps/api/src/modules/purchases/purchases.import.ts": "afadb20820cb015b9764ac6c3c421e9b66907ff28470028420f0155c146be1e0",
@@ -480,7 +480,7 @@
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
-        "apps/api/tests/integration/item-classifier.test.ts": "045f54a1f6e1c8d0b0cdd50ab4e95dc065fb886c8333298e930d1ee0a0270cb3",
+        "apps/api/tests/integration/item-classifier.test.ts": "7aefa3331c5fa10f72b97917ba96d93c44d6b6fea3a6fe18acf540df5ad59832",
         "apps/api/tests/integration/purchase-import.test.ts": "3813290ad79a1f9ac8a32364dec9f65bf0959b24d8574db026f69eea8228521c",
         "apps/api/tests/unit/address-city.test.ts": "97fcece413d21c5199df2273853ebbdb4a07b2bf393db15ab6a33daf5829045f",
         "apps/api/tests/unit/category-placement.test.ts": "61d7cafb32ef3207c93227670a9719496ceefb4e01a087d7b150bfe861bf16fb",

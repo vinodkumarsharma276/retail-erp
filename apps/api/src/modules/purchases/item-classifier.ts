@@ -553,16 +553,21 @@ export const itemClassifier = {
       };
     }
 
-    const [categories, cached] = await Promise.all([
+    const [categories, cached, lastCategoryChange] = await Promise.all([
       loadCategories(ctx.tenantId),
       prisma.importItemClassification.findMany({
         where: { tenantId: ctx.tenantId, nameKey: { in: keys } },
       }),
+      // Switched-off categories count too: switching one back on is a change.
+      prisma.productCategory.aggregate({ where: { tenantId: ctx.tenantId }, _max: { updatedAt: true } }),
     ]);
+    const categoriesChangedAt = lastCategoryChange._max.updatedAt?.getTime() ?? 0;
     const categoryById = new Map(categories.map((category) => [category.id, category]));
     const categoryByLabel = new Map(categories.map((category) => [category.label.toLowerCase(), category]));
 
     const results = new Map<string, ItemClassification>();
+    /** Stored names nobody could place; a sibling name may still supply one. */
+    const cachedUnplaced: string[] = [];
     for (const row of cached) {
       // A correction made by hand always stands, even on a refresh.
       if (request.refresh && row.decidedBy !== 'user') continue;
@@ -574,6 +579,13 @@ export const itemClassifier = {
       // they are asked to choose again.
       const categoryGone = Boolean(row.categoryId) && !category;
       if (categoryGone && row.decidedBy !== 'user' && classifierEnabled()) continue;
+      // A name nobody could place is kept so that it is not paid for each
+      // time a sheet is opened. The model would only say the same again —
+      // unless the category list has changed since, when a type added in the
+      // meantime may be exactly what it is.
+      const unplaced = !row.categoryId && row.decidedBy === 'ai';
+      if (unplaced && row.updatedAt.getTime() < categoriesChangedAt && classifierEnabled()) continue;
+      if (unplaced) cachedUnplaced.push(row.nameKey);
       const confidence = Number(row.confidence);
       // Only a plain model answer is checked: a person's choice stands, and a
       // "web" answer was already settled against this HSN.
@@ -614,9 +626,12 @@ export const itemClassifier = {
      * every name when there is no key, no credit or a failed request.
      */
     const similar = new Map<string, NearMatch>();
-    if (pending.length > 0) {
+    // A stored unplaced name gets the same look: a sibling decided since it
+    // was stored is free to use, and asking the model is not.
+    const lookFor = [...pending, ...cachedUnplaced];
+    if (lookFor.length > 0) {
       const index = new DecisionIndex(await loadPastDecisions(ctx.tenantId));
-      for (const key of pending) {
+      for (const key of lookFor) {
         const match = index.nearest(byKey.get(key)!, key);
         // A category switched off or deleted since is no help to anyone.
         if (match && categoryById.has(match.decision.categoryId)) similar.set(key, match);
@@ -634,6 +649,11 @@ export const itemClassifier = {
         categoryById.get(match.decision.categoryId)?.label ?? null,
       );
     };
+    // Only where a sibling has something to offer; otherwise the stored
+    // answer, with whatever brand and model it carried, stands as it was.
+    for (const key of cachedUnplaced) {
+      if (similar.has(key)) results.set(key, fallback(key, ''));
+    }
 
     if (pending.length > 0 && !classifierEnabled()) {
       error = 'Product identification is switched off. Set OPENAI_API_KEY to have item names read automatically, or choose categories by hand below.';
@@ -659,6 +679,20 @@ export const itemClassifier = {
       const toStore = new Map<string, ItemClassification>();
       /** Names a web search settled against the bill's HSN; stored as "web". */
       const settledByWeb = new Set<string>();
+      /**
+       * Names the model actually replied about. A failed request falls back
+       * to an answer that looks just like "nothing found" — but it is not an
+       * answer, and keeping it would stop the name ever being asked again.
+       */
+      const answeredByModel = new Set<string>();
+      /**
+       * A name nobody could place: the model replied, with no category and no
+       * new type to propose. Asking again would only get the same answer, so
+       * it is kept until the category list changes. A new type proposed is not
+       * kept: it becomes storable once a person approves it.
+       */
+      const unplaced = (item: ItemClassification) =>
+        answeredByModel.has(item.nameKey) && item.decidedBy === 'ai' && !item.categoryId && !item.suggestedCategory;
       for (const answer of answers) {
         if (!answer.items) {
           error ??=
@@ -742,6 +776,7 @@ export const itemClassifier = {
             fromSimilar += 1;
           }
           results.set(key, classification);
+          answeredByModel.add(key);
           // Only answers that settled on a category are worth remembering; a
           // suggestion becomes storable once the category exists, and a
           // default borrowed from another name is never stored as this name's
@@ -750,6 +785,14 @@ export const itemClassifier = {
           fromModel += 1;
         });
       }
+
+      // Saved now, before the web searches start. Those are the slow part — a
+      // few dozen at ten to thirty seconds each — and everything used to be
+      // saved in one go at the very end, so a run cut short while they were
+      // going (the browser giving up after five minutes, the page left, the
+      // server restarting) lost all of it, the model's answers included, and
+      // the next time the sheet was opened paid for the lot again.
+      await this.remember([...toStore.values()], ctx);
 
       // Whatever the model could not place, search for. A name that is only
       // a model code is the case it reads worst and a search engine reads
@@ -839,11 +882,19 @@ export const itemClassifier = {
           } catch (cause) {
             console.warn('[purchase-import] web identification failed:', cause);
             if (contradicted) item.confidence = Math.min(item.confidence, HSN_CONFLICT_CONFIDENCE);
+          } finally {
+            // Saved as each search lands, for the same reason as above — in
+            // `finally` because the HSN branch returns early, and its outcome
+            // is exactly what must not be lost. An answer the model gave a
+            // category was already marked for keeping and now carries what the
+            // search made of it; a name nobody could place is kept too (see
+            // `unplaced`), so long as the model actually replied about it.
+            if (toStore.has(item.nameKey) || unplaced(item)) {
+              await this.remember([item], ctx, settledByWeb);
+            }
           }
         });
       }
-
-      await this.remember([...toStore.values()], ctx, settledByWeb);
     }
 
     // Categories the classifier asked for that the tenant does not have.

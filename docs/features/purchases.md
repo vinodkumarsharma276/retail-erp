@@ -238,6 +238,29 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   web cannot settle stays flagged ("Please check" + reason) at confidence 0.5, which stops it
   being re-asked on later imports. A person's choice is never checked. Category HSN codes are
   patchy (e.g. Almirah blank vs Furniture 9403), so filling them in sharpens the check.
+- **Opening a saved sheet again does not pay twice (2026-12-06).** Reopening the Apr–Nov 2026
+  register from *Under review* sent 90 of its 755 names back to the model, most with a web
+  search, though every one had been seen before. Two causes, both fixed:
+  1. *Nothing was saved until the very end.* A run wrote every answer in one `remember` call
+     after the last web search, and a run with ~60 searches (10–30 s each, three at a time)
+     takes minutes — so one cut short by the browser's 5-minute timeout, leaving the page or the
+     API restarting lost everything it had paid for, and the next open redid it. The model's
+     answers are now saved before the web searches start, and each search's outcome as it lands
+     (in a `finally`, because the HSN branch returns early). Of the 61 contradicted answers
+     still re-asked, 14 dated from before the HSN check existed and 47 had a second look that
+     never finished; one completed open now settles them for good.
+  2. *A name nobody could place was never saved* — no category, no new type to propose, nothing
+     from the web — so it was asked about anew on every open (29 names). It is now stored with
+     no category and not re-asked, **unless the category list has changed since** (any
+     category's `updated_at` later than the answer), when a type added in the meantime may be
+     what it is. It still gets the free sibling-name default. A failed request is not an answer
+     and is never stored this way: only names the model actually replied about are kept.
+  *Still re-asked on each open:* a name whose answer is a proposed **new** category (kept only
+  once the category is approved, as before) and one whose category was borrowed from a sibling
+  (the person's to confirm). The Identify step also still waits for the whole run before
+  showing anything, so the first open after new work is slow even though later ones are not.
+  Tests: integration `item-classifier.test.ts` R1–R7 (model and web search stubbed); R3, R6 and
+  R7 fail against the code before this change.
 - **A category borrowed from a sibling name (2026-12-03).** Stored answers are keyed on the
   whole item name, so "LG LED 32LR573B6LB" is a name never seen before although "…B6LA" was
   settled weeks ago — and with the model unreachable (no key, no credit, a failed request) it
