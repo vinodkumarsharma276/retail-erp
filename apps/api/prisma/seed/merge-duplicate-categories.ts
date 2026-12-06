@@ -15,17 +15,20 @@
  * reports that there is nothing left to do.
  *
  * Dry run (prints the plan, writes nothing):
- *   npx tsx prisma/seed/merge-duplicate-categories.ts
+ *   npx tsx prisma/seed/merge-duplicate-categories.ts [tenant-slug]
  * Apply:
- *   npx tsx prisma/seed/merge-duplicate-categories.ts --apply
+ *   npx tsx prisma/seed/merge-duplicate-categories.ts [tenant-slug] --apply
+ *
+ * The tenant defaults to "vn".
  */
 import { PrismaClient } from '@prisma/client';
 import { prisma } from '../../src/config/database.js';
 import { tenantContext } from '../../src/config/tenant-context.js';
 import { categoriesService } from '../../src/modules/categories/categories.service.js';
 
-const TENANT_SLUG = 'vn';
 const APPLY = process.argv.includes('--apply');
+/** Which tenant to repair; every tenant that imported sheets drifted the same way. */
+const TENANT_SLUG = process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'vn';
 
 /**
  * `keep` survives; everything in `absorb` is folded into it and removed.
