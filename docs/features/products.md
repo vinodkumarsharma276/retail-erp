@@ -103,6 +103,27 @@ source of truth, including for future Flutter clients.
   category is visible and can be merged, while a wrong synonym files two different products in
   one place unnoticed, so near-misses (OTG vs microwave, earphones vs earbuds, immersion rod vs
   geyser) are excluded and asserted as separate in tests.
+- **Categories are one list, chosen and added the same way everywhere** (2026-12-06). There are
+  two pickers over the one `['categories']` cache: the many-level
+  [CategoryCascader](../../apps/web/src/components/CategoryCascader.tsx) for forms with room
+  (product add/edit, purchase create, re-file a model) and the single-select
+  [CategorySelect](../../apps/web/src/components/CategorySelect.tsx) for table rows and compact
+  forms (the purchase import's Identify rows, its per-invoice item editor and its "Choose a
+  category for these product types" panel). Both offer adding a type on the spot — "+ Add a new
+  category…" at the foot of `CategorySelect`, "New type" beside the cascader — only when the
+  caller allows it and the user holds `categories.create`, through the one
+  [AddCategoryDialog](../../apps/web/src/components/AddCategoryDialog.tsx). Creating invalidates
+  the cache, so the new type is offered on every other screen and in Category Manager at once.
+  Filters (stock list, bank) do not offer it: there a missing type means nothing was bought.
+- The dialog warns when the name typed is **already on the list under that or another name**
+  (`sameCategoryName`, checked against the whole tree, not just the chosen parent): typing
+  "Almirah" shows "Already on the list as Furniture › Wardrobe". It warns rather than blocks.
+  Callers that can take an existing category pass `onUseExisting` and get a "Use …" button
+  (CategorySelect, the cascader — which then shows that category's own path — and Customer
+  Searching's items table); the unbilled purchase form does not, since an existing billed type
+  would not become an unbilled one, and there it only warns. During a purchase import the page
+  provides `CategoryPurchaseModeContext`, so a type added while importing an unbilled sheet is
+  marked as bought without a bill.
 - Category attributes are the **specification** of a type, never its brand, model number,
   serial number or colour: those four are columns on every `Product` and appear on the form
   whatever the category. A `brand` attribute only duplicates the column, which is why

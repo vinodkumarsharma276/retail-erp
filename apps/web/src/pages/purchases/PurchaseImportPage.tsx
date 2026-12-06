@@ -85,6 +85,7 @@ import { usePermission } from '../../hooks/usePermission';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { Select } from '../../components/ui/select';
+import { CategoryPurchaseModeContext, CategorySelect } from '../../components/CategorySelect';
 import { Input } from '../../components/ui/input';
 import { Tabs } from '../../components/ui/tabs';
 import { StatCard } from '../../components/ui/card';
@@ -899,6 +900,10 @@ export function PurchaseImportPage() {
   }
 
   return (
+    // A type added from any category list on this screen is marked as bought
+    // the way this sheet's goods are, so one added during an unbilled import
+    // is not hidden from the unbilled workflow.
+    <CategoryPurchaseModeContext.Provider value={sheetMeta?.billed === false ? 'unbilled' : 'billed'}>
     <div className="space-y-5">
       <PageHeader
         title="Import purchases"
@@ -1275,6 +1280,7 @@ export function PurchaseImportPage() {
         loading={discardDraftMutation.isPending}
       />
     </div>
+    </CategoryPurchaseModeContext.Provider>
   );
 }
 
@@ -1709,17 +1715,14 @@ function Review(props: {
                   {u.name || <em className="text-muted-foreground">No product type given</em>}
                 </span>
                 <span className="text-xs text-muted-foreground">{u.rows} row{u.rows === 1 ? '' : 's'}</span>
-                <Select
-                  value={props.categoryMap[u.name.toLowerCase()] ?? ''}
-                  onChange={(e) => props.onCategory(u.name, e.target.value)}
+                <CategorySelect
+                  value={props.categoryMap[u.name.toLowerCase()] ?? null}
+                  onChange={(categoryId) => props.onCategory(u.name, categoryId ?? '')}
+                  options={props.categoryOptions}
+                  allowCreate
                   className="ml-auto h-8 w-full max-w-sm text-sm"
                   disabled={props.rechecking}
-                >
-                  <option value="">Choose a category…</option>
-                  {props.categoryOptions.map((c) => (
-                    <option key={c.id} value={c.id}>{c.label}</option>
-                  ))}
-                </Select>
+                />
               </div>
             ))}
           </div>

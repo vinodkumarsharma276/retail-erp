@@ -137,11 +137,33 @@ export function CategoryCascader({
     onCategorySelect(category.id);
   };
 
+  /**
+   * Show a category already on the list as chosen. It can sit anywhere in the
+   * tree, not under the level picked so far, so its own path is looked up.
+   */
+  const useExistingCategory = (category: ProductCategory) => {
+    const path: string[] = [];
+    const find = (nodes: ProductCategory[]): boolean => {
+      for (const node of nodes) {
+        if (node.id === category.id || (node.children?.length && find(node.children))) {
+          path.unshift(node.id);
+          return true;
+        }
+      }
+      return false;
+    };
+    find(tree ?? []);
+    setAdding(false);
+    setSelections(path.length ? path : [category.id]);
+    onCategorySelect(category.id);
+  };
+
   const addDialog = adding ? (
     <AddCategoryDialog
       parentChoices={(tree ?? []).map((node) => ({ id: node.id, label: node.name }))}
       parentId={selections.filter(Boolean).at(-1) ?? null}
       onCreated={useNewCategory}
+      onUseExisting={useExistingCategory}
       onClose={() => setAdding(false)}
     />
   ) : null;

@@ -206,6 +206,10 @@ export function ItemsTable({ rows, onChange, sheetText }: { rows: ItemRow[]; onC
             update(adding, { categoryId: category.id });
             setAdding(null);
           }}
+          onUseExisting={(category) => {
+            update(adding, { categoryId: category.id });
+            setAdding(null);
+          }}
           onClose={() => setAdding(null)}
         />
       )}

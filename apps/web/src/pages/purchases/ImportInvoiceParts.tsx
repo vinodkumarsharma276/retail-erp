@@ -11,6 +11,7 @@ import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { Select } from '../../components/ui/select';
+import { CategorySelect } from '../../components/CategorySelect';
 import { Input } from '../../components/ui/input';
 
 /**
@@ -344,12 +345,13 @@ export function ItemEditor({
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <label className="space-y-1">
           <span className="text-muted-foreground">Category</span>
-          <Select value={categoryId ?? ''} onChange={(e) => setCategoryId(e.target.value || null)} className="h-8 text-xs">
-            <option value="">Choose a category…</option>
-            {categoryOptions.map((o) => (
-              <option key={o.id} value={o.id}>{o.label}</option>
-            ))}
-          </Select>
+          <CategorySelect
+            value={categoryId}
+            onChange={setCategoryId}
+            options={categoryOptions}
+            allowCreate
+            className="h-8 text-xs"
+          />
         </label>
         <label className="space-y-1">
           <span className="text-muted-foreground">Brand</span>

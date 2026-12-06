@@ -7,9 +7,9 @@ import { cn } from '../../lib/utils';
 import { itemNameKey } from '../../lib/tally-import';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
-import { Select } from '../../components/ui/select';
 import { Input } from '../../components/ui/input';
 import { StatCard } from '../../components/ui/card';
+import { CategorySelect } from '../../components/CategorySelect';
 import {
   useClassifyItemsQuery,
   useForgetClassificationsMutation,
@@ -860,18 +860,14 @@ const IdentifyRow = memo(function IdentifyRow({
         {item.hsnMismatch && <p className="mt-0.5 text-xs text-warning">{item.hsnMismatch}</p>}
       </td>
       <td className="px-3 py-2 align-top">
-        <Select
-          value={item.categoryId ?? ''}
-          onChange={(event) => actions.change(item.nameKey, { categoryId: event.target.value || null })}
+        <CategorySelect
+          value={item.categoryId}
+          onChange={(categoryId) => actions.change(item.nameKey, { categoryId })}
+          options={categoryOptions}
+          allowCreate
+          aria-label={`Category for ${item.rawName}`}
           className={cn('min-w-[13rem]', !item.categoryId && 'border-destructive')}
-        >
-          <option value="">Choose a category…</option>
-          {categoryOptions.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
+        />
         <div className="mt-1 flex flex-wrap items-center gap-1">
           {item.decidedBy === 'user' && <Badge tone="neutral">Your choice</Badge>}
           {item.decidedBy === 'cache' && <Badge tone="neutral">From an earlier import</Badge>}

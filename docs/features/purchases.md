@@ -269,6 +269,16 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   shown stays and the failure is reported. On the Apr–Nov 2026 register the stored-answers
   request took 151 ms for 755 names, with 734 shown with a category at once and 90 left for
   the background. Test: integration R8.
+- **Add a category without leaving the import (2026-12-06).** Every category dropdown on the
+  import — the Identify rows, the per-invoice item editor and the "Choose a category for these
+  product types" panel — is the shared `CategorySelect`, with "+ Add a new category…" for users
+  who hold `categories.create`. The new type is selected on that row and offered everywhere
+  else at once; a name already on the list (including a synonym) is caught with "Use …". A type
+  added while importing an unbilled sheet is marked as bought without a bill. Details in
+  [products](products.md). Checked in the browser on Star Electronics: the option opened the
+  dialog, "Almirah" offered "Use Furniture › Wardrobe" and choosing it filled the row, and a new
+  type was selected on the row and listed in Settings › Category Manager. The test category and
+  import were removed afterwards.
 - **A category borrowed from a sibling name (2026-12-03).** Stored answers are keyed on the
   whole item name, so "LG LED 32LR573B6LB" is a name never seen before although "…B6LA" was
   settled weeks ago — and with the model unreachable (no key, no credit, a failed request) it

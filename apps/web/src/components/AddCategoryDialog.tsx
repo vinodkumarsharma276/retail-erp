@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { X, FolderPlus, Loader2 } from 'lucide-react';
+import { X, FolderPlus, Loader2, AlertTriangle } from 'lucide-react';
 import type { ProductCategory } from '@retailerp/shared-types';
-import { slugify, useCreateCategoryMutation } from '../hooks/useProducts';
+import { sameCategoryName } from '@retailerp/shared-utils';
+import { slugify, useCategoryTreeQuery, useCreateCategoryMutation } from '../hooks/useProducts';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -28,6 +29,13 @@ interface AddCategoryDialogProps {
   /** Seeds the name from whatever the user had already typed. */
   initialName?: string;
   onCreated: (category: ProductCategory) => void;
+  /**
+   * Take a category already on the list instead of adding a new one. When
+   * given, a name that is already there (under the same or another name)
+   * offers "Use …"; without it the dialog only warns, for a caller where
+   * an existing category would not do what it needs.
+   */
+  onUseExisting?: (category: ProductCategory) => void;
   onClose: () => void;
 }
 
@@ -53,12 +61,35 @@ export function AddCategoryDialog({
   defaultPurchaseMode = 'billed',
   initialName = '',
   onCreated,
+  onUseExisting,
   onClose,
 }: AddCategoryDialogProps) {
   const [name, setName] = useState(initialName);
   const [parentId, setParentId] = useState<string>(initialParentId ?? '');
   const [mode, setMode] = useState<PurchaseMode>(defaultPurchaseMode);
   const create = useCreateCategoryMutation();
+  const { data: tree } = useCategoryTreeQuery();
+
+  // The same product type may already be on the list, spelt the same or
+  // under another name — an "Almirah" is the shop's "Furniture › Wardrobe".
+  // Adding it again splits one type's stock across two categories, which is
+  // how that duplicate was made before. Checked against the whole list, not
+  // only the parent chosen, since a synonym can sit anywhere.
+  const existing = useMemo(() => {
+    const typed = name.trim();
+    if (!typed) return null;
+    let found: { category: ProductCategory; path: string } | null = null;
+    const walk = (nodes: ProductCategory[], trail: string[]) => {
+      for (const node of nodes) {
+        if (found) return;
+        const path = [...trail, node.name];
+        if (sameCategoryName(node.name, typed)) found = { category: node, path: path.join(' › ') };
+        else if (node.children?.length) walk(node.children, path);
+      }
+    };
+    walk(tree ?? [], []);
+    return found as { category: ProductCategory; path: string } | null;
+  }, [name, tree]);
   useEscapeKey(true, onClose);
 
   const slug = useMemo(() => slugify(name), [name]);
@@ -112,6 +143,19 @@ export function AddCategoryDialog({
               autoFocus
             />
             {slug && <p className="mt-1 text-xs text-muted-foreground">Filed as {slug}</p>}
+            {existing && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+                <span>
+                  Already on the list as <span className="font-medium">{existing.path}</span>.
+                </span>
+                {onUseExisting && (
+                  <Button type="button" size="xs" onClick={() => onUseExisting(existing.category)}>
+                    Use {existing.path}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {lockParent ? (
