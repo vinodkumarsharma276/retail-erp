@@ -550,6 +550,7 @@ export const itemClassifier = {
         fromModel: 0,
         suggestedCategories: [],
         aiEnabled: classifierEnabled(),
+        stillToAsk: [],
       };
     }
 
@@ -568,6 +569,18 @@ export const itemClassifier = {
     const results = new Map<string, ItemClassification>();
     /** Stored names nobody could place; a sibling name may still supply one. */
     const cachedUnplaced: string[] = [];
+    /** With `cacheOnly`: names a normal request would ask the model about. */
+    const stillToAsk = new Set<string>();
+    /**
+     * A stored answer due to be worked out again. Normally that means asking
+     * now; a stored-answers-only request shows it as it stands instead, and
+     * says it is still to be asked about.
+     */
+    const reask = (key: string) => {
+      if (!request.cacheOnly) return true;
+      stillToAsk.add(key);
+      return false;
+    };
     for (const row of cached) {
       // A correction made by hand always stands, even on a refresh.
       if (request.refresh && row.decidedBy !== 'user') continue;
@@ -578,13 +591,13 @@ export const itemClassifier = {
       // the item with no category for ever. A person's choice is kept, but
       // they are asked to choose again.
       const categoryGone = Boolean(row.categoryId) && !category;
-      if (categoryGone && row.decidedBy !== 'user' && classifierEnabled()) continue;
+      if (categoryGone && row.decidedBy !== 'user' && classifierEnabled() && reask(row.nameKey)) continue;
       // A name nobody could place is kept so that it is not paid for each
       // time a sheet is opened. The model would only say the same again —
       // unless the category list has changed since, when a type added in the
       // meantime may be exactly what it is.
       const unplaced = !row.categoryId && row.decidedBy === 'ai';
-      if (unplaced && row.updatedAt.getTime() < categoriesChangedAt && classifierEnabled()) continue;
+      if (unplaced && row.updatedAt.getTime() < categoriesChangedAt && classifierEnabled() && reask(row.nameKey)) continue;
       if (unplaced) cachedUnplaced.push(row.nameKey);
       const confidence = Number(row.confidence);
       // Only a plain model answer is checked: a person's choice stands, and a
@@ -594,7 +607,7 @@ export const itemClassifier = {
       // A stored answer the bill's HSN contradicts gets one second look. One
       // that already had it was stored at the capped confidence, so it is not
       // asked about again — it just stays flagged.
-      if (hsnMismatch && confidence > HSN_CONFLICT_CONFIDENCE && classifierEnabled()) continue;
+      if (hsnMismatch && confidence > HSN_CONFLICT_CONFIDENCE && classifierEnabled() && reask(row.nameKey)) continue;
       results.set(row.nameKey, {
         rawName: row.rawName,
         nameKey: row.nameKey,
@@ -655,7 +668,14 @@ export const itemClassifier = {
       if (similar.has(key)) results.set(key, fallback(key, ''));
     }
 
-    if (pending.length > 0 && !classifierEnabled()) {
+    if (pending.length > 0 && request.cacheOnly) {
+      // Nothing stored for these yet. Shown unresolved (or with a sibling's
+      // category) for now; the normal request that follows works them out.
+      for (const key of pending) {
+        results.set(key, fallback(key, classifierEnabled() ? 'Still being identified.' : 'Not identified — no AI key configured.'));
+        if (classifierEnabled()) stillToAsk.add(key);
+      }
+    } else if (pending.length > 0 && !classifierEnabled()) {
       error = 'Product identification is switched off. Set OPENAI_API_KEY to have item names read automatically, or choose categories by hand below.';
       for (const key of pending) results.set(key, fallback(key, 'Not identified — no AI key configured.'));
     } else if (pending.length > 0) {
@@ -937,6 +957,7 @@ export const itemClassifier = {
         .map(({ parents, ...entry }) => entry)
         .sort((a, b) => b.items - a.items),
       aiEnabled: classifierEnabled(),
+      stillToAsk: [...stillToAsk],
       error,
     };
   },

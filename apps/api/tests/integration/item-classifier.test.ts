@@ -273,4 +273,32 @@ describe('R. Opening a saved sheet again does not pay twice', () => {
     expect(searched.sort()).toEqual([freezer, other].sort());
     expect(firstSavedWhileSecondRan).toBe(true);
   });
+
+  it('R8 shows a saved sheet from stored answers at once, and lists what is still to ask', async () => {
+    const { tenantId, theatre } = await shop();
+    const fridge = 'LG GL-B201 190 L SINGLE DOOR';
+    const fresh = 'BRAND NEW ITEM X1';
+    replies.set(fridge, { category_path: 'Refrigerator' });
+    await classify(tenantId, [fridge]);
+    // A stored answer the bill's HSN contradicts, never given its second look.
+    await prisma.importItemClassification.create({
+      data: { tenantId, nameKey: itemNameKey(freezer), rawName: freezer, categoryId: theatre.id, brand: 'Haier', modelNumber: 'HFC-500', confidence: 0.95, decidedBy: 'ai' },
+    });
+    asked.length = 0;
+    searched.length = 0;
+
+    const quick = await tenantContext.runAs(tenantId, () =>
+      itemClassifier.classify({ names: [fridge, freezer, fresh], hsnCodes: bill, cacheOnly: true }, { tenantId }),
+    );
+    expect(asked).toEqual([]);
+    expect(searched).toEqual([]);
+    const by = (name: string) => quick.classifications.find((c) => c.rawName === name)!;
+    expect(by(fridge).decidedBy).toBe('cache');
+    // Shown as it stands for now, and named as still to ask about.
+    expect(by(freezer).categoryId).toBe(theatre.id);
+    expect(by(fresh).categoryId).toBeNull();
+    expect([...(quick.stillToAsk ?? [])].sort()).toEqual([itemNameKey(freezer), itemNameKey(fresh)].sort());
+    // Nothing was written for the name not yet asked about.
+    expect(await prisma.importItemClassification.count({ where: { tenantId, nameKey: itemNameKey(fresh) } })).toBe(0);
+  });
 });

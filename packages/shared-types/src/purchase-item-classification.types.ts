@@ -67,6 +67,13 @@ export interface ClassifyItemsRequest {
   hsnCodes?: Record<string, string>;
   /** Ask the model again for names that are already cached. */
   refresh?: boolean;
+  /**
+   * Answer only from what is stored: never call the model or the web. A
+   * name that would have been asked about comes back as it stands (or
+   * unresolved) and is listed in `stillToAsk`. Lets a saved sheet show
+   * at once while the rest is worked out by a normal request.
+   */
+  cacheOnly?: boolean;
 }
 
 export interface ClassifyItemsResponse {
@@ -75,6 +82,11 @@ export interface ClassifyItemsResponse {
   fromCache: number;
   /** Names the model was asked about in this call. */
   fromModel: number;
+  /**
+   * With `cacheOnly`: name keys a normal request would still ask the model
+   * about. Empty otherwise.
+   */
+  stillToAsk?: string[];
   /**
    * Names given a category borrowed from a nearly identical name decided
    * earlier, because the model had none for them.

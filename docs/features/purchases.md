@@ -257,10 +257,18 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
      and is never stored this way: only names the model actually replied about are kept.
   *Still re-asked on each open:* a name whose answer is a proposed **new** category (kept only
   once the category is approved, as before) and one whose category was borrowed from a sibling
-  (the person's to confirm). The Identify step also still waits for the whole run before
-  showing anything, so the first open after new work is slow even though later ones are not.
+  (the person's to confirm).
   Tests: integration `item-classifier.test.ts` R1–R7 (model and web search stubbed); R3, R6 and
   R7 fail against the code before this change.
+- **The Identify step shows stored answers at once (2026-12-06).** It sends two requests side by
+  side: `cacheOnly: true`, which never calls the model or the web and answers from the store,
+  and the normal one, which replaces it when it lands. Anything the normal request would still
+  ask about is returned as it stands (or unresolved, "Still being identified.") and listed in
+  `stillToAsk`. The screen shows a banner while the background request runs and holds **Check
+  the invoices** until it lands, so nothing half-worked goes to review; if it fails, what was
+  shown stays and the failure is reported. On the Apr–Nov 2026 register the stored-answers
+  request took 151 ms for 755 names, with 734 shown with a category at once and 90 left for
+  the background. Test: integration R8.
 - **A category borrowed from a sibling name (2026-12-03).** Stored answers are keyed on the
   whole item name, so "LG LED 32LR573B6LB" is a name never seen before although "…B6LA" was
   settled weeks ago — and with the model unreachable (no key, no credit, a failed request) it

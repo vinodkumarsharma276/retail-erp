@@ -368,21 +368,29 @@ export function usePurchaseImportCommitMutation() {
  */
 export function useClassifyItemsQuery(
   names: string[],
-  options?: { enabled?: boolean; refreshToken?: number; forceReask?: boolean; hsnCodes?: Record<string, string> },
+  options?: {
+    enabled?: boolean;
+    refreshToken?: number;
+    forceReask?: boolean;
+    hsnCodes?: Record<string, string>;
+    /** Stored answers only: never calls the model, so it answers at once. */
+    cacheOnly?: boolean;
+  },
 ) {
   const refreshToken = options?.refreshToken ?? 0;
   const forceReask = Boolean(options?.forceReask);
   const hsnCodes = options?.hsnCodes;
+  const cacheOnly = Boolean(options?.cacheOnly);
   return useQuery({
-    queryKey: ['purchases', 'classify', names, refreshToken, forceReask, hsnCodes ?? null] as const,
+    queryKey: ['purchases', 'classify', names, refreshToken, forceReask, hsnCodes ?? null, cacheOnly] as const,
     queryFn: async () => {
       // Only an explicit "identify all again" re-asks about names already
       // answered. Raising the token alone just re-runs the step, so names
       // settled earlier come straight back from the store and only the
       // unresolved ones cost a call.
-      const payload: ClassifyItemsRequest = { names, hsnCodes, refresh: forceReask };
+      const payload: ClassifyItemsRequest = { names, hsnCodes, refresh: forceReask, cacheOnly };
       const { data } = await apiClient.post<ApiResponse<ClassifyItemsResponse>>('/purchases/import/classify', payload, {
-        timeout: 300_000,
+        timeout: cacheOnly ? 60_000 : 300_000,
       });
       return data.data!;
     },

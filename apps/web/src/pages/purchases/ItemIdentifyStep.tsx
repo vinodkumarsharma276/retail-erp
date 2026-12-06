@@ -145,7 +145,28 @@ export function ItemIdentifyStep(props: Props) {
     props.modelFromSheet === true || modelFoundInName(item);
   const [refreshToken, setRefreshToken] = useState(0);
   const [forceReask, setForceReask] = useState(false);
-  const classify = useClassifyItemsQuery(props.itemNames, { refreshToken, forceReask, hsnCodes: props.hsnCodes });
+  // Two requests side by side. The stored answers come back at once and fill
+  // the screen; the normal request, which may need minutes of model calls and
+  // web searches for whatever is new, replaces them when it lands. A sheet
+  // reopened from "Under review" used to sit on a spinner for that whole run
+  // although almost every item was already worked out.
+  const quick = useClassifyItemsQuery(props.itemNames, { hsnCodes: props.hsnCodes, cacheOnly: true });
+  const full = useClassifyItemsQuery(props.itemNames, { refreshToken, forceReask, hsnCodes: props.hsnCodes });
+  /** The full answer is still being worked out behind what is shown. */
+  const working = !full.data && !full.isError;
+  /** Names the background request is still asking about. */
+  const stillToAsk = useMemo(
+    () => new Set(full.data ? [] : quick.data?.stillToAsk ?? []),
+    [full.data, quick.data],
+  );
+  const classify = {
+    data: full.data ?? quick.data,
+    // Only block the screen while there is nothing at all to show.
+    isPending: !full.data && !quick.data && !full.isError,
+    isError: !full.data && !quick.data && full.isError,
+    error: full.error,
+    isFetching: full.isFetching,
+  };
   const saveCorrections = useSaveClassificationsMutation();
   const lookup = useLookupItemMutation();
   const forget = useForgetClassificationsMutation();
@@ -519,6 +540,25 @@ export function ItemIdentifyStep(props: Props) {
         </p>
       )}
 
+      {working && classify.data && (
+        <p className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
+          {stillToAsk.size > 0
+            ? `Showing what was already worked out. Still identifying ${stillToAsk.size} item name${stillToAsk.size === 1 ? '' : 's'} in the background, which can take a few minutes; anything finished is kept even if you leave.`
+            : 'Showing what was already worked out. Checking for anything new…'}
+        </p>
+      )}
+
+      {full.isError && quick.data && (
+        <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          The remaining items could not be finished:{' '}
+          {(full.error as { response?: { data?: { error?: string } }; message?: string })?.response?.data?.error ??
+            (full.error as { message?: string })?.message ??
+            'the request failed'}
+          . Everything shown was already worked out, and anything finished before it stopped was kept.
+        </p>
+      )}
+
       {classify.data?.error && (
         <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{classify.data.error}</p>
       )}
@@ -561,7 +601,13 @@ export function ItemIdentifyStep(props: Props) {
             </label>
           )}
           {/* Also at the foot of the table; on a long sheet that is a long scroll away. */}
-          <Button size="sm" onClick={() => continueOn()} loading={props.continuing || saveCorrections.isPending}>
+          <Button
+            size="sm"
+            onClick={() => continueOn()}
+            loading={props.continuing || saveCorrections.isPending}
+            disabled={working}
+            title={working ? 'Wait for the remaining items to be identified' : undefined}
+          >
             Check the invoices
           </Button>
         </div>
@@ -657,7 +703,12 @@ export function ItemIdentifyStep(props: Props) {
         <Button variant="outline" onClick={props.onBack}>
           Back
         </Button>
-        <Button onClick={() => continueOn()} loading={props.continuing || saveCorrections.isPending}>
+        <Button
+          onClick={() => continueOn()}
+          loading={props.continuing || saveCorrections.isPending}
+          disabled={working}
+          title={working ? 'Wait for the remaining items to be identified' : undefined}
+        >
           Check the invoices
         </Button>
         {counts.noCategory > 0 && (

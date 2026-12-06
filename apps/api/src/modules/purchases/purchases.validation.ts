@@ -196,6 +196,7 @@ export const classifyItemsSchema = z.object({
     .max(2000, 'At most 2,000 item names at a time'),
   hsnCodes: z.record(z.string().max(300), z.string().max(20)).optional(),
   refresh: z.boolean().optional(),
+  cacheOnly: z.boolean().optional(),
 });
 
 /** Starting, or correcting, a product type’s own invoice numbering. */
