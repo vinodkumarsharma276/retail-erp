@@ -14,19 +14,26 @@
  *
  *   1. It may already exist, under that name or that whole path — then it is
  *      not a new category at all.
- *   2. It may say a category the shop has with words around it: a "Juicer
+ *   2. It may be the same product under another name — an "Almirah" is the
+ *      shop's "Wardrobe", a "Fridge" its "Refrigerator". Nothing in the
+ *      spelling says so, so the synonyms are listed in shared-utils and
+ *      matched in both directions: whichever of the two names the shop uses
+ *      is the one reused.
+ *   3. It may say a category the shop has with words around it: a "Juicer
  *      Mixer Grinder" is its "Mixer Grinder", a "Desert Air Cooler" its "Air
  *      Cooler", a "Gaming Laptop" its "Laptop". Reusing what is there beats
  *      adding a near-twin, even as a child of it.
- *   3. It may be a path ("Refrigerator > Deep Freezer"): the longest part of
+ *   4. It may be a path ("Refrigerator > Deep Freezer"): the longest part of
  *      it that exists is the parent, and the last segment is the new name.
- *   4. It may name its parent — now at any depth, not only a top-level
+ *   5. It may name its parent — now at any depth, not only a top-level
  *      family, and the web lookup is asked for one too.
- *   5. Only when none of that holds is a new top-level family proposed.
+ *   6. Only when none of that holds is a new top-level family proposed.
  *
  * Nothing here creates anything: the placement is what the identify screen
  * offers, and a person still ticks it.
  */
+
+import { canonicalCategoryName } from '@retailerp/shared-utils';
 
 export interface CategoryLike {
   id: string;
@@ -62,8 +69,24 @@ function simplifyPath(value: string): string {
     .join(' > ');
 }
 
+/**
+ * Short words that are initials, not words — "Otg" on the approval list reads
+ * as a mistake rather than a product. Kept as an explicit list because the
+ * shape alone cannot tell them apart: a model writing "DEEP freezer" in
+ * capitals is shouting, not abbreviating.
+ */
+const ACRONYMS = new Set([
+  'OTG', 'LED', 'OLED', 'QLED', 'LCD', 'TV', 'CCTV', 'DVD', 'AC', 'DC',
+  'RO', 'UV', 'UF', 'TDS', 'UPS', 'TWS', 'DJ', 'PC', 'HD', 'LPG', 'USB',
+  'SSD', 'HDD', 'RAM', 'BLDC', 'MP3', 'IFB',
+]);
+
 function titleCase(value: string): string {
-  return value.replace(/\w\S*/g, (word) => word[0]!.toUpperCase() + word.slice(1).toLowerCase());
+  return value.replace(/\w\S*/g, (word) => {
+    const upper = word.toUpperCase();
+    if (ACRONYMS.has(upper)) return upper;
+    return word[0]!.toUpperCase() + word.slice(1).toLowerCase();
+  });
 }
 
 function depthOf(category: CategoryLike): number {
@@ -74,6 +97,8 @@ interface Lookups {
   byPath: Map<string, CategoryLike>;
   /** By plain name. A leaf wins over a parent of the same name, as before. */
   byName: Map<string, CategoryLike>;
+  /** By the one name a product type has once synonyms are folded together. */
+  byMeaning: Map<string, CategoryLike>;
   all: CategoryLike[];
 }
 
@@ -81,11 +106,13 @@ function lookups(categories: CategoryLike[]): Lookups {
   const byPath = new Map<string, CategoryLike>();
   const byName = new Map<string, CategoryLike>();
   for (const category of categories) byPath.set(simplifyPath(category.label), category);
+  const byMeaning = new Map<string, CategoryLike>();
   // Leaves last, so a leaf overwrites a parent that shares its name.
   for (const category of [...categories].sort((a, b) => Number(a.isLeaf ?? false) - Number(b.isLeaf ?? false))) {
     byName.set(simplify(category.name), category);
+    byMeaning.set(canonicalCategoryName(category.name), category);
   }
-  return { byPath, byName, all: categories };
+  return { byPath, byName, byMeaning, all: categories };
 }
 
 /**
@@ -102,13 +129,19 @@ function existingInsideName(name: string, { all }: Lookups): CategoryLike | null
   if (!proposed) return null;
   let best: CategoryLike | null = null;
   let bestLength = 0;
+  const meant = canonicalCategoryName(name);
   for (const category of all) {
-    const own = simplify(category.name);
-    if (!own || own.length <= bestLength) continue;
-    // Whole words only, so "Iron" never matches "Ironing Board".
-    if (!new RegExp(`(^| )${own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`).test(proposed)) continue;
-    best = category;
-    bestLength = own.length;
+    // Both sides go through the synonym list as well as their own spelling,
+    // so "Steel Almirah" finds a "Wardrobe" the same way "Juicer Mixer
+    // Grinder" finds "Mixer Grinder".
+    for (const own of new Set([simplify(category.name), canonicalCategoryName(category.name)])) {
+      if (!own || own.length <= bestLength) continue;
+      // Whole words only, so "Iron" never matches "Ironing Board".
+      const whole = new RegExp(`(^| )${own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`);
+      if (!whole.test(proposed) && !whole.test(meant)) continue;
+      best = category;
+      bestLength = own.length;
+    }
   }
   // A deeper category of the same name wins, as the leaf does elsewhere.
   if (best) {
@@ -141,11 +174,18 @@ export function placeCategory(
   const asName = found.byName.get(simplify(leafName));
   if (asName) return { kind: 'existing', category: asName };
 
-  // --- 2. It names a category the shop has, with words around it --------------
+  // --- 2. The same product under another name ---------------------------------
+  // "Almirah" and "Wardrobe" share no spelling, so only the synonym list can
+  // tell they are one product type. Checked before the containment rule below,
+  // which has no way of seeing it.
+  const sameThing = found.byMeaning.get(canonicalCategoryName(leafName));
+  if (sameThing) return { kind: 'existing', category: sameThing };
+
+  // --- 3. It names a category the shop has, with words around it --------------
   const inside = existingInsideName(leafName, found);
   if (inside) return { kind: 'existing', category: inside };
 
-  // --- 3. A path whose first part exists --------------------------------------
+  // --- 4. A path whose first part exists --------------------------------------
   if (segments.length > 1) {
     for (let take = segments.length - 1; take >= 1; take -= 1) {
       const prefix = segments.slice(0, take).join(' > ');
@@ -156,7 +196,7 @@ export function placeCategory(
     }
   }
 
-  // --- 4. The parent it named, at any depth -----------------------------------
+  // --- 5. The parent it named, at any depth -----------------------------------
   // This is what the model and the web lookup are asked for, and the reason
   // "Deep Freezer" is offered under Refrigerator instead of beside it. The
   // parent used to be looked for among top-level names only; a name from
@@ -168,6 +208,6 @@ export function placeCategory(
     return { kind: 'create', name: titleCase(leafName), parent: named, placedUnder: 'named-parent' };
   }
 
-  // --- 5. A family of its own -------------------------------------------------
+  // --- 6. A family of its own -------------------------------------------------
   return { kind: 'create', name: titleCase(leafName), parent: null, placedUnder: 'top-level' };
 }

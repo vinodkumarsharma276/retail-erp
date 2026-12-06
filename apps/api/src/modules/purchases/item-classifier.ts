@@ -11,6 +11,7 @@ import type {
 } from '@retailerp/shared-types';
 import { prisma } from '../../config/database.js';
 import { config as appConfig } from '../../config/index.js';
+import { aliasesFor } from '@retailerp/shared-utils';
 import { placeCategory } from './category-placement.js';
 import {
   DecisionIndex,
@@ -153,8 +154,15 @@ function describeCategories(categories: CategoryNode[]): string {
       })
       .join('; ');
     const heading = hsnHeading(category.hsnCode);
+    // The other names this type goes by, so a supplier's wording is matched
+    // to the category the shop already has instead of proposing a new one
+    // beside it. "Almirah" and "Wardrobe" share no spelling; only this tells
+    // the model they are the same thing.
+    const known = aliasesFor(category.name);
     lines.push(
-      `- ${category.label}${heading ? `  (HSN ${heading})` : ''}${attributes ? `  [attributes: ${attributes}]` : ''}`,
+      `- ${category.label}${heading ? `  (HSN ${heading})` : ''}` +
+        `${known.length ? `  (also called ${known.join(', ')})` : ''}` +
+        `${attributes ? `  [attributes: ${attributes}]` : ''}`,
     );
   }
   return lines.join('\n');
