@@ -9,7 +9,7 @@ import type {
   PurchaseImportRow,
   SupplierLookAlike,
 } from '@retailerp/shared-types';
-import { describeGstin, importInvoiceKey as sharedImportInvoiceKey, nameSimilarity, normalizePhone, normalizeTaxId, SIMILAR_NAME_THRESHOLD, supplierNameKey } from '@retailerp/shared-utils';
+import { describeGstin, importInvoiceKey as sharedImportInvoiceKey, nameSimilarity, normalizePhone, normalizeTaxId, provablyDifferentBusinesses, SIMILAR_NAME_THRESHOLD, supplierNameKey } from '@retailerp/shared-utils';
 import { prisma } from '../../config/database.js';
 import { applySupplierAdvances } from '../distributors/supplier-advances.js';
 
@@ -142,7 +142,10 @@ function findLookAlikes(
     if (pan && theirPan === pan) reasons.push("same PAN (a GSTIN of another state or registration)");
     if (phone && normalizePhone(d.phone) === phone) reasons.push('same phone');
     const score = nameSimilarity(sheet.name, d.companyName);
-    if (score >= SIMILAR_NAME_THRESHOLD) reasons.push(`similar name (${Math.round(score * 100)}% alike)`);
+    // A shared word is not a match between two differently registered
+    // businesses ("BRS ELECTRONICS" vs "BHARDWAJ ELECTRONICS").
+    const registeredApart = provablyDifferentBusinesses({ gstNumber: sheet.gst, panNumber: sheet.pan }, d);
+    if (score >= SIMILAR_NAME_THRESHOLD && !registeredApart) reasons.push(`similar name (${Math.round(score * 100)}% alike)`);
     if (reasons.length === 0) continue;
     out.push({ id: d.id, name: d.companyName, gstNumber: d.gstNumber, phone: d.phone, city: d.city, score, reasons });
   }

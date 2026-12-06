@@ -164,6 +164,17 @@ Two different duplicate rules apply:
   [duplicate rules](../../packages/shared-utils/src/distributor-duplicates.ts): normalized
   GSTIN, PAN and **phone** are hard clashes (bank account is not checked); similar names are
   advisory. Rows in one batch are also compared with earlier rows of the same batch.
+- **A similar name never outweighs two different registrations (2026-12-06).** Two suppliers
+  whose PANs are both known and differ are different legal businesses, so they are not called
+  similar however alike the names (`provablyDifferentBusinesses`, PAN taken from the PAN field
+  or from inside a valid GSTIN). "BRS ELECTRONICS" (PAN AATFB1523C) was being shown as "Similar
+  to BHARDWAJ ELECTRONICS" (PAN CPHPB2768G) — another new supplier on the same sheet — on a
+  name score of 0.65, all from the shared word "Electronics". The same rule gates the purchase
+  import's look-alikes and keeps such pairs away from the name adjudicator (not sent, not paid
+  for). A similar name still warns when either side has no registration, and one business
+  registered in two states (same PAN, two GSTINs) is unaffected. Tests: unit
+  `distributor-duplicates.test.ts`. *Not covered:* a mistyped GSTIN that is still well-formed
+  reads as a different business, so the name no longer flags it.
 
 Creditor import matches GST then normalized name, fills blanks without replacing maintained
 values and creates imported suppliers with review metadata. Closing Cr/Dr/net figures are

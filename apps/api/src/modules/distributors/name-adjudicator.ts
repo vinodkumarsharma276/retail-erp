@@ -4,6 +4,7 @@ import {
   nameSimilarity,
   SIMILAR_NAME_THRESHOLD,
   normalizeCompanyName,
+  provablyDifferentBusinesses,
 } from '@retailerp/shared-utils';
 
 /**
@@ -151,12 +152,15 @@ export async function adjudicateNames(pairs: NamePair[]): Promise<Adjudication[]
 
 /** Every candidate-against-existing pair worth asking about. */
 export function uncertainPairs(
-  candidates: Array<{ companyName: string }>,
-  existing: Array<{ id: string; companyName: string }>,
+  candidates: Array<{ companyName: string; gstNumber?: string | null; panNumber?: string | null }>,
+  existing: Array<{ id: string; companyName: string; gstNumber?: string | null; panNumber?: string | null }>,
 ): NamePair[] {
   const pairs: NamePair[] = [];
   for (const candidate of candidates) {
     for (const row of existing) {
+      // Registered as different businesses: nothing for the model to decide,
+      // and nothing it says about the names should override that.
+      if (provablyDifferentBusinesses(candidate, row)) continue;
       const score = nameSimilarity(candidate.companyName, row.companyName);
       if (score >= ASK_MODEL_FLOOR && score < ASK_MODEL_CEILING) {
         pairs.push({

@@ -117,7 +117,8 @@
         "apps/api/prisma/seed/distributors.seed.ts",
         "apps/api/prisma/seed/link-transfer-distributors.ts",
         "apps/api/prisma/seed/star-electronics.seed.ts",
-        "apps/api/prisma/migrations/20261115150000_distributors_per_shop"
+        "apps/api/prisma/migrations/20261115150000_distributors_per_shop",
+        "apps/api/tests/unit/distributor-duplicates.test.ts"
       ]
     },
     {

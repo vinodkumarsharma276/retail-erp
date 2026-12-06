@@ -19,6 +19,8 @@
  * PVT, a stray full stop.
  */
 
+import { describeGstin } from './gstin';
+
 /** Lower-case, no punctuation, no company-form noise, single spaces. */
 export function normalizeCompanyName(name: string): string {
   return String(name ?? '')
@@ -40,6 +42,35 @@ export function normalizePhone(phone: string | null | undefined): string {
 
 export function normalizeTaxId(value: string | null | undefined): string {
   return String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * The PAN a supplier is registered under: its own PAN when that is well
+ * formed, else the one inside a valid GSTIN. Empty when neither is usable.
+ */
+export function supplierPan(record: { panNumber?: string | null; gstNumber?: string | null }): string {
+  const pan = normalizeTaxId(record.panNumber);
+  if (/^[A-Z]{5}\d{4}[A-Z]$/.test(pan)) return pan;
+  return describeGstin(record.gstNumber)?.pan ?? '';
+}
+
+/**
+ * Whether two suppliers' tax registrations say they are different businesses.
+ *
+ * A PAN belongs to one legal entity: the same business in two states has two
+ * GSTINs but one PAN, and that case is caught as a PAN clash. Two known and
+ * different PANs therefore settle it, however alike the names look —
+ * "BRS ELECTRONICS" and "BHARDWAJ ELECTRONICS" score 0.65 on letters, all
+ * from the word they share. A similar name is only evidence when at least
+ * one side has no registration to compare.
+ */
+export function provablyDifferentBusinesses(
+  a: { panNumber?: string | null; gstNumber?: string | null },
+  b: { panNumber?: string | null; gstNumber?: string | null },
+): boolean {
+  const left = supplierPan(a);
+  const right = supplierPan(b);
+  return left !== '' && right !== '' && left !== right;
 }
 
 function trigrams(value: string): Set<string> {
@@ -195,6 +226,8 @@ export function findDuplicateDistributors(
       if (row.id === candidate.excludeId) continue;
       // A hard clash already says more than a similar name would.
       if (clashes.some((c) => c.existingId === row.id)) continue;
+      // Registered as different businesses: a shared word is not a match.
+      if (provablyDifferentBusinesses(candidate, row)) continue;
       const score = nameSimilarity(candidate.companyName, row.companyName);
       if (score >= SIMILAR_NAME_THRESHOLD) {
         similar.push({ existingId: row.id, existingName: row.companyName, score });
