@@ -272,10 +272,24 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   product's `family` as well as its type, which becomes that parent. Approving a new category
   also saves the items filed under it through `saveCorrections`, so those names cost no tokens
   on the next import. Tests: unit `category-placement.test.ts` (W, X, Y).
-  *Not fixed by this:* categories already fragmented at the top level (Deep Freezer, Desert
-  Air Cooler, Almirah beside Furniture > Wardrobe, …) need a data cleanup; and a proposal the
-  user leaves unapproved is still not stored, since `import_item_classifications` has no column
-  for a pending suggestion.
+  *Not fixed by this:* a proposal the user leaves unapproved is still not stored, since
+  `import_item_classifications` has no column for a pending suggestion.
+- **The same product under another name (2026-12-06).** Every rule above compares spellings, so
+  none of them could see that an "Almirah" is the shop's "Wardrobe" — the name is not repeated
+  and neither contains the other. That is how the duplicate was created in the first place.
+  Placement now checks `canonicalCategoryName` from
+  [category-names.ts](../../packages/shared-utils/src/category-names.ts) before the containment
+  rule, and the containment rule puts both sides through it too, so "Steel Almirah" also finds
+  Wardrobe. Matching is two-way: whichever of the two names the tenant holds is the one reused.
+  The classifier's prompt additionally lists each category's other names ("also called Almirah,
+  Cupboard"), so the model reaches for the existing one first. A proposed name it does not know
+  is left alone rather than forced, and an acronym keeps its capitals (OTG, not Otg) from an
+  explicit list, because shape alone cannot tell initials from a model shouting "DEEP freezer".
+  Tests: unit `category-synonyms.test.ts`.
+  *Not fixed by this:* only listed synonyms are caught, so an unfamiliar pair still produces a
+  duplicate until the word is added to `CATEGORY_ALIASES`.
+  The categories already fragmented before this landed were merged as a data cleanup; see
+  [products](products.md) for the scripts and what they did.
 - Review step invoices carry a status-coloured left rail (ready / problems / already recorded)
   through their item card, with a gap after an open invoice; the Identify step heads each
   invoice with a tinted band, receipt icon and boxed invoice number.
@@ -314,6 +328,8 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
   [item classifier](../../apps/api/src/modules/purchases/item-classifier.ts),
   [sibling names](../../apps/api/src/modules/purchases/similar-items.ts),
   [category placement](../../apps/api/src/modules/purchases/category-placement.ts),
+  [category synonyms](../../packages/shared-utils/src/category-names.ts)
+  and [their tests](../../apps/api/tests/unit/category-synonyms.test.ts),
   [numbering](../../apps/api/src/modules/purchases/unbilled-series.ts).
 - Web [pages](../../apps/web/src/pages/purchases),
   [hook](../../apps/web/src/hooks/usePurchases.ts),
@@ -326,7 +342,15 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
 
 ## Verification and acceptance
 
-Source inspection only; no test/build/runtime commands executed. Existing unit tests include
+2026-12-06 (category synonyms): `npx vitest run tests/unit` — 24 files, 304 tests passed,
+including the new `category-synonyms.test.ts` and the existing `category-placement.test.ts`.
+`npx tsc --noEmit` in apps/api: 0 errors; `npm run build --workspace=apps/web` passed. Against
+the development database, `check-category-synonyms.ts` reused all 22 probe spellings (Almirah,
+Fridge, Mixie, Silai Machine, Chest Freezer, TWS …) onto existing categories and still proposed
+Pressure Cooker, OTG and Air Fryer as new. The classifier itself was not re-run against a sheet
+in this pass, so the prompt's "also called" line is verified by inspection only.
+
+Earlier: source inspection only; no test/build/runtime commands executed. Existing unit tests include
 [purchase sheets](../../apps/api/tests/unit/purchase-sheet.test.ts),
 [Tally register](../../apps/api/tests/unit/tally-purchase-register.test.ts),
 [unbilled sheets](../../apps/api/tests/unit/unbilled-sheet.test.ts) and
