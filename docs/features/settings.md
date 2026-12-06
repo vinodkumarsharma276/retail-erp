@@ -40,7 +40,14 @@ authority; a visible control or permission-catalog entry is not proof of API sup
   Service duplicate checks include inactive sibling categories and normalized name/slug
   clashes. Category deletion is soft and refuses categories containing products or active
   children. Attribute deletion marks it inactive; attribute reads select the category's
-  own active attributes, not inherited ancestor attributes.
+  own active attributes, not inherited ancestor attributes (`?includeSubcategories=true`
+  adds those of every category under it, once per name, for the stock list's columns).
+- **Moving a category** (2026-12-04): `PUT /categories/:id { parentId }` moves it with its whole
+  sub-tree in one transaction — every descendant's `path` and `level` are rewritten, the new
+  parent stops being a leaf and an old parent left with no active children becomes one.
+  Moving under itself or one of its own descendants is refused (400, `CategoryMoveError`);
+  landing beside a same-named sibling is refused as before (409). Products keep their
+  category id, so they move with it. Tests: integration `category-move.test.ts` (M1–M3).
 - System roles cannot be deleted; custom roles assigned to any user cannot be deleted.
   Cloning copies grants into a new non-system role. Saving role permissions replaces the set.
   Per-user overrides replace all grants/denies; omitted keys revert to inheritance.
@@ -141,7 +148,9 @@ Form Builder has a definition sidebar and expandable field editor with type badg
 required/hidden markers, options editor, regex/min/max/length rules and field/value
 dependency controls. Category Manager has a recursive tree, root/child creation,
 detail editing and inline attribute add/edit/delete; its attribute-type menu is narrower
-than the API enum. Category detail editing exposes name, icon and HSN.
+than the API enum. Category detail editing exposes name, icon and HSN, and **Move under…**
+(`categories.edit`) picks a new parent from the full tree (minus itself and its sub-tree) or
+the top level.
 
 Roles has search, group expansion, granted-only filtering and unsaved draft state.
 Users has role selectors, shop-access and override dialogs and password reveal/reset

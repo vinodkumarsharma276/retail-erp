@@ -439,9 +439,19 @@ export async function identifyProductByWebSearch(args: {
   /** Why a first reading is in doubt, e.g. its category contradicts the HSN. */
   doubt?: string | null;
   model?: string;
-}): Promise<{ categoryPath: string | null; productType: string | null; note: string | null }> {
-  if (!config.ocr.openAiApiKey) return { categoryPath: null, productType: null, note: null };
-  if (!args.categoryPaths.length) return { categoryPath: null, productType: null, note: null };
+}): Promise<{
+  categoryPath: string | null;
+  productType: string | null;
+  /**
+   * When no listed path fits: the top-level family on the list that would
+   * hold this product, so a new category is filed under it instead of
+   * becoming a family of its own ("Deep Freezer" under "Refrigerator").
+   */
+  family: string | null;
+  note: string | null;
+}> {
+  if (!config.ocr.openAiApiKey) return { categoryPath: null, productType: null, family: null, note: null };
+  if (!args.categoryPaths.length) return { categoryPath: null, productType: null, family: null, note: null };
 
   const searchModel = args.model || 'gpt-4o';
   const descriptor = [args.brand, args.modelNumber].filter(Boolean).join(' ') || args.rawName;
@@ -453,8 +463,9 @@ export async function identifyProductByWebSearch(args: {
     'When an HSN code is given, it is the GST tariff code the supplier printed on the bill; its first four digits (8418 refrigerators and freezers, 8518 speakers, 8516 irons/ovens/kettles, 8421 water purifiers, 8504 inverters/UPS…) are strong evidence of what the product is. Use it together with the search.',
     'Work out what the product IS — a sound bar, a refrigerator, a washing machine — from the search results.',
     'Then return ONLY a JSON object, no prose and no markdown:',
-    '  {"product_type": "<what it is, in plain words>", "category_path": "<one path copied EXACTLY from the allowed list, or null>", "note": "<one short sentence on what you found, or null>"}',
+    '  {"product_type": "<what it is, in plain words>", "category_path": "<one path copied EXACTLY from the allowed list, or null>", "family": "<the top-level entry from the allowed list this product belongs under, or null>", "note": "<one short sentence on what you found, or null>"}',
     'Copy "category_path" character for character from the allowed list, separators included. If the search tells you what the product is but no listed category could hold it, give "product_type" and set "category_path" to null.',
+    '"family" matters whenever "category_path" is null: it is the existing top-level family that would hold this product, so a new category can be filed under it rather than started beside it. A deep freezer belongs under the list\'s refrigeration family, a desert cooler under its cooler family, a gaming laptop under its laptop family. Copy the family name from the list exactly, and use null only when no family on the list genuinely contains the product.',
     'The moment the search tells you what the product is, that belongs in "product_type", and the matching entry from the list belongs in "category_path". "note" is a remark for a person to read — it is NOT where the answer goes. Writing "Identified as a Whirlpool 200 L Single Door Refrigerator" in "note" while leaving both fields null is the one wrong way to answer: you found it, so say so in the fields.',
     'If the search settles nothing, return {"product_type": null, "category_path": null, "note": "<why>"}. Saying so is a perfectly good answer; an invented one is not.',
   ].join('\n');
@@ -497,15 +508,16 @@ export async function identifyProductByWebSearch(args: {
     if (!response.ok) {
       const body = await response.text().catch(() => '');
       console.warn(`[ocr] Product identification failed (${response.status}): ${body.slice(0, 200)}`);
-      return { categoryPath: null, productType: null, note: null };
+      return { categoryPath: null, productType: null, family: null, note: null };
     }
 
     const text = extractOutputText(await response.json()).trim();
     const match = text.match(/\{[\s\S]*\}/);
-    if (!match) return { categoryPath: null, productType: null, note: null };
+    if (!match) return { categoryPath: null, productType: null, family: null, note: null };
     const parsed = JSON.parse(match[0]) as {
       product_type?: string | null;
       category_path?: string | null;
+      family?: string | null;
       note?: string | null;
     };
 
@@ -518,10 +530,11 @@ export async function identifyProductByWebSearch(args: {
     return {
       categoryPath,
       productType: parsed.product_type?.trim() || null,
+      family: parsed.family?.trim() || null,
       note: parsed.note?.trim() || null,
     };
   } catch (error) {
     console.warn('[ocr] Product identification error:', error);
-    return { categoryPath: null, productType: null, note: null };
+    return { categoryPath: null, productType: null, family: null, note: null };
   }
 }

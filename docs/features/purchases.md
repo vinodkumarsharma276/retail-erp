@@ -74,7 +74,12 @@ the business/data source of truth.
 5. `/purchases/import`: upload/read a sheet — it is **saved at once** and the address becomes
    `/purchases/import/:draftId`, so a refresh or a later visit resumes the same step (identify
    or review) with every answer; **Purchases › Under review** lists each waiting invoice
-   (opens its review on that invoice) and one card per sheet (continue / discard). Map when
+   (opens its review on that invoice) and one card per sheet (continue / discard). If that
+   save fails, the page says so and **tries again** — from the warning's **Try again**, and on
+   its own before the next check or import — so importing one invoice also keeps the rest
+   (2026-12-04: a sheet read while `purchase_import_drafts` was missing was never saved and was
+   lost on leaving the page). Re-uploading a sheet is safe: invoices already on file show as
+   `recorded`, not pending. Map when
    needed, identify items (unfinished items
    no longer block the step; **Check the invoices** sits above and below the table), then
    review — the whole sheet, or one invoice via its heading's **Review & import** (the review
@@ -233,6 +238,58 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   web cannot settle stays flagged ("Please check" + reason) at confidence 0.5, which stops it
   being re-asked on later imports. A person's choice is never checked. Category HSN codes are
   patchy (e.g. Almirah blank vs Furniture 9403), so filling them in sharpens the check.
+- **A category borrowed from a sibling name (2026-12-03).** Stored answers are keyed on the
+  whole item name, so "LG LED 32LR573B6LB" is a name never seen before although "…B6LA" was
+  settled weeks ago — and with the model unreachable (no key, no credit, a failed request) it
+  arrived with no category at all.
+  [similar-items](../../apps/api/src/modules/purchases/similar-items.ts) reads each name as
+  words (the make and what the thing is; single letters kept, so W/M and A/C survive) and
+  codes (anything with a digit), and offers the nearest earlier decision: the same words in
+  any order, then most of the words (Dice ≥ 0.75), then the same leading make-and-type pair
+  ("ALMIRAH TRIVENI" ≡ "TRIVENI ALMIRAH"), then a shared model-code family (four characters,
+  three of them letters). A category since switched off is not offered. It fills a category the
+  model had none for, and argues with one the model gave only when the words are identical and
+  a person chose it; the brand travels when the name says it or when every word matches ("SAM
+  REF-…" is Samsung twice). Nothing is stored: it shows as "Same as a similar item" at
+  confidence 0.5, so it stays on the "worth checking" list and becomes a decision only when
+  kept. `fromSimilar` counts them in the classify response, and such answers are not sent for a
+  paid web lookup. Tests: unit `similar-items.test.ts` (S, T, U, V).
+- **Where a new category is filed (2026-12-03).** A proposed category used to be offered as a
+  bare top-level name, because the parent the model named was looked up only among top-level
+  categories and the web-search path proposed its product type with no parent at all — so
+  "Deep Freezer", "Desert Air Cooler" and "Gaming Laptop" each started a family beside
+  Refrigerator, Air Cooler and Laptop.
+  [category-placement](../../apps/api/src/modules/purchases/category-placement.ts) now resolves
+  every proposal against the shop's own tree before anything is proposed, in this order: an
+  exact path or leaf name is that category; a category whose name appears as **whole words**
+  inside the proposal is too, longest match winning, so "Juicer Mixer Grinder" reuses Mixer
+  Grinder and "Dry Iron" reuses Iron while "Ironing Board" does not; otherwise the new name is
+  proposed under the deepest existing family that holds it — the longest matching path prefix,
+  else the parent the classifier named resolved **at any depth** by path or plain name, else
+  top level. A parent that does not exist is dropped rather than invented, and a category is
+  never filed under one of the same name. `suggestedCategory.parentName` therefore carries a
+  whole path ("Refrigerator", "Small Appliances > Iron"). The web lookup is asked for the
+  product's `family` as well as its type, which becomes that parent. Approving a new category
+  also saves the items filed under it through `saveCorrections`, so those names cost no tokens
+  on the next import. Tests: unit `category-placement.test.ts` (W, X, Y).
+  *Not fixed by this:* a proposal the user leaves unapproved is still not stored, since
+  `import_item_classifications` has no column for a pending suggestion.
+- **The same product under another name (2026-12-06).** Every rule above compares spellings, so
+  none of them could see that an "Almirah" is the shop's "Wardrobe" — the name is not repeated
+  and neither contains the other. That is how the duplicate was created in the first place.
+  Placement now checks `canonicalCategoryName` from
+  [category-names.ts](../../packages/shared-utils/src/category-names.ts) before the containment
+  rule, and the containment rule puts both sides through it too, so "Steel Almirah" also finds
+  Wardrobe. Matching is two-way: whichever of the two names the tenant holds is the one reused.
+  The classifier's prompt additionally lists each category's other names ("also called Almirah,
+  Cupboard"), so the model reaches for the existing one first. A proposed name it does not know
+  is left alone rather than forced, and an acronym keeps its capitals (OTG, not Otg) from an
+  explicit list, because shape alone cannot tell initials from a model shouting "DEEP freezer".
+  Tests: unit `category-synonyms.test.ts`.
+  *Not fixed by this:* only listed synonyms are caught, so an unfamiliar pair still produces a
+  duplicate until the word is added to `CATEGORY_ALIASES`.
+  The categories already fragmented before this landed were merged as a data cleanup; see
+  [products](products.md) for the scripts and what they did.
 - Review step invoices carry a status-coloured left rail (ready / problems / already recorded)
   through their item card, with a gap after an open invoice; the Identify step heads each
   invoice with a tinted band, receipt icon and boxed invoice number.
@@ -268,6 +325,11 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
   [service](../../apps/api/src/modules/purchases/purchases.service.ts),
   [validation](../../apps/api/src/modules/purchases/purchases.validation.ts),
   [import](../../apps/api/src/modules/purchases/purchases.import.ts),
+  [item classifier](../../apps/api/src/modules/purchases/item-classifier.ts),
+  [sibling names](../../apps/api/src/modules/purchases/similar-items.ts),
+  [category placement](../../apps/api/src/modules/purchases/category-placement.ts),
+  [category synonyms](../../packages/shared-utils/src/category-names.ts)
+  and [their tests](../../apps/api/tests/unit/category-synonyms.test.ts),
   [numbering](../../apps/api/src/modules/purchases/unbilled-series.ts).
 - Web [pages](../../apps/web/src/pages/purchases),
   [hook](../../apps/web/src/hooks/usePurchases.ts),
@@ -280,7 +342,15 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
 
 ## Verification and acceptance
 
-Source inspection only; no test/build/runtime commands executed. Existing unit tests include
+2026-12-06 (category synonyms): `npx vitest run tests/unit` — 24 files, 304 tests passed,
+including the new `category-synonyms.test.ts` and the existing `category-placement.test.ts`.
+`npx tsc --noEmit` in apps/api: 0 errors; `npm run build --workspace=apps/web` passed. Against
+the development database, `check-category-synonyms.ts` reused all 22 probe spellings (Almirah,
+Fridge, Mixie, Silai Machine, Chest Freezer, TWS …) onto existing categories and still proposed
+Pressure Cooker, OTG and Air Fryer as new. The classifier itself was not re-run against a sheet
+in this pass, so the prompt's "also called" line is verified by inspection only.
+
+Earlier: source inspection only; no test/build/runtime commands executed. Existing unit tests include
 [purchase sheets](../../apps/api/tests/unit/purchase-sheet.test.ts),
 [Tally register](../../apps/api/tests/unit/tally-purchase-register.test.ts),
 [unbilled sheets](../../apps/api/tests/unit/unbilled-sheet.test.ts) and

@@ -2,11 +2,11 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCanCheck } from '../../hooks/usePermission';
 import {
-  
-  
   ShoppingCart,
   ArrowRightLeft,
+  FolderInput,
   Loader2 } from 'lucide-react';
+import { RefileModelDialog } from '../../components/RefileModelDialog';
 import { useDebounce } from '../../hooks/useDebounce';
 import { DataTable } from '../../components/DataTable';
 import type { Column } from '../../components/DataTable';
@@ -14,6 +14,8 @@ import {
   useProductsQuery,
   useProductsGroupedQuery,
   useCategoryTreeQuery,
+  useProductCategoryCountsQuery,
+  useCategoryFamilyAttributesQuery,
   type ProductGroupRow,
 } from '../../hooks/useProducts';
 import { useShopStore, isAllShops } from '../../stores/shop-store';
@@ -42,17 +44,30 @@ import type { Product, ProductCategory } from '@retailerp/shared-types';
 
 const PAGE_SIZE = 20;
 
+/** Picker value for every category at once; no value means "open on the first with stock". */
+const ALL_CATEGORIES = 'all';
+
+/** Specification columns shown before the rest wait in the column picker. */
+const SPEC_COLUMNS_SHOWN = 4;
+
+/** Category details that are not a column: the brand has its own, IMEIs are per unit. */
+const NOT_SPEC_COLUMNS = new Set(['brand', 'imeiNumbers']);
+const NOT_SPEC_TYPES = new Set(['file', 'hidden']);
+
 export function ProductListPage() {
   const navigate = useNavigate();
   const can = useCanCheck();
   const canSell = ['sales.create_full_payment', 'sales.create_partial_with_promise', 'sales.create_self_finance', 'sales.create_company_finance'].some(can);
   const canTransfer = can('transfers.initiate');
   const canSeeCost = can('products.view_dp');
+  const canEdit = can('products.edit');
   const [searchParams, setSearchParams] = useSearchParams();
+  /** The model line whose category is being changed. */
+  const [refiling, setRefiling] = useState<ProductGroupRow | null>(null);
 
   // ------ Filters state (URL search params) ------
   const page = Number(searchParams.get('page')) || 1;
-  const rootCategoryId = searchParams.get('rootCategoryId') || '';
+  const chosenRootCategoryId = searchParams.get('rootCategoryId') || '';
   const subCategoryId = searchParams.get('subCategoryId') || '';
   const statusFilter = searchParams.get('statusFilter') || '';
   const searchText = searchParams.get('searchText') || '';
@@ -82,6 +97,46 @@ export function ProductListPage() {
   const currentShopId = useShopStore((s) => s.currentShopId);
   const allShopsMode = isAllShops(currentShopId);
   const rootCategories = categoryTree ?? [];
+
+  // How many units sit in each category, counting everything under it, so
+  // the list opens on the first category that has stock rather than on a
+  // mix of every category at once.
+  const countsQuery = useProductCategoryCountsQuery(statusFilter || undefined);
+  const unitsUnder = useMemo(() => {
+    const counts = countsQuery.data ?? {};
+    const totals = new Map<string, number>();
+    const walk = (node: ProductCategory): number => {
+      const total =
+        (counts[node.id] ?? 0) + (node.children ?? []).reduce((sum, child) => sum + walk(child), 0);
+      totals.set(node.id, total);
+      return total;
+    };
+    for (const root of categoryTree ?? []) walk(root);
+    return totals;
+  }, [countsQuery.data, categoryTree]);
+  const firstStockedRoot = rootCategories.find((c) => (unitsUnder.get(c.id) ?? 0) > 0)?.id ?? '';
+  const defaultsReady = !!categoryTree && countsQuery.isFetched;
+  const rootCategoryId =
+    chosenRootCategoryId === ALL_CATEGORIES ? '' : chosenRootCategoryId || firstStockedRoot;
+
+  /** "TV › LED TV": a sub-type on its own reads like a family of its own. */
+  const categoryPaths = useMemo(() => {
+    const paths = new Map<string, string>();
+    const walk = (nodes: ProductCategory[], prefix: string) => {
+      for (const node of nodes) {
+        const path = prefix ? `${prefix} › ${node.name}` : node.name;
+        paths.set(node.id, path);
+        walk(node.children ?? [], path);
+      }
+    };
+    walk(categoryTree ?? [], '');
+    return paths;
+  }, [categoryTree]);
+  const withCount = (category: ProductCategory) => {
+    const units = unitsUnder.get(category.id) ?? 0;
+    return units > 0 ? `${category.name} (${units})` : category.name;
+  };
+
   const subCategories: ProductCategory[] = useMemo(() => {
     if (!rootCategoryId || !categoryTree) return [];
     const root = categoryTree.find((c) => c.id === rootCategoryId);
@@ -92,6 +147,25 @@ export function ProductListPage() {
   const activeCategoryId = subCategoryId || rootCategoryId || undefined;
 
   // Grouped products query — one row per (shop, category, brand, model, status).
+  // The chosen category's own details become columns: the first few on
+  // screen, the rest in the column picker.
+  const familyAttributesQuery = useCategoryFamilyAttributesQuery(activeCategoryId);
+  const specColumns: Column<ProductGroupRow>[] = (familyAttributesQuery.data ?? [])
+    .filter((a) => !NOT_SPEC_COLUMNS.has(a.attributeName) && !NOT_SPEC_TYPES.has(a.attributeType))
+    .map((attribute, index) => ({
+      key: `spec:${attribute.attributeName}`,
+      header: attribute.attributeLabel,
+      defaultHidden: index >= SPEC_COLUMNS_SHOWN,
+      hideOnMobile: true,
+      sortable: true,
+      sortAccessor: (g: ProductGroupRow) => g.specs?.[attribute.attributeName] ?? '',
+      render: (g: ProductGroupRow) => {
+        const value = g.specs?.[attribute.attributeName];
+        return value ? value : <span className="text-muted-foreground">-</span>;
+      },
+      exportValue: (g: ProductGroupRow) => g.specs?.[attribute.attributeName] ?? '',
+    }));
+
   const groupedQuery = useProductsGroupedQuery({
     page,
     pageSize: PAGE_SIZE,
@@ -100,7 +174,7 @@ export function ProductListPage() {
     search: debouncedSearch.length >= 3 ? debouncedSearch : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
-  });
+  }, chosenRootCategoryId !== '' || defaultsReady);
 
   const groups = groupedQuery.data?.data ?? [];
   const pagination = groupedQuery.data?.pagination;
@@ -120,7 +194,7 @@ export function ProductListPage() {
 
   // ------ Clear filters ------
   const hasFilters =
-    rootCategoryId || statusFilter || searchText || dateFrom || dateTo;
+    chosenRootCategoryId || statusFilter || searchText || dateFrom || dateTo;
   const clearFilters = () => {
     setSearchParams({}, { replace: true });
   };
@@ -137,7 +211,7 @@ export function ProductListPage() {
         : 'custom';
 
   const activeFilterCount = [
-    !!rootCategoryId || !!subCategoryId,
+    !!chosenRootCategoryId || !!subCategoryId,
     !!statusFilter,
     !!dateFrom || !!dateTo,
   ].filter(Boolean).length;
@@ -210,10 +284,17 @@ export function ProductListPage() {
       header: 'Category',
       className: 'text-muted-foreground',
       render: (g) =>
-        g.category?.name ?? findCategoryName(categoryTree ?? [], g.categoryId) ?? '-',
+        categoryPaths.get(g.categoryId)
+        ?? g.category?.name
+        ?? findCategoryName(categoryTree ?? [], g.categoryId)
+        ?? '-',
       exportValue: (g) =>
-        g.category?.name ?? findCategoryName(categoryTree ?? [], g.categoryId) ?? '',
+        categoryPaths.get(g.categoryId)
+        ?? g.category?.name
+        ?? findCategoryName(categoryTree ?? [], g.categoryId)
+        ?? '',
     },
+    ...specColumns,
     {
       key: 'quantity',
       header: 'Quantity',
@@ -265,12 +346,20 @@ export function ProductListPage() {
       exportable: false,
       resizable: false,
       render: (g) =>
-        g.status === ProductStatus.IN_STOCK && (canSell || canTransfer) ? (
+        (g.status === ProductStatus.IN_STOCK && (canSell || canTransfer)) || canEdit ? (
           <span onClick={(e) => e.stopPropagation()}>
             <DropdownMenu>
               <DropdownMenuIconTrigger label="Product actions" />
               <DropdownMenuContent>
-                {canSell && (
+                {canEdit && (
+                  <DropdownMenuItem
+                    icon={<FolderInput className="h-3.5 w-3.5" />}
+                    onClick={() => setRefiling(g)}
+                  >
+                    Change category
+                  </DropdownMenuItem>
+                )}
+                {g.status === ProductStatus.IN_STOCK && canSell && (
                   <DropdownMenuItem
                     icon={<ShoppingCart className="h-3.5 w-3.5" />}
                     disabled={allShopsMode}
@@ -288,7 +377,7 @@ export function ProductListPage() {
                     Sell this model
                   </DropdownMenuItem>
                 )}
-                {canTransfer && (
+                {g.status === ProductStatus.IN_STOCK && canTransfer && (
                   <DropdownMenuItem
                     icon={<ArrowRightLeft className="h-3.5 w-3.5" />}
                     disabled={allShopsMode}
@@ -381,13 +470,13 @@ export function ProductListPage() {
       >
         <FilterField label="Category">
           <Select
-            value={rootCategoryId}
+            value={rootCategoryId || ALL_CATEGORIES}
             onChange={(e) => handleRootCategoryChange(e.target.value)}
           >
-            <option value="">All categories</option>
+            <option value={ALL_CATEGORIES}>All categories</option>
             {rootCategories.map((cat) => (
               <option key={cat.id} value={cat.id}>
-                {cat.name}
+                {withCount(cat)}
               </option>
             ))}
           </Select>
@@ -402,7 +491,7 @@ export function ProductListPage() {
               <option value="">All subcategories</option>
               {subCategories.map((cat) => (
                 <option key={cat.id} value={cat.id}>
-                  {cat.name}
+                  {withCount(cat)}
                 </option>
               ))}
             </Select>
@@ -461,6 +550,16 @@ export function ProductListPage() {
           ),
         }}
       />
+
+      {refiling && (
+        <RefileModelDialog
+          brand={refiling.brand}
+          modelNumber={refiling.modelNumber}
+          categoryId={refiling.categoryId}
+          categoryLabel={categoryPaths.get(refiling.categoryId) ?? refiling.category?.name ?? 'its category'}
+          onClose={() => setRefiling(null)}
+        />
+      )}
 
       {/* Serial picker dialog (Sell / Transfer from a grouped row) */}
       {pickerState && (
@@ -523,6 +622,7 @@ function ExpandedGroupUnits({
   const canTransfer = can('transfers.initiate');
   const canSeeCost = can('products.view_dp');
   const canSeeSupplier = can('products.view_distributor');
+  const canEdit = can('products.edit');
   const q = useProductsQuery({
     page: 1,
     pageSize: 200,
@@ -597,6 +697,14 @@ function ExpandedGroupUnits({
                     className="rounded-md border px-2 py-0.5 text-xs hover:bg-accent"
                   >
                     View
+                  </button>
+                  )}
+                  {canEdit && (
+                  <button
+                    onClick={() => navigate(`/products/${u.id}/edit`)}
+                    className="rounded-md border px-2 py-0.5 text-xs hover:bg-accent"
+                  >
+                    Edit
                   </button>
                   )}
                   {inStock && (

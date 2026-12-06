@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { productsService } from './products.service.js';
+import { productsService, RefileError } from './products.service.js';
+import { prisma } from '../../config/database.js';
 import { productEnrichService } from './products.enrich.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
@@ -160,6 +161,48 @@ export const productsController = {
     }
   },
 
+  async refileModel(
+    request: FastifyRequest<{
+      Body: { fromCategoryId: string; toCategoryId: string; brand: string; modelNumber: string };
+    }>,
+    reply: FastifyReply,
+  ) {
+    try {
+      const userId = request.currentUser!.userId;
+      // Every shop the person works in, not only the one on screen: one
+      // model is one kind of goods wherever it sits.
+      const shops = await prisma.userShop.findMany({
+        where: { userId, shop: { isActive: true } },
+        select: { shopId: true },
+      });
+      const result = await productsService.refileModel(shops.map((s) => s.shopId), request.body, userId);
+      return sendSuccess(reply, result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to change the category';
+      if (error instanceof RefileError) {
+        return sendError(reply, message, message === 'Category not found' ? 404 : 400);
+      }
+      return sendError(reply, message, 500);
+    }
+  },
+
+  async categoryCounts(
+    request: FastifyRequest<{ Querystring: { status?: string } }>,
+    reply: FastifyReply,
+  ) {
+    try {
+      const { shopId, shopIds, allShops } = request.shopFilter!;
+      const counts = await productsService.countByCategory(
+        { shopId, shopIds: allShops ? shopIds : undefined },
+        request.query.status || undefined,
+      );
+      return sendSuccess(reply, counts);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to count products';
+      return sendError(reply, message, 500);
+    }
+  },
+
   async update(
     request: FastifyRequest<{
       Params: { id: string };
@@ -184,7 +227,7 @@ export const productsController = {
     reply: FastifyReply,
   ) {
     try {
-      const updated = await productsService.update(request.params.id, request.body);
+      const updated = await productsService.update(request.params.id, request.body, request.currentUser?.userId);
       if (!updated) {
         return sendError(reply, 'Product not found', 404);
       }
