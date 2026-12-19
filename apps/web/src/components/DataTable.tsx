@@ -42,6 +42,12 @@ export interface Column<T> {
    * only way to act on it. Shown ticked and fixed in the column picker.
    */
   alwaysVisible?: boolean;
+  /**
+   * Start hidden: offered in the column picker, shown only once the viewer
+   * turns it on. For tables with more columns than fit, such as a category's
+   * full list of specifications.
+   */
+  defaultHidden?: boolean;
   /** Stop this column being dragged wider or narrower. */
   resizable?: boolean;
   /**
@@ -246,12 +252,15 @@ export function DataTable<T>({
 
   const canCustomise = Boolean(tableId);
   const hidden = useMemo(() => new Set(canCustomise ? prefs.hidden : []), [canCustomise, prefs.hidden]);
+  const shown = useMemo(() => new Set(canCustomise ? prefs.shown : []), [canCustomise, prefs.shown]);
+  const isVisible = useCallback(
+    (col: Column<T>) =>
+      Boolean(col.alwaysVisible) || (col.defaultHidden ? shown.has(col.key) : !hidden.has(col.key)),
+    [hidden, shown],
+  );
 
   /** Columns actually rendered, here and in the phone cards alike. */
-  const visibleColumns = useMemo(
-    () => columns.filter((col) => col.alwaysVisible || !hidden.has(col.key)),
-    [columns, hidden],
-  );
+  const visibleColumns = useMemo(() => columns.filter(isVisible), [columns, isVisible]);
 
   const mobileColumns = visibleColumns
     .filter((column) => !column.hideOnMobile)
@@ -424,10 +433,11 @@ export function DataTable<T>({
   const columnPickerItems = columns.map((col) => ({
     key: col.key,
     label: col.header || col.key,
-    visible: col.alwaysVisible || !hidden.has(col.key),
+    visible: isVisible(col),
     locked: col.alwaysVisible,
   }));
-  const customised = prefs.hidden.length > 0 || Object.keys(prefs.widths).length > 0;
+  const customised =
+    prefs.hidden.length > 0 || prefs.shown.length > 0 || Object.keys(prefs.widths).length > 0;
 
   // ------ Getting the table out as a file or on paper ------
   const [exporting, setExporting] = useState(false);
@@ -504,7 +514,7 @@ export function DataTable<T>({
           key: col.key,
           label: col.header || col.key,
           // Start from what is on screen: the usual want is this, as shown.
-          selected: col.alwaysVisible || !hidden.has(col.key),
+          selected: isVisible(col),
         }))}
         pageCount={sortedData.length}
         totalCount={exportConfig.totalCount}

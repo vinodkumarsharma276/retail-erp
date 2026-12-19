@@ -26,7 +26,21 @@ source of truth, including for future Flutter clients.
   different shops/statuses remain separate.
 - List filters search brand/model/serial case-insensitively. A full 15-digit search also
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
-  A non-leaf category filter includes its immediate children, not arbitrary descendants.
+  A category filter includes **every category under it at any depth** (by `path` prefix,
+  2026-12-04; before, only immediate children).
+- **The stock list opens on a category, not on everything** (2026-12-04, owner request). With
+  no category in the URL it picks the first top-level category (tree order) that holds stock,
+  from `GET /products/category-counts` (units per category id, shop-scoped, optional status);
+  "All categories" is an explicit choice (`rootCategoryId=all`). The pickers show unit counts
+  ("TV (12)") rolled up through sub-categories, and the Category column shows the full path
+  ("TV › LED TV") so a sub-type no longer reads as a family of its own.
+- With a category chosen, its details become columns: `GET /categories/:id/attributes
+  ?includeSubcategories=true` returns the attributes of the category and everything under it,
+  once per name. The first four are shown and the rest wait in the column picker (DataTable
+  `defaultHidden`, remembered per browser in `table-prefs`' `shown` list). Brand and IMEIs are
+  not columns. Each grouped row carries `specs`
+  ([products.specs](../../apps/api/src/modules/products/products.specs.ts)): the value its units
+  share, or the variants ("6 GB / 8 GB", then "+N more"). Tests: unit `product-specs.test.ts` (AA).
 - Direct creation validates category and required active category attributes, optional
   supplier (it must be **the product's shop's** supplier — suppliers are per shop since
   2026-11-15) and positive prices. Missing selling price falls back to MRP/cost
@@ -36,6 +50,32 @@ source of truth, including for future Flutter clients.
   transferred unit keeps who first sold it) and adjust
   warranty expiry from original creation date. Direct creation sets warranty from now.
   These are inventory-date calculations, not a promise of sale-date warranty commencement.
+- **A purchase's units are these product rows** (`Product.purchaseId`); there is no separate
+  purchase-line table. Correcting a unit (serial, IMEI, colour, model…) therefore changes what
+  its purchase shows, and the web re-reads purchases after a product save. Editing does not
+  touch the bill's totals, which stay as the supplier billed (2026-12-04). Edit is offered per
+  unit in the stock list's expanded rows, on the product page and on each purchase row
+  (`products.edit`); saving returns to wherever the edit was opened from. On edit an emptied
+  text/number field is sent as `null` and clears the value; a blank price is left unchanged.
+  The product detail response carries `purchase.invoiceNumber` for the "came on purchase"
+  note.
+- **Every edit is in the unit's history** (2026-12-04). A save that changes anything writes one
+  `edited` audit-trail row, in the same transaction, with who did it and one line per change
+  ("Serial number: none → SN123", "IMEI Numbers: … → …", "Category: Smartphone → Tablet");
+  a save that changes nothing writes nothing.
+  [products.changes](../../apps/api/src/modules/products/products.changes.ts) builds the lines.
+  Only the category's own attributes are compared, so bookkeeping keys (`needsReview`,
+  `mrpSuggestion`…) add no noise. History is visible with `products.audit_trail`, wider than
+  `products.view_dp` / `products.view_distributor`, so cost price, supplier and notes are
+  recorded as "changed" without values. Tests: unit `product-changes.test.ts` (Z).
+- **Re-filing a whole model** (2026-12-04): the stock list's row menu has **Change category**
+  (`products.edit`), calling `POST /products/refile-model { fromCategoryId, toCategoryId, brand,
+  modelNumber }`. Every unit of that brand + model (case-insensitive) in that category moves —
+  any status, in every active shop the person is assigned to — with one `edited` history row
+  each, and `import_item_classifications` rows for the same brand/model/category are pointed
+  at the new category as `decidedBy: 'user'`, so the next purchase sheet files it there.
+  Attributes filled for the old category stay on the unit. Tests: integration
+  `category-move.test.ts` (M2, M4, M5).
 - `can-sell` currently means only `status === 'in_stock'`; it is not sale validation,
   customer approval or stock reservation.
 - Enrichment fills blank researchable specifications only, excludes per-unit identifiers,
@@ -55,6 +95,34 @@ source of truth, including for future Flutter clients.
   [brand-names.ts](../../packages/shared-utils/src/brand-names.ts) maps known variants
   (WHIRLPHOOL/WHIR → WHIRLPOOL, SAM → SAMSUNG…, list agreed with the owner 2026-11-13).
   Product brands keep what was typed; the catalog and lookups match through the alias key.
+- **A product type under another name is the same type** (2026-12-06): `CATEGORY_ALIASES` in
+  [category-names.ts](../../packages/shared-utils/src/category-names.ts) does for types what
+  `BRAND_ALIASES` does for makes — Almirah ↔ Wardrobe, Fridge ↔ Refrigerator, Mixie ↔ Mixer
+  Grinder, Silai Machine ↔ Sewing Machine. Matching is two-way, so whichever of the two names
+  a tenant happens to use is the one reused. The list is deliberately short: a duplicate
+  category is visible and can be merged, while a wrong synonym files two different products in
+  one place unnoticed, so near-misses (OTG vs microwave, earphones vs earbuds, immersion rod vs
+  geyser) are excluded and asserted as separate in tests.
+- Category attributes are the **specification** of a type, never its brand, model number,
+  serial number or colour: those four are columns on every `Product` and appear on the form
+  whatever the category. A `brand` attribute only duplicates the column, which is why
+  `DynamicAttributeFields` shows "No additional fields for this category" when `brand` is all a
+  category has. Attributes added for imported types are **not required**, because a purchase
+  register often does not state them and a required field would block the import or force a
+  guess.
+
+### Keeping the taxonomy in one row per type
+
+Importing purchase registers creates a category whenever the classifier finds no existing one
+that fits, so a tenant's tree drifts: one product type ends up filed in several places and no
+report over it adds up. Three one-off scripts maintain it; each takes a tenant slug, prints its
+plan, changes nothing without `--apply`, and is safe to re-run.
+
+| Script | What it does |
+|---|---|
+| [merge-duplicate-categories.ts](../../apps/api/prisma/seed/merge-duplicate-categories.ts) | Folds a named set of duplicates into one survivor: repoints products, `import_item_classifications` and `distributor_categories`, then deletes the loser. Renames rather than recreates where it can, so ids and the answers pointing at them survive. Re-parenting goes through `categoriesService.update`, which is what keeps `level`, `path` and the parent's `isLeaf` in step. |
+| [category-attributes.ts](../../apps/api/prisma/seed/category-attributes.ts) | Adds the specification fields a type was missing, skipping any attribute already on it. |
+| [check-category-synonyms.ts](../../apps/api/prisma/seed/check-category-synonyms.ts) | Read-only. Reports any two categories that now read as the same type, and how a supplier's wording would be placed. Worth running after an import. |
 
 ## Access, tenancy, and shop scope
 
@@ -172,8 +240,33 @@ caching are open; offline writes/background synchronization are not implemented 
   [lookup hooks](../../apps/web/src/hooks/useLookup.ts),
   [one-off backfill](../../apps/api/prisma/seed/build-brand-catalog.ts),
   [unit tests](../../apps/api/tests/unit/brand-names.test.ts).
+- Taxonomy upkeep: [category synonyms](../../packages/shared-utils/src/category-names.ts),
+  [merge duplicates](../../apps/api/prisma/seed/merge-duplicate-categories.ts),
+  [category attributes](../../apps/api/prisma/seed/category-attributes.ts),
+  [synonym check](../../apps/api/prisma/seed/check-category-synonyms.ts),
+  [sibling-clash tests](../../apps/api/tests/unit/category-duplicates.test.ts). The synonym
+  layer is applied in purchases' [category placement](../../apps/api/src/modules/purchases/category-placement.ts)
+  and covered by [its tests](../../apps/api/tests/unit/category-synonyms.test.ts).
 
 ## Verification and acceptance
+
+2026-12-06 (taxonomy): `npx vitest run tests/unit` — 24 files, 304 tests passed, including the
+new `category-synonyms.test.ts` (two-way matching, synonyms carrying extra words, near-misses
+kept separate, acronyms left in capitals) and the existing `category-placement.test.ts`, which
+caught an acronym rule that turned "DEEP freezer" into "DEEP Freezer". `npx tsc --noEmit` in
+apps/api: 0 errors. `npm run build --workspace=apps/web` passed.
+
+Run against the development database for the main tenant: duplicates folded 63 categories to 55
+and 38 top-level to 29, with no orphaned products or classifications and 1,013 stored
+classifications intact; Star Electronics 34 to 33. Re-running either script then reported
+nothing to change. 71 specification fields were added over 25 categories, taking the leaf
+categories that show "No additional fields" from 45 to 5 — the 5 being the invoice lines that
+are not product types. `check-category-synonyms.ts` reports no remaining same-meaning pair in
+either tenant, reuses all 22 probe spellings and still proposes Pressure Cooker, OTG and Air
+Fryer as new.
+
+Not verified: the attribute sets were not exercised through the Add Product form in a browser,
+and no product has yet been saved with one of the new fields.
 
 2026-11-13 (catalog): `npm run test --workspace=apps/api` — 25 files, 352 tests passed,
 including unit `brand-names.test.ts` (aliases, several-make cells, W/M kept whole, catalog
@@ -201,6 +294,21 @@ refusing sale/transfer; purchase-date filters excluding unlinked stock.
   API-prefix-specific: the product rule does not automatically protect nested product costs
   returned from other modules.
 - Not all detail actions share the grouped list's All Shops write guard. Flutter is absent.
+- Five categories came off invoice lines and are not product types the shop stocks — Scissors,
+  Handbag, Dinner Set, Security Kit, Information Technology Software. They hold no products and
+  are deliberately left alone, awaiting an owner decision to remove them; they are the only
+  leaf categories still asking for nothing.
+- **Open owner decision:** whether `Small Appliances` stays a family or its sub-types are
+  promoted. The taxonomy is currently mixed depth — some types two levels down, others one.
+  The alternative put to the owner was departments that match how the shop reports (Kitchen,
+  Cooling, Laundry, Audio, Computing, Power). Nothing was changed pending that answer.
+- The specification fields for thin categories (Earbuds, Microphone, Water Jug, Home Theatre —
+  two or three stored item names each) are domain judgement rather than evidence from stock,
+  and the option lists are standard Indian sizes rather than this shop's. No attribute is
+  required yet; tighten in Category Manager once the data is reliably there.
+- Nothing stops a category's attributes drifting from what the sheet importer can fill: the
+  importer writes `dynamicAttributes` by attribute name, so renaming an attribute orphans the
+  values already stored under the old name.
 
 ## Decisions and review checkpoint
 
@@ -213,3 +321,11 @@ model) on the Customer Searching (web + phone), purchase and product forms; new 
 allowed and added when saved; misspelt register makes were merged and the entries corrected
 (`build-brand-catalog.ts --apply`: 1,296 entries, 259 spellings; catalog 253 brands and 1,024
 models for the main tenant). Ambiguous spellings (`LIV`, SAVITA, SUNITA, ASHU, SADI) were left.
+
+2026-12-06 (owner): duplicate product types are merged rather than left side by side, and the
+survivor keeps the clearer retail name (Air Cooler over Desert/Evaporative, Cooktop over
+Induction/Infrared, Water Dispenser over Water Cooler, Furniture › Wardrobe over Almirah);
+Deep Freezer belongs under Refrigerator. Synonyms are recognised so the merge does not have to
+be repeated after each import. Specification fields were taken from the shop's own supplier
+wording rather than from generic product knowledge, and left optional. Deleting the five
+non-product categories and the shape of `Small Appliances` are still open.

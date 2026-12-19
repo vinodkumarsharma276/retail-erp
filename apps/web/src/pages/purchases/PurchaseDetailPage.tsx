@@ -29,6 +29,24 @@ import type { PurchaseProduct, PurchasePayment } from '@retailerp/shared-types';
 import { usePermission } from '../../hooks/usePermission';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 
+/**
+ * What tells one unit from the next: its serial number and, for a handset,
+ * the IMEI numbers kept in its attributes.
+ */
+function unitMarks(product: PurchaseProduct): string[] {
+  const marks: string[] = [];
+  const serial = String(product.serialNumber ?? '').trim();
+  if (serial) marks.push(serial);
+  const imeis = (product.dynamicAttributes ?? {}).imeiNumbers;
+  if (Array.isArray(imeis)) {
+    for (const value of imeis) {
+      const imei = String(value ?? '').trim();
+      if (imei && !marks.includes(imei)) marks.push(imei);
+    }
+  }
+  return marks;
+}
+
 // ---------------------------------------------------------------------------
 // Payment form values
 // ---------------------------------------------------------------------------
@@ -50,6 +68,9 @@ export function PurchaseDetailPage() {
   const canRecordPayment = usePermission('purchases.record_payment');
   const canEdit = usePermission('purchases.edit');
   const canDelete = usePermission('purchases.delete');
+  // The units on a purchase are the stock rows themselves, so correcting one
+  // (a serial, an IMEI) is a product edit.
+  const canEditUnit = usePermission('products.edit');
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -229,7 +250,7 @@ export function PurchaseDetailPage() {
                     Model
                   </th>
                   <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                    Serial Number
+                    Serial / IMEI
                   </th>
                   <th className="px-4 py-3 text-right font-medium text-muted-foreground">
                     MRP
@@ -243,6 +264,7 @@ export function PurchaseDetailPage() {
                   <th className="px-4 py-3 text-left font-medium text-muted-foreground">
                     Status
                   </th>
+                  {canEditUnit && <th className="px-4 py-3" aria-label="Actions" />}
                 </tr>
               </thead>
               <tbody>
@@ -256,8 +278,10 @@ export function PurchaseDetailPage() {
                     <td className="px-4 py-3 font-medium">{product.brand}</td>
                     <td className="px-4 py-3">{product.modelNumber}</td>
                     <td className="px-4 py-3">
-                      <span className="font-mono text-xs">
-                        {product.serialNumber ?? '-'}
+                      <span className="flex flex-col gap-0.5 font-mono text-xs">
+                        {unitMarks(product).length > 0
+                          ? unitMarks(product).map((mark) => <span key={mark}>{mark}</span>)
+                          : '-'}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -272,6 +296,20 @@ export function PurchaseDetailPage() {
                     <td className="px-4 py-3">
                       <StatusBadge status={(product as any).status ?? 'in_stock'} />
                     </td>
+                    {canEditUnit && (
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/products/${product.id}/edit`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium hover:bg-accent"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

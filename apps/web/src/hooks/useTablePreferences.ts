@@ -15,11 +15,13 @@ import { useCallback, useEffect, useState } from 'react';
 export interface TablePreferences {
   /** Column keys the viewer has turned off. */
   hidden: string[];
+  /** Columns that start hidden (`defaultHidden`) which the viewer turned on. */
+  shown: string[];
   /** Column key → pixel width, for the ones they have dragged. */
   widths: Record<string, number>;
 }
 
-const EMPTY: TablePreferences = { hidden: [], widths: {} };
+const EMPTY: TablePreferences = { hidden: [], shown: [], widths: {} };
 
 const storageKey = (tableId: string) => `table-prefs:${tableId}`;
 
@@ -30,6 +32,7 @@ function read(tableId: string): TablePreferences {
     const parsed = JSON.parse(raw) as Partial<TablePreferences>;
     return {
       hidden: Array.isArray(parsed.hidden) ? parsed.hidden.filter((k) => typeof k === 'string') : [],
+      shown: Array.isArray(parsed.shown) ? parsed.shown.filter((k) => typeof k === 'string') : [],
       widths:
         parsed.widths && typeof parsed.widths === 'object'
           ? Object.fromEntries(
@@ -49,7 +52,7 @@ function read(tableId: string): TablePreferences {
 function write(tableId: string, prefs: TablePreferences) {
   try {
     // Nothing customised is worth no row in storage.
-    if (prefs.hidden.length === 0 && Object.keys(prefs.widths).length === 0) {
+    if (prefs.hidden.length === 0 && prefs.shown.length === 0 && Object.keys(prefs.widths).length === 0) {
       localStorage.removeItem(storageKey(tableId));
       return;
     }
@@ -90,6 +93,7 @@ export function useTablePreferences(tableId: string | undefined) {
       update((prev) => ({
         ...prev,
         hidden: visible ? prev.hidden.filter((k) => k !== key) : [...new Set([...prev.hidden, key])],
+        shown: visible ? [...new Set([...prev.shown, key])] : prev.shown.filter((k) => k !== key),
       })),
     [update],
   );

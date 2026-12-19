@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { categoriesService, DuplicateCategoryError } from './categories.service.js';
+import { categoriesService, DuplicateCategoryError, CategoryMoveError } from './categories.service.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
 export const categoriesController = {
@@ -88,6 +88,9 @@ export const categoriesController = {
       if (error instanceof DuplicateCategoryError) {
         return sendError(reply, message, 409);
       }
+      if (error instanceof CategoryMoveError) {
+        return sendError(reply, message, 400);
+      }
       if (message === 'Parent category not found') {
         return sendError(reply, message, 404);
       }
@@ -115,11 +118,14 @@ export const categoriesController = {
   },
 
   async getAttributes(
-    request: FastifyRequest<{ Params: { id: string } }>,
+    request: FastifyRequest<{ Params: { id: string }; Querystring: { includeSubcategories?: string } }>,
     reply: FastifyReply,
   ) {
     try {
-      const attributes = await categoriesService.getAttributes(request.params.id);
+      const attributes = await categoriesService.getAttributes(
+        request.params.id,
+        request.query.includeSubcategories === 'true',
+      );
       if (attributes === null) {
         return sendError(reply, 'Category not found', 404);
       }

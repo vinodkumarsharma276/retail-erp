@@ -1,6 +1,31 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { catalogService } from '../catalog/catalog.service.js';
+import { describeChanges } from './products.changes.js';
+import { summariseSpecs } from './products.specs.js';
+
+/** A re-file that cannot be made: same category, or one that does not exist. */
+export class RefileError extends Error {}
+
+/**
+ * A category and every category under it, at any depth.
+ *
+ * Choosing "TV" has to show the LED and OLED sets filed under it, and
+ * "Small Appliances" the steam presses filed under Iron. The stored path
+ * ("tv.led-tv") says what lies under what.
+ */
+async function categoryWithDescendants(categoryId: string): Promise<string[]> {
+  const category = await prisma.productCategory.findUnique({
+    where: { id: categoryId },
+    select: { id: true, path: true },
+  });
+  if (!category) return [categoryId];
+  const below = await prisma.productCategory.findMany({
+    where: { path: { startsWith: `${category.path}.` } },
+    select: { id: true },
+  });
+  return [category.id, ...below.map((c) => c.id)];
+}
 
 export const productsService = {
   /**
@@ -33,20 +58,7 @@ export const productsService = {
         : { shopId: scope.shopId };
 
     if (filters.categoryId) {
-      // Check if this is a root category (has children) — if so, filter by all child IDs
-      const category = await prisma.productCategory.findUnique({
-        where: { id: filters.categoryId },
-        select: { isLeaf: true },
-      });
-      if (category && !category.isLeaf) {
-        const children = await prisma.productCategory.findMany({
-          where: { parentId: filters.categoryId },
-          select: { id: true },
-        });
-        where.categoryId = { in: children.map((c) => c.id) };
-      } else {
-        where.categoryId = filters.categoryId;
-      }
+      where.categoryId = { in: await categoryWithDescendants(filters.categoryId) };
     }
 
     if (filters.status) {
@@ -145,19 +157,7 @@ export const productsService = {
         : { shopId: scope.shopId };
 
     if (filters.categoryId) {
-      const category = await prisma.productCategory.findUnique({
-        where: { id: filters.categoryId },
-        select: { isLeaf: true },
-      });
-      if (category && !category.isLeaf) {
-        const children = await prisma.productCategory.findMany({
-          where: { parentId: filters.categoryId },
-          select: { id: true },
-        });
-        where.categoryId = { in: children.map((c) => c.id) };
-      } else {
-        where.categoryId = filters.categoryId;
-      }
+      where.categoryId = { in: await categoryWithDescendants(filters.categoryId) };
     }
     if (filters.status) where.status = filters.status as any;
     if (filters.brand) where.brand = { contains: filters.brand, mode: 'insensitive' };
@@ -236,6 +236,7 @@ export const productsService = {
     const groupKey = (g: { shopId: string; categoryId: string; brand: string; modelNumber: string; status: string }) =>
       [g.shopId, g.categoryId, g.brand, g.modelNumber, g.status].join("|");
     const incomplete = new Map<string, { model: number; price: number; specs: number }>();
+    const specsByGroup = new Map<string, Array<Record<string, unknown>>>();
     if (pageSlice.length > 0) {
       const units = await prisma.product.findMany({
         where: {
@@ -275,6 +276,9 @@ export const productsService = {
         );
         if (!hasSpecs || missesRequired) entry.specs += 1;
         incomplete.set(key, entry);
+        const seen = specsByGroup.get(key) ?? [];
+        seen.push(attributes);
+        specsByGroup.set(key, seen);
       }
     }
 
@@ -288,6 +292,7 @@ export const productsService = {
       status: g.status,
       quantity: g._count._all,
       needsAttention: incomplete.get(groupKey(g)) ?? { model: 0, price: 0, specs: 0 },
+      specs: summariseSpecs(specsByGroup.get(groupKey(g)) ?? []),
       mrpMin: g._min.mrp,
       mrpMax: g._max.mrp,
       purchasePriceMin: g._min.purchasePrice,
@@ -297,6 +302,82 @@ export const productsService = {
     }));
 
     return { groups: rows, totalItems };
+  },
+
+  /**
+   * File every unit of one model under another category.
+   *
+   * An import can guess a model's category wrong; fixing it one unit at a
+   * time would take as many edits as units bought. Every unit of the model,
+   * whatever its status, in every shop the person works in, moves at once,
+   * each with a line in its history. The stored answer for the sheet names
+   * of that model is corrected too, so the next import files it right.
+   */
+  async refileModel(
+    shopIds: string[],
+    input: { fromCategoryId: string; toCategoryId: string; brand: string; modelNumber: string },
+    performedBy?: string | null,
+  ) {
+    if (input.fromCategoryId === input.toCategoryId) {
+      throw new RefileError('Choose a different category');
+    }
+    const [from, to] = await Promise.all([
+      prisma.productCategory.findUnique({ where: { id: input.fromCategoryId }, select: { id: true, name: true } }),
+      prisma.productCategory.findFirst({ where: { id: input.toCategoryId, isActive: true }, select: { id: true, name: true } }),
+    ]);
+    if (!to) throw new RefileError('Category not found');
+
+    const sameModel = {
+      categoryId: input.fromCategoryId,
+      brand: { equals: input.brand, mode: 'insensitive' as const },
+      modelNumber: { equals: input.modelNumber, mode: 'insensitive' as const },
+    };
+    const units = await prisma.product.findMany({
+      where: { ...sameModel, shopId: { in: shopIds } },
+      select: { id: true },
+    });
+    if (units.length === 0) return { moved: 0, remembered: 0 };
+
+    return prisma.$transaction(async (tx) => {
+      await tx.product.updateMany({
+        where: { id: { in: units.map((u) => u.id) } },
+        data: { categoryId: to.id },
+      });
+      const note = `Category: ${from?.name ?? 'unknown'} → ${to.name} (every unit of ${input.brand} ${input.modelNumber} re-filed together)`;
+      await tx.productAuditTrail.createMany({
+        data: units.map((unit) =>
+          tenantStamped<Prisma.ProductAuditTrailUncheckedCreateInput>({
+            productId: unit.id,
+            eventType: 'edited',
+            notes: note,
+            performedBy: performedBy ?? null,
+          }),
+        ),
+      });
+      const remembered = await tx.importItemClassification.updateMany({
+        where: sameModel,
+        data: { categoryId: to.id, decidedBy: 'user' },
+      });
+      return { moved: units.length, remembered: remembered.count };
+    });
+  },
+
+  /**
+   * How many units each category holds, for the list's category picker: it
+   * opens on the first category that has stock rather than on everything.
+   */
+  async countByCategory(scope: { shopId: string; shopIds?: string[] }, status?: string) {
+    const where: Prisma.ProductWhereInput =
+      scope.shopIds && scope.shopIds.length > 0
+        ? { shopId: { in: scope.shopIds } }
+        : { shopId: scope.shopId };
+    if (status) where.status = status as any;
+    const groups = await prisma.product.groupBy({
+      by: ['categoryId'],
+      where,
+      _count: { _all: true },
+    });
+    return Object.fromEntries(groups.map((g) => [g.categoryId, g._count._all]));
   },
 
   async globalSearch(
@@ -330,7 +411,7 @@ export const productsService = {
           select: { id: true, name: true, slug: true, path: true },
         },
         purchase: {
-          select: { id: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
+          select: { id: true, invoiceNumber: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
         },
         shop: {
           select: { id: true, name: true, code: true },
@@ -359,7 +440,7 @@ export const productsService = {
           select: { id: true, companyName: true, contactPerson: true },
         },
         purchase: {
-          select: { id: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
+          select: { id: true, invoiceNumber: true, invoiceDate: true, gstAmount: true, totalAmount: true, discountAmount: true },
         },
         creator: {
           select: { id: true, username: true, fullName: true },
@@ -499,7 +580,7 @@ export const productsService = {
     notes?: string | null;
     dynamicAttributes?: Record<string, unknown>;
     status?: string;
-  }) {
+  }, performedBy?: string | null) {
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) {
       return null;
@@ -557,14 +638,40 @@ export const productsService = {
       updateData.dynamicAttributes = data.dynamicAttributes as any;
     }
 
-    const updated = await prisma.product.update({
-      where: { id },
-      data: updateData as any,
-      include: {
-        category: {
-          select: { id: true, name: true, slug: true, path: true },
+    // The edit and the history line saying what it changed land together.
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.product.update({
+        where: { id },
+        data: updateData as any,
+        include: {
+          category: {
+            select: { id: true, name: true, slug: true, path: true },
+          },
         },
-      },
+      });
+
+      const categoryIds = [...new Set([existing.categoryId, saved.categoryId])];
+      const categories = await tx.productCategory.findMany({
+        where: { id: { in: categoryIds } },
+        select: { id: true, name: true, attributes: { select: { attributeName: true, attributeLabel: true } } },
+      });
+      const changes = describeChanges(existing, saved, {
+        categoryNames: new Map(categories.map((c) => [c.id, c.name])),
+        attributeLabels: new Map(
+          categories.flatMap((c) => c.attributes.map((a) => [a.attributeName, a.attributeLabel] as [string, string])),
+        ),
+      });
+      if (changes.length > 0) {
+        await tx.productAuditTrail.create({
+          data: tenantStamped<Prisma.ProductAuditTrailUncheckedCreateInput>({
+            productId: id,
+            eventType: 'edited',
+            notes: changes.join('\n'),
+            performedBy: performedBy ?? null,
+          }),
+        });
+      }
+      return saved;
     });
     await catalogService.learn([{ categoryId: updated.categoryId, brand: updated.brand, model: updated.modelNumber }]);
 

@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Leaf,
   FolderOpen,
+  FolderInput,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import {
@@ -162,7 +163,7 @@ export function CategoryManagerPage() {
           </div>
         ) : (
           <fieldset disabled={!canChange} className="min-w-0">
-            <CategoryDetail category={selectedCategory} />
+            <CategoryDetail key={selectedCategory.id} category={selectedCategory} tree={categories ?? []} canMove={can('categories.edit')} />
           </fieldset>
         )}
       </div>
@@ -379,8 +380,17 @@ function AddCategoryForm({
 // ---------------------------------------------------------------------------
 // Category detail panel
 // ---------------------------------------------------------------------------
-function CategoryDetail({ category }: { category: ProductCategory }) {
+function CategoryDetail({
+  category,
+  tree,
+  canMove,
+}: {
+  category: ProductCategory;
+  tree: ProductCategory[];
+  canMove: boolean;
+}) {
   const [isEditing, setIsEditing] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
   const [editName, setEditName] = useState(category.name);
   const [editIcon, setEditIcon] = useState(category.icon ?? '');
   const [editHsnCode, setEditHsnCode] = useState(category.hsnCode ?? '');
@@ -479,25 +489,136 @@ function CategoryDetail({ category }: { category: ProductCategory }) {
                 )}
               </div>
             </div>
-            <button
-              onClick={() => {
-                setEditName(category.name);
-                setEditIcon(category.icon ?? '');
-                setEditHsnCode(category.hsnCode ?? '');
-                setIsEditing(true);
-              }}
-              className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-              title="Edit category"
-            >
-              <Pencil className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              {canMove && (
+                <button
+                  onClick={() => setIsMoving((open) => !open)}
+                  className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                  title="Move this category, with everything under it, to another place in the tree"
+                >
+                  <FolderInput className="h-4 w-4" />
+                  Move under…
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setEditName(category.name);
+                  setEditIcon(category.icon ?? '');
+                  setEditHsnCode(category.hsnCode ?? '');
+                  setIsEditing(true);
+                }}
+                className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                title="Edit category"
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            </div>
           </div>
+        )}
+        {isMoving && !isEditing && (
+          <MoveCategoryForm category={category} tree={tree} onClose={() => setIsMoving(false)} />
         )}
       </div>
 
       {/* Attributes */}
       <div className="flex-1 overflow-y-auto p-4">
         <CategoryAttributes categoryId={category.id} />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Moving a category
+// ---------------------------------------------------------------------------
+/**
+ * File a category under another one — "LED TV" that an import left at the
+ * top level goes under "TV". Its sub-categories and every product filed in
+ * them move with it; nothing about the products themselves changes.
+ */
+function MoveCategoryForm({
+  category,
+  tree,
+  onClose,
+}: {
+  category: ProductCategory;
+  tree: ProductCategory[];
+  onClose: () => void;
+}) {
+  const TOP_LEVEL = '__top__';
+  const [target, setTarget] = useState(category.parentId ?? TOP_LEVEL);
+  const updateMutation = useUpdateCategoryMutation();
+
+  // Every place it could go: not itself, and not anywhere under itself.
+  const options: Array<{ id: string; label: string }> = [];
+  const walk = (nodes: ProductCategory[], prefix: string) => {
+    for (const node of nodes) {
+      if (node.id === category.id) continue;
+      const label = prefix ? `${prefix} › ${node.name}` : node.name;
+      options.push({ id: node.id, label });
+      walk(node.children ?? [], label);
+    }
+  };
+  walk(tree, '');
+
+  const parentId = target === TOP_LEVEL ? null : target;
+  const unchanged = parentId === (category.parentId ?? null);
+  const error = updateMutation.error as any;
+  const errorMessage = error
+    ? error?.response?.data?.error ?? error?.message ?? 'Could not move the category.'
+    : null;
+
+  return (
+    <div className="mt-3 space-y-2 rounded-md border bg-muted/30 p-3">
+      <label className="block text-sm font-medium" htmlFor="move-target">
+        Move "{category.name}" under
+      </label>
+      <select
+        id="move-target"
+        value={target}
+        onChange={(e) => {
+          setTarget(e.target.value);
+          updateMutation.reset();
+        }}
+        className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        <option value={TOP_LEVEL}>Top level (a family of its own)</option>
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <p className="text-xs text-muted-foreground">
+        Its sub-categories and all products filed in them move with it.
+      </p>
+      {errorMessage && (
+        <p className="flex items-center gap-1.5 text-sm text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {errorMessage}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() =>
+            updateMutation.mutate({ id: category.id, payload: { parentId } }, { onSuccess: onClose })
+          }
+          disabled={unchanged || updateMutation.isPending}
+          className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+        >
+          {updateMutation.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <FolderInput className="h-3.5 w-3.5" />
+          )}
+          Move
+        </button>
+        <button
+          onClick={onClose}
+          className="rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted transition-colors"
+        >
+          Cancel
+        </button>
       </div>
     </div>
   );

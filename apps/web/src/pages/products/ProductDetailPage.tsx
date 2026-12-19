@@ -515,6 +515,12 @@ const eventConfig: Record<
     bgColor: 'bg-yellow-100 dark:bg-yellow-900/30',
     label: 'Returned',
   },
+  edited: {
+    icon: Pencil,
+    color: 'text-amber-700 dark:text-amber-400',
+    bgColor: 'bg-amber-100 dark:bg-amber-900/30',
+    label: 'Edited',
+  },
 };
 
 function TimelineNode({
@@ -552,7 +558,7 @@ function TimelineNode({
           {config.label}
         </p>
         {entry.notes && (
-          <p className="text-sm text-muted-foreground mt-0.5">{entry.notes}</p>
+          <p className="text-sm text-muted-foreground mt-0.5 whitespace-pre-line break-words">{entry.notes}</p>
         )}
         <p className="text-xs text-muted-foreground mt-1">
           {formatDateIN(entry.createdAt)}

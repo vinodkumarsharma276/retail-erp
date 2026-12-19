@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, CheckCircle2, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Copy, Database, Globe, Loader2, Receipt, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import type { ClassifyItemsResponse, ItemClassification } from '@retailerp/shared-types';
 import { formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { cn } from '../../lib/utils';
@@ -67,9 +67,11 @@ interface Props {
   invoices: IdentifyInvoice[];
   /** Invoices already imported, already on file or set aside, by `importKey`. */
   done?: Map<string, DoneInvoice>;
+  /**
+   * Every category with its full path: for the dropdowns, and so a new one
+   * approved on this screen can be filed under any of them, at any depth.
+   */
   categoryOptions: Array<{ id: string; label: string }>;
-  /** Top-level categories, so an approved new one can be filed under one. */
-  topLevelCategories: Array<{ id: string; name: string }>;
   /**
    * True when the sheet carried a model number column of its own.
    *
@@ -120,7 +122,9 @@ function hasBrand(item: ItemClassification): boolean {
  * went unchecked for weeks.
  */
 function isUnsure(item: ItemClassification): boolean {
-  const machine = item.decidedBy === 'ai' || item.decidedBy === 'cache';
+  // A category borrowed from a sibling name counts: it was a sound default,
+  // not a decision about this item.
+  const machine = item.decidedBy === 'ai' || item.decidedBy === 'cache' || item.decidedBy === 'similar';
   return (machine && item.confidence <= LOW_CONFIDENCE) || Boolean(item.hsnMismatch);
 }
 
@@ -176,6 +180,47 @@ export function ItemIdentifyStep(props: Props) {
     setForceReask(false);
     setRefreshToken((token) => token + 1);
   }, []);
+
+  /**
+   * Categories just approved in the panel below.
+   *
+   * The items that asked for each one are filed under it and remembered
+   * before the step runs again, so the re-identify answers them from the
+   * store instead of putting the whole sheet to the model a second time.
+   */
+  const categoriesCreated = useCallback(
+    async (created: Array<{ suggestionName: string; categoryId: string }>) => {
+      const byName = new Map(created.map((entry) => [entry.suggestionName.toLowerCase(), entry.categoryId]));
+      const filed = (classify.data?.classifications ?? []).flatMap((item) => {
+        const categoryId = item.suggestedCategory
+          ? byName.get(item.suggestedCategory.name.toLowerCase())
+          : undefined;
+        return categoryId ? [{ ...item, categoryId }] : [];
+      });
+      if (filed.length > 0) {
+        try {
+          await saveCorrections.mutateAsync({
+            classifications: filed.map((item) => ({
+              nameKey: item.nameKey,
+              rawName: item.rawName,
+              categoryId: item.categoryId,
+              brand: item.brand,
+              modelNumber: item.modelNumber,
+              color: item.color,
+              attributes: item.attributes,
+              isDemoUnit: item.isDemoUnit,
+            })),
+          });
+        } catch {
+          // Not worth stopping for: the re-identify below still places them,
+          // it just costs a model call.
+        }
+      }
+      recheck();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [classify.data, recheck],
+  );
 
   /** An item as it now stands, with any correction applied. */
   const resolve = (item: ItemClassification): ItemClassification => {
@@ -461,6 +506,12 @@ export function ItemIdentifyStep(props: Props) {
             <Sparkles className="h-3.5 w-3.5" />
             {classify.data.fromModel} identified now
           </span>
+          {classify.data.fromSimilar > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <Copy className="h-3.5 w-3.5" />
+              {classify.data.fromSimilar} from a similar item
+            </span>
+          )}
           <button type="button" onClick={reaskEverything} className="inline-flex items-center gap-1.5 underline hover:text-foreground">
             <RefreshCw className={cn('h-3.5 w-3.5', classify.isFetching && 'animate-spin')} />
             Identify all again
@@ -475,8 +526,8 @@ export function ItemIdentifyStep(props: Props) {
       {suggestions.length > 0 && (
         <NewCategoriesPanel
           suggestions={suggestions}
-          topLevelCategories={props.topLevelCategories}
-          onCreated={recheck}
+          categoryOptions={props.categoryOptions}
+          onCreated={categoriesCreated}
         />
       )}
 
@@ -773,6 +824,7 @@ const IdentifyRow = memo(function IdentifyRow({
         <div className="mt-1 flex flex-wrap items-center gap-1">
           {item.decidedBy === 'user' && <Badge tone="neutral">Your choice</Badge>}
           {item.decidedBy === 'cache' && <Badge tone="neutral">From an earlier import</Badge>}
+          {item.decidedBy === 'similar' && <Badge tone="neutral">Same as a similar item</Badge>}
           {categoryChanged && <Badge tone="neutral">Changed</Badge>}
           {unsure && <Badge tone="warning">Please check</Badge>}
           {/* A stored answer can be plainly wrong. Correcting it above is
@@ -867,9 +919,14 @@ const IdentifyRow = memo(function IdentifyRow({
 
 interface NewCategoriesPanelProps {
   suggestions: ClassifyItemsResponse['suggestedCategories'];
-  topLevelCategories: Array<{ id: string; name: string }>;
-  /** Called once the ticked categories exist, to re-identify the items. */
-  onCreated: () => void;
+  /** Every category with its full path, so a new one can be filed under any of them. */
+  categoryOptions: Array<{ id: string; label: string }>;
+  /**
+   * Called once the ticked categories exist, with the category each
+   * suggestion became, so the items that wanted it can be filed without
+   * asking the model about them again.
+   */
+  onCreated: (created: Array<{ suggestionName: string; categoryId: string }>) => void;
 }
 
 /**
@@ -880,7 +937,7 @@ interface NewCategoriesPanelProps {
  */
 const NewCategoriesPanel = memo(function NewCategoriesPanel({
   suggestions,
-  topLevelCategories,
+  categoryOptions,
   onCreated,
 }: NewCategoriesPanelProps) {
   const createCategory = useCreateCategoryMutation();
@@ -895,21 +952,25 @@ const NewCategoriesPanel = memo(function NewCategoriesPanel({
     setCreating(true);
     setCreateError(null);
     try {
+      const created: Array<{ suggestionName: string; categoryId: string }> = [];
       for (const suggestion of wanted) {
+        // The parent comes back as a whole path and may sit at any depth, so
+        // it is matched against every category, not only the top-level ones.
         const parent = suggestion.parentName
-          ? topLevelCategories.find(
-              (category) => category.name.toLowerCase() === suggestion.parentName!.toLowerCase(),
+          ? categoryOptions.find(
+              (category) => category.label.toLowerCase() === suggestion.parentName!.toLowerCase(),
             )
           : undefined;
-        await createCategory.mutateAsync({
+        const category = await createCategory.mutateAsync({
           name: suggestion.name,
           // A new category added here holds products directly.
           isLeaf: true,
           parentId: parent?.id ?? null,
         });
+        if (category?.id) created.push({ suggestionName: suggestion.name, categoryId: category.id });
       }
       setApproved({});
-      onCreated();
+      onCreated(created);
     } catch (error) {
       const e = error as { response?: { data?: { error?: string } }; message?: string };
       setCreateError(e?.response?.data?.error ?? e?.message ?? 'Could not create the categories.');

@@ -387,6 +387,9 @@ export function useClassifyItemsQuery(
       return data.data!;
     },
     enabled: (options?.enabled ?? true) && names.length > 0,
+    // What an item name means is held against the tenant, not a shop, so
+    // switching shop must not throw this away and read the sheet again.
+    meta: { shopIndependent: true },
     // The sheet does not change while the screen is open, and a re-ask costs
     // real money, so never refetch on its own.
     staleTime: Infinity,

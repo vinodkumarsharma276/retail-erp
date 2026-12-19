@@ -116,6 +116,8 @@ export interface ProductGroupRow {
   quantity: number;
   /** Units of this group still missing something, by what is missing. */
   needsAttention?: { model: number; price: number; specs: number };
+  /** Category details the group's units share, by attribute name ("6 GB / 8 GB" when they differ). */
+  specs?: Record<string, string>;
   mrpMin: string | null;
   mrpMax: string | null;
   purchasePriceMin: string | null;
@@ -124,9 +126,10 @@ export interface ProductGroupRow {
   latestPurchase: string | null;
 }
 
-export function useProductsGroupedQuery(filters: ProductFilters) {
+export function useProductsGroupedQuery(filters: ProductFilters, enabled = true) {
   return useQuery({
     queryKey: ['products', 'grouped', filters] as const,
+    enabled,
     queryFn: async () => {
       const params = new URLSearchParams();
       if (filters.page) params.set('page', String(filters.page));
@@ -143,6 +146,56 @@ export function useProductsGroupedQuery(filters: ProductFilters) {
       return data;
     },
     placeholderData: keepPreviousData,
+  });
+}
+
+/** Move every unit of one model to another category (and the stored answer for its sheet names). */
+export function useRefileModelMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: { fromCategoryId: string; toCategoryId: string; brand: string; modelNumber: string }) => {
+      const { data } = await apiClient.post<ApiResponse<{ moved: number; remembered: number }>>(
+        '/products/refile-model',
+        payload,
+      );
+      return data.data!;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['purchases'] });
+    },
+  });
+}
+
+/** Units per category id in the current shop, for picking a category that has stock. */
+export function useProductCategoryCountsQuery(status?: string) {
+  return useQuery({
+    queryKey: ['products', 'category-counts', status ?? ''] as const,
+    queryFn: async () => {
+      const params = status ? `?status=${encodeURIComponent(status)}` : '';
+      const { data } = await apiClient.get<ApiResponse<Record<string, number>>>(
+        `/products/category-counts${params}`,
+      );
+      return data.data ?? {};
+    },
+  });
+}
+
+/**
+ * The details a category and everything under it are described by — the
+ * columns of the stock list when that category is chosen.
+ */
+export function useCategoryFamilyAttributesQuery(categoryId: string | undefined) {
+  return useQuery({
+    queryKey: ['categories', categoryId ?? '', 'attributes', 'family'] as const,
+    queryFn: async () => {
+      const { data } = await apiClient.get<ApiResponse<CategoryAttribute[]>>(
+        `/categories/${categoryId}/attributes?includeSubcategories=true`,
+      );
+      return data.data ?? [];
+    },
+    enabled: !!categoryId,
+    staleTime: 60 * 1000,
   });
 }
 
@@ -241,6 +294,8 @@ export function useUpdateProductMutation() {
       queryClient.invalidateQueries({
         queryKey: keys.productDetail(variables.id),
       });
+      // A purchase lists these same unit rows, so it must re-read them.
+      queryClient.invalidateQueries({ queryKey: ['purchases'] });
     },
   });
 }
@@ -367,7 +422,15 @@ export function useUpdateCategoryMutation() {
       payload,
     }: {
       id: string;
-      payload: { name?: string; icon?: string; hsnCode?: string; displayOrder?: number; isActive?: boolean };
+      payload: {
+        name?: string;
+        icon?: string;
+        hsnCode?: string;
+        displayOrder?: number;
+        isActive?: boolean;
+        /** Move it (and everything under it) here; null for the top level. */
+        parentId?: string | null;
+      };
     }) => {
       const { data } = await apiClient.put<ApiResponse<ProductCategory>>(
         `/categories/${id}`,
@@ -375,8 +438,12 @@ export function useUpdateCategoryMutation() {
       );
       return data.data!;
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: keys.categories });
+      // A move changes what each family holds on the stock list.
+      if (variables.payload.parentId !== undefined) {
+        queryClient.invalidateQueries({ queryKey: ['products'] });
+      }
     },
   });
 }
