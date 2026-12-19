@@ -8,6 +8,8 @@
 >
 > Stack baseline (already in repo): Node 22 Fastify API + React 19 SPA + PostgreSQL 16 + Prisma; multi-tenant resolved by subdomain (`X-Tenant-Slug` header or `*.retailerp.com`).
 >
+> **Updated 2026-12-01:** the development database now holds real purchase history, so the cutover carries it rather than seeding a fresh one — see *Carrying the existing data across*.
+>
 > All Azure prices below are **Central India retail USD, fetched from the Azure Retail Prices API on 2026-04**. Monthly figures use `hourly × 730`. INR conversions use **1 USD ≈ ₹84** (replace with current rate if needed).
 
 ---
@@ -250,12 +252,12 @@ Same as Option A but Postgres on a non-Azure provider (e.g. Neon free tier, Supa
 4. **Build & deploy**
    - Multi-stage Dockerfile already present in `apps/api/Dockerfile`. Add a stage that copies the `apps/web/dist` build into `/app/public` and serve it with `@fastify/static` from `/`.
    - Use **GitHub Actions** → build image → push to **ACR Basic ($5/mo)** OR **GitHub Container Registry (free for public; private free up to 500 MB)** → App Service pulls on deploy.
-   - `prisma migrate deploy` already runs on container start.
+   - `prisma migrate deploy` already runs on container start — so restore the data **before** the container first boots (see *Carrying the existing data across* below).
 
 5. **Onboard first tenant**
    - In the admin app (`admin.retailerp.com`), use the existing tenant onboarding page to create the **Vinod Electronics** tenant with slug `vinodelectronics`.
    - Cloudflare wildcard already covers `vinodelectronics.retailerp.com` — no DNS change needed per tenant.
-   - First login: bootstrap admin credentials per the seed file.
+   - The tenant, its shops and its users already exist in the restored dump — see *Carrying the existing data across* below. Do not create them again, and do not run `db:seed`.
 
 6. **Observability**
    - Enable Application Insights (already in Bicep). ~$1/mo at our volume.
@@ -263,6 +265,99 @@ Same as Option A but Postgres on a non-Azure provider (e.g. Neon free tier, Supa
 
 7. **Backups**
    - Postgres Flex automatic backup 7 days is free and on by default. Set retention to 14 days for ₹350/mo extra if compliance requires.
+
+---
+
+## Carrying the existing data across
+
+> Added 2026-12-01. Everything above was written in May 2026, when "production" meant an
+> empty database built by `prisma migrate deploy` plus the seed file. That is no longer
+> true — the development database now holds the real April–November 2026 purchase
+> history, so the cutover has to **carry** the data, not recreate it.
+
+**What is in development today (1 Dec 2026):** 31 MB, PostgreSQL 16.15 (`postgres:16-alpine`),
+28 applied migrations, 977 purchases / 9,290 units / 53 suppliers across two shops.
+
+### Nothing ties the data to Docker
+
+| Checked | Finding |
+|---|---|
+| Connection | a single `env("DATABASE_URL")`; no other connection setting anywhere in the repo |
+| Extensions | none created by any of the 28 migrations — so no superuser rights needed at the target |
+| Raw SQL | two queries in the whole API (`config/database.ts`, `bank-statements/engine/db.ts`), both ordinary `INSERT … ON CONFLICT … ::jsonb` |
+| Column types | `JsonB`, `Decimal`, `Real`, `Bytes` — nothing host-specific |
+| Uploaded files | kept **inside** the database (`statement_files.content Bytes`), never on the container disk — so the dump is the whole system and there is no file directory to move separately |
+
+Any PostgreSQL **16 or newer** will take it, Azure Database for PostgreSQL Flexible Server
+included. A 16 dump will **not** restore into 15, so check the version the server is
+provisioned with.
+
+### Order of operations
+
+The dump carries Prisma's own `_prisma_migrations` table, so **restore first, migrate
+second** — `migrate deploy` then finds every migration already applied and does nothing.
+The failure to avoid is letting the App Service container boot and migrate against an
+empty production database before the restore: the restore then collides with the tables
+that boot created.
+
+1. Provision the Flexible Server, create an **empty** `retailerp` database, and do not
+   start the App Service container yet.
+2. Dump from the dev container:
+
+   ```bash
+   docker exec retailerp-db pg_dump -U retailerp -d retailerp -Fc -f /tmp/retailerp.dump
+   ```
+
+3. Restore straight into production from inside that same container — it already has the
+   matching client tools and outbound network, so nothing need be installed on the
+   Windows host:
+
+   ```bash
+   docker exec retailerp-db pg_restore --no-owner --no-privileges \
+     -d "postgresql://USER:PASS@HOST:5432/retailerp?sslmode=require" /tmp/retailerp.dump
+   ```
+
+   Add `--clean --if-exists` only when re-running over a failed attempt.
+   `sslmode=require` is not optional: Flexible Server refuses plaintext connections.
+4. Verify row counts against development before pointing anything at it — at minimum
+   `shops`, `purchases`, `products`, `distributors`, `users`.
+5. Start the container. `prisma migrate deploy` runs on boot and is a no-op.
+
+Keep the dump file off any shared or synced location. It contains every customer record
+and every password hash.
+
+### The seed file no longer applies
+
+Step 5 of *Concrete next steps* says "First login: bootstrap admin credentials per the
+seed file". With a restored database that is wrong in three ways:
+
+- **Do not run `db:seed` against production.** It would duplicate the shops, users, form
+  definitions and permission catalog the dump already carries.
+- **The tenant and its shops already exist** in the dump, so skip creating the Vinod
+  Electronics tenant through the admin onboarding page.
+- **The dump carries the development passwords.** Every seeded login is `1234` today, the
+  owner included (see `docs/DEV_LOGINS.md`). Reset them — or delete the accounts that are
+  not real people — before the host is reachable from the internet.
+
+One schema-level task does still have to run against the new database: the permission
+catalog sync (`apps/api/prisma/seed/sync-permission-catalog.ts`), but only when a release
+adds permission keys. A straight restore of today's data needs it only if the image being
+deployed is newer than the dump.
+
+### Secrets that must differ from `.env.example`
+
+| Variable | Why it cannot be carried over |
+|---|---|
+| `JWT_SECRET`, `JWT_REFRESH_SECRET` | the dev values are literally `dev-secret-change-in-production` |
+| `CORS_ORIGIN` | points at `http://localhost:5174` |
+| `BANK_FEED_SECRET_KEY` | encrypts bank API credentials at rest — **change it and every bank connection must be re-entered**, so set it once and keep it in Key Vault |
+| `TENANT_APEX_DOMAINS` | needed for subdomain tenant resolution on the real apex |
+| `OPENAI_API_KEY` | the dev key is spent/exposed and needs rotating regardless |
+| `ENABLE_SCHEDULER` | off in dev; the nightly bank-feed sync needs it on |
+
+If a pooled Postgres is ever used instead of Flexible Server (Neon, Supabase), Prisma
+needs `?pgbouncer=true` on the pooled URL **and** a separate direct URL for migrations.
+Flexible Server needs neither.
 
 ---
 
