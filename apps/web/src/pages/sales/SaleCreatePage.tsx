@@ -225,7 +225,10 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
   // -----------------------------------------------------------------------
   // Existing sale (edit mode)
   // -----------------------------------------------------------------------
-  const { data: existingSale, isLoading: isExistingSaleLoading } = useSaleDetailQuery(editingSaleId);
+  const saleQuery = useSaleDetailQuery(editingSaleId, { fresh: true });
+  // Not the cached copy: the form would start from figures someone may have changed since.
+  const existingSale = saleQuery.isFetchedAfterMount ? saleQuery.data : undefined;
+  const isExistingSaleLoading = !saleQuery.isFetchedAfterMount;
 
   // -----------------------------------------------------------------------
   // Product state
@@ -402,6 +405,8 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
   const editPrefilledRef = useRef(false);
   /** The payment as loaded: a later balance payment can leave it not adding up, which only matters if it is edited. */
   const loadedPaymentRef = useRef('');
+  /** The version of the sale the form was filled from — not the query's, which may refresh behind the form. */
+  const loadedVersionRef = useRef('');
   const paymentSignature = (type: string, price: number, down: number, splits: typeof paymentSplits) =>
     JSON.stringify([type === SaleType.FULL_PAYMENT ? price : down, splits.map((p) => [p.mode, Number(p.amount) || 0])]);
   useEffect(() => {
@@ -463,6 +468,7 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
         ? s.paymentBreakdown.map((b: { mode: PaymentMode; amount: number }) => ({ mode: b.mode, amount: Number(b.amount) }))
         : [{ mode: s.paymentMode as PaymentMode, amount: totalPaid }];
     setPaymentSplits(splits);
+    loadedVersionRef.current = s.updatedAt;
     loadedPaymentRef.current = paymentSignature(s.saleType, Number(s.sellingPrice), Number(s.downPayment ?? 0), splits);
 
     setDownPaymentManuallySet(true);
@@ -676,7 +682,7 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
 
     if (isEditMode && editingSaleId) {
       updateSaleMutation.mutate(
-        { saleId: editingSaleId, payload },
+        { saleId: editingSaleId, payload: { ...payload, expectedUpdatedAt: loadedVersionRef.current } },
         {
           onSuccess: (data) => {
             navigate(`/sales/${data.id}`, { replace: true });

@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ALL_FEATURE_KEYS, ALL_PERMISSION_KEYS, ROLE_ACCOUNTANT_PERMISSIONS, ROLE_OTHERS_PERMISSIONS } from '@retailerp/shared-types';
 import { buildApp } from '../../src/app.js';
+import type { Prisma } from '@prisma/client';
 import { day, prisma } from '../helpers/fixtures';
+import { overlapping } from '../helpers/overlapping';
 
 /** SL — Recording, opening and editing sales through the API. */
 describe('SL. Sales', () => {
@@ -23,7 +25,7 @@ describe('SL. Sales', () => {
       method, url: `/api/v1/sales${url}`, payload,
       headers: { 'x-tenant-slug': slug, 'x-shop-id': shopId, authorization: `Bearer ${tokens.get(who)}` },
     });
-  const ok = async (res: ReturnType<typeof call>) => {
+  const ok = async (res: PromiseLike<Awaited<ReturnType<typeof call>>>) => {
     const r = await res;
     expect(r.statusCode, r.body).toBeLessThan(300);
     return r.json().data;
@@ -61,6 +63,9 @@ describe('SL. Sales', () => {
     return { payload, sale: await ok(call(who, 'POST', '', payload)) };
   }
   const stored = (id: string) => prisma.saleRecord.findUniqueOrThrow({ where: { id } });
+  /** An edit by someone who has just opened the sale. */
+  const edit = async (id: string, payload: object, who = 'owner', shopId?: string) =>
+    call(who, 'PUT', `/${id}`, { ...payload, expectedUpdatedAt: (await stored(id)).updatedAt }, shopId);
 
   beforeAll(async () => {
     app = await buildApp();
@@ -82,6 +87,7 @@ describe('SL. Sales', () => {
 
     await addUser('owner', ALL_PERMISSION_KEYS);
     await addUser('staffApprover', [...ROLE_OTHERS_PERMISSIONS, 'sales.approve']);
+    await addUser('noEmiEditor', [...ROLE_ACCOUNTANT_PERMISSIONS, 'sales.edit'].filter((k) => k !== 'sales.create_self_finance'));
     await addUser('noCost', ROLE_ACCOUNTANT_PERMISSIONS.filter((k) => k !== 'sales.section.purchase_price' && k !== 'sales.section.profit'));
   });
 
@@ -103,12 +109,12 @@ describe('SL. Sales', () => {
     const { payload, sale } = await sell(EMI());
     const pending = async () => Number((await stored(sale.id)).pendingAmount);
     expect(await pending()).toBe(0);
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, numInstallments: 6 }));
+    await ok(edit(sale.id, { ...payload, numInstallments: 6 }));
     expect(await prisma.installment.count({ where: { schedule: { saleId: sale.id } } })).toBe(6);
     expect(await pending()).toBe(0);
     // An amount left by older code goes with the next edit.
     await prisma.saleRecord.update({ where: { id: sale.id }, data: { pendingAmount: 500 } });
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, numInstallments: 6, notes: 'Checked' }));
+    await ok(edit(sale.id, { ...payload, numInstallments: 6, notes: 'Checked' }));
     expect(await pending()).toBe(0);
     expect((await stored(sale.id)).completedAt).toBeNull();
   });
@@ -145,7 +151,7 @@ describe('SL. Sales', () => {
     expect(await stored(sale.id)).toMatchObject({ approvalStatus: 'pending', notes: null });
 
     await ok(call('owner', 'GET', `/${sale.id}`, undefined, 'all'));
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, notes: 'Edited from All Shops' }, 'all'));
+    await ok(edit(sale.id, { ...payload, notes: 'Edited from All Shops' }, 'owner', 'all'));
     expect(await stored(sale.id)).toMatchObject({ shopId: shops.B.id, notes: 'Edited from All Shops' });
     expect(await prisma.auditLog.findFirst({ where: { entityId: sale.id } })).toMatchObject({ shopId: shops.B.id });
   });
@@ -176,7 +182,7 @@ describe('SL. Sales', () => {
   it('SL7 changing a split payment to one mode removes the old split', async () => {
     const { payload, sale } = await sell({ paymentBreakdown: [{ mode: 'cash', amount: 20000 }, { mode: 'upi', amount: 10000 }] });
     expect((await stored(sale.id)).paymentBreakdown).toHaveLength(2);
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, paymentMode: 'upi', paymentBreakdown: undefined }));
+    await ok(edit(sale.id, { ...payload, paymentMode: 'upi', paymentBreakdown: undefined }));
     expect(await stored(sale.id)).toMatchObject({ paymentMode: 'upi', paymentBreakdown: null });
   });
 
@@ -185,21 +191,21 @@ describe('SL. Sales', () => {
     await ok(call('owner', 'PUT', `/${partial.sale.id}/record-payment`, { amount: 20000, paymentMode: 'upi' }));
     const settled = await stored(partial.sale.id);
     expect(settled.completedAt).not.toBeNull();
-    await ok(call('owner', 'PUT', `/${partial.sale.id}`, { ...partial.payload, downPayment: 30000, notes: 'Delivered' }));
+    await ok(edit(partial.sale.id, { ...partial.payload, downPayment: 30000, notes: 'Delivered' }));
     expect(await stored(partial.sale.id)).toMatchObject({ completedAt: settled.completedAt, notes: 'Delivered' });
     // Lowering what was paid means money is owed again.
-    await ok(call('owner', 'PUT', `/${partial.sale.id}`, { ...partial.payload, downPayment: 25000 }));
+    await ok(edit(partial.sale.id, { ...partial.payload, downPayment: 25000 }));
     expect((await stored(partial.sale.id)).completedAt).toBeNull();
 
     const finance = await sell(FINANCE());
     const received = { financePaymentStatus: 'received', financePaymentReceivedDate: '2026-10-03', financeReferenceNumber: 'UTR-1' };
     await ok(call('owner', 'PUT', `/${finance.sale.id}/finance-payment`, received));
-    await ok(call('owner', 'PUT', `/${finance.sale.id}`, { ...finance.payload, notes: 'Delivered' }));
+    await ok(edit(finance.sale.id, { ...finance.payload, notes: 'Delivered' }));
     const kept = await stored(finance.sale.id);
     expect(kept).toMatchObject({ financePaymentStatus: 'received', financeReferenceNumber: 'UTR-1', notes: 'Delivered' });
     expect(kept.completedAt).not.toBeNull();
     // A different amount is a different receivable.
-    await ok(call('owner', 'PUT', `/${finance.sale.id}`, { ...finance.payload, downPayment: 6000, financedAmount: 24000 }));
+    await ok(edit(finance.sale.id, { ...finance.payload, downPayment: 6000, financedAmount: 24000 }));
     expect(await stored(finance.sale.id)).toMatchObject({ financePaymentStatus: 'pending', financeReferenceNumber: null, completedAt: null });
   });
 
@@ -230,9 +236,9 @@ describe('SL. Sales', () => {
     const { payload, sale } = await sell({ ...PARTIAL, paymentBreakdown: split });
     // Collecting more raises what was paid; the split still describes the first payment.
     await ok(call('owner', 'PUT', `/${sale.id}/record-payment`, { amount: 5000, paymentMode: 'cash' }));
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, downPayment: 15000, notes: 'Delivered' }));
+    await ok(edit(sale.id, { ...payload, downPayment: 15000, notes: 'Delivered' }));
     expect(await stored(sale.id)).toMatchObject({ notes: 'Delivered', paymentBreakdown: split });
-    const res = await call('owner', 'PUT', `/${sale.id}`, { ...payload, downPayment: 16000 });
+    const res = await edit(sale.id, { ...payload, downPayment: 16000 });
     expect(res.statusCode).toBe(400);
   });
 
@@ -246,7 +252,7 @@ describe('SL. Sales', () => {
 
     // A schedule made under the old rules keeps its dates and amounts.
     await prisma.installment.update({ where: { id: before[0].id }, data: { dueDate: day('2026-10-04'), amountDue: 3250 } });
-    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, ledgerNumber: 'VE099', notes: 'Register checked' }));
+    await ok(edit(sale.id, { ...payload, ledgerNumber: 'VE099', notes: 'Register checked' }));
     const after = await rows();
     expect(after.map((r) => r.id)).toEqual(before.map((r) => r.id));
     expect(after[0]).toMatchObject({ dueDate: day('2026-10-04') });
@@ -257,5 +263,94 @@ describe('SL. Sales', () => {
     const res = await call('owner', 'POST', '', await base({ saleDate: '2026-10-09' }));
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toMatch(/future/);
+  });
+
+  it('SL13 turning a sale into another type needs the permission to create that type', async () => {
+    const { payload, sale } = await sell();
+    const res = await edit(sale.id, { ...payload, ...EMI() }, 'noEmiEditor');
+    expect(res.statusCode, res.body).toBe(403);
+    expect(await stored(sale.id)).toMatchObject({ saleType: 'full_payment' });
+    expect(await prisma.installmentSchedule.count({ where: { saleId: sale.id } })).toBe(0);
+    await ok(edit(sale.id, { ...payload, ...PARTIAL }, 'noEmiEditor'));
+
+    // Keeping the type needs nothing more than the edit permission.
+    const emi = await sell(EMI());
+    await ok(edit(emi.sale.id, { ...emi.payload, notes: 'Checked' }, 'noEmiEditor'));
+    expect(await stored(emi.sale.id)).toMatchObject({ saleType: 'self_finance', notes: 'Checked' });
+  });
+
+  describe('two people at the same moment', () => {
+    const holdSale = (id: string) => (tx: Prisma.TransactionClient) => tx.$queryRaw`SELECT id FROM sale_records WHERE id = ${id} FOR UPDATE`;
+    const codes = (done: Array<PromiseSettledResult<{ statusCode: number }>>) =>
+      done.map((r) => (r.status === 'fulfilled' ? r.value.statusCode : String(r.reason)));
+    const receive = (id: string, amount: number, notes: string) => () =>
+      call('owner', 'PUT', `/${id}/record-payment`, { amount, paymentMode: 'cash', notes });
+
+    it('SL14 two balance payments both count', async () => {
+      const { sale } = await sell(PARTIAL);
+      const done = await overlapping(holdSale(sale.id), [receive(sale.id, 6000, 'ONE'), receive(sale.id, 5000, 'TWO')]);
+      expect(codes(done)).toEqual([200, 200]);
+      const after = await stored(sale.id);
+      expect([Number(after.downPayment), Number(after.pendingAmount)]).toEqual([21000, 9000]);
+      expect(after.notes).toMatch(/ONE[\s\S]*TWO/);
+    });
+
+    it('SL15 the whole balance is taken only once', async () => {
+      const { sale } = await sell(PARTIAL);
+      const done = await overlapping(holdSale(sale.id), [receive(sale.id, 20000, 'ONE'), receive(sale.id, 20000, 'TWO')]);
+      expect(codes(done)).toEqual([200, 400]);
+      const after = await stored(sale.id);
+      expect([Number(after.downPayment), Number(after.pendingAmount)]).toEqual([30000, 0]);
+      expect(after.completedAt).not.toBeNull();
+    });
+
+    it('SL16 a finance receipt is not replaced by a second one', async () => {
+      const { sale } = await sell(FINANCE());
+      const receipt = (financeReferenceNumber: string) => () =>
+        call('owner', 'PUT', `/${sale.id}/finance-payment`, { financePaymentStatus: 'received', financePaymentReceivedDate: '2026-10-03', financeReferenceNumber });
+      const done = await overlapping(holdSale(sale.id), [receipt('UTR-1'), receipt('UTR-2')]);
+      expect(codes(done)).toEqual([200, 409]);
+      expect(await stored(sale.id)).toMatchObject({ financePaymentStatus: 'received', financeReferenceNumber: 'UTR-1' });
+      // Undoing it first allows a corrected receipt.
+      await ok(call('owner', 'PUT', `/${sale.id}/finance-payment`, { financePaymentStatus: 'pending' }));
+      await ok(receipt('UTR-3')());
+    });
+
+    it('SL17 an edit cannot undo a payment or an edit saved after its form was opened', async () => {
+      const { payload, sale } = await sell(PARTIAL);
+      const opened = { ...payload, expectedUpdatedAt: (await stored(sale.id)).updatedAt };
+      const save = (notes: string) => () => call('owner', 'PUT', `/${sale.id}`, { ...opened, notes });
+      const done = await overlapping(holdSale(sale.id), [receive(sale.id, 5000, 'ONE'), save('Stale')]);
+      expect(codes(done)).toEqual([200, 409]);
+      expect((await save('Later still')()).statusCode).toBe(409);
+      expect(Number((await stored(sale.id)).downPayment)).toBe(15000);
+
+      const again = await sell(PARTIAL);
+      const version = (await stored(again.sale.id)).updatedAt;
+      const both = await overlapping(holdSale(again.sale.id), ['First', 'Second'].map((notes) => () =>
+        call('owner', 'PUT', `/${again.sale.id}`, { ...again.payload, notes, expectedUpdatedAt: version })));
+      expect(codes(both)).toEqual([200, 409]);
+      expect(await stored(again.sale.id)).toMatchObject({ notes: 'First' });
+
+      // An edit that doesn't say what it started from can't be checked.
+      expect((await call('owner', 'PUT', `/${sale.id}`, payload)).statusCode).toBe(400);
+    });
+
+    it('SL18 new EMI terms wait for an EMI payment being recorded, and are then refused', async () => {
+      const { payload, sale } = await sell(EMI());
+      const schedule = await prisma.installmentSchedule.findUniqueOrThrow({ where: { saleId: sale.id }, include: { installments: true } });
+      const collector = await prisma.user.findFirstOrThrow({ where: { tenantId } });
+      const pay = async (tx: Prisma.TransactionClient) => {
+        await tx.$queryRaw`SELECT id FROM installment_schedules WHERE id = ${schedule.id} FOR NO KEY UPDATE`;
+        await tx.installmentPayment.create({
+          data: { tenantId, installmentId: schedule.installments[0].id, amount: 3257, paymentMode: 'cash', paymentDate: day('2026-10-04'), collectedBy: collector.id },
+        });
+      };
+      const version = (await stored(sale.id)).updatedAt;
+      const done = await overlapping(pay, [() => call('owner', 'PUT', `/${sale.id}`, { ...payload, numInstallments: 3, expectedUpdatedAt: version })]);
+      expect(codes(done)).toEqual([400]);
+      expect(await prisma.installment.count({ where: { scheduleId: schedule.id } })).toBe(7);
+      expect(await prisma.installmentPayment.count({ where: { installment: { scheduleId: schedule.id } } })).toBe(1);
+    });
   });
 });

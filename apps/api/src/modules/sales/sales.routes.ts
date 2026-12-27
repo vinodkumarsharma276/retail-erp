@@ -6,7 +6,7 @@ import { shopScope } from '../../middleware/shop-scope.js';
 import { requireInView } from '../../middleware/shop-view.js';
 import { prisma } from '../../config/database.js';
 import { validate } from '../../middleware/validate.js';
-import { createSaleSchema, recordFinancePaymentSchema, recordPendingPaymentSchema } from './sales.validation.js';
+import { createSaleSchema, updateSaleSchema, recordFinancePaymentSchema, recordPendingPaymentSchema } from './sales.validation.js';
 
 export async function saleRoutes(app: FastifyInstance) {
   const scoped = [authenticate, shopScope];
@@ -44,7 +44,7 @@ export async function saleRoutes(app: FastifyInstance) {
       ...scoped,
       requirePermission('sales.edit'),
       saleInView,
-      validate(createSaleSchema),
+      validate(updateSaleSchema),
     ],
   }, salesController.update as any);
 

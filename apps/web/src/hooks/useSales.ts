@@ -106,7 +106,8 @@ export function useApproveSaleMutation() {
 // Sale detail
 // "Others" role gets sanitized version from the API
 // ---------------------------------------------------------------------------
-export function useSaleDetailQuery(id: string | undefined) {
+/** `fresh` asks the server even when a recent copy is cached, for a form that writes every figure back. */
+export function useSaleDetailQuery(id: string | undefined, { fresh = false } = {}) {
   return useQuery({
     queryKey: keys.saleDetail(id ?? ''),
     queryFn: async () => {
@@ -116,6 +117,7 @@ export function useSaleDetailQuery(id: string | undefined) {
       return data.data!;
     },
     enabled: !!id,
+    ...(fresh ? { refetchOnMount: 'always' as const } : {}),
   });
 }
 
@@ -205,6 +207,9 @@ export function useUpdateSaleMutation() {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: keys.saleDetail(variables.saleId) });
     },
+    onError: (_error, variables) => {
+      queryClient.invalidateQueries({ queryKey: keys.saleDetail(variables.saleId) });
+    },
   });
 }
 
@@ -238,6 +243,10 @@ export function useRecordFinancePaymentMutation() {
         queryKey: keys.saleDetail(variables.saleId),
       });
     },
+    // Usually refused because someone else got there first: show what they recorded.
+    onError: (_error, variables) => {
+      queryClient.invalidateQueries({ queryKey: keys.saleDetail(variables.saleId) });
+    },
   });
 }
 
@@ -257,6 +266,10 @@ export function useRecordPendingPaymentMutation() {
       queryClient.invalidateQueries({
         queryKey: keys.saleDetail(variables.saleId),
       });
+    },
+    // Usually refused because someone else got there first: show what they recorded.
+    onError: (_error, variables) => {
+      queryClient.invalidateQueries({ queryKey: keys.saleDetail(variables.saleId) });
     },
   });
 }

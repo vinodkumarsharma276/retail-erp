@@ -61,6 +61,13 @@ historical documentation.
   be positive and no greater than the pending balance. This sale-level promise is distinct from
   `InstallmentPromise`. Company finance tracks company, financed amount, expected date and
   pending/received/overdue/partial status; its default expected date is tomorrow.
+- **Two people on one sale** take turns: editing, balance receipts, finance receipts and approval
+  lock the sale row (`lockSale`) before reading its figures. An edit locks the EMI account first
+  (`lockEmiAccount`), in the same order as an EMI payment, so its "nothing collected yet" check
+  holds. An edit sends every figure, so it must name the version it started from
+  (`expectedUpdatedAt`); if the sale changed since, it is refused (409) and nothing is overwritten.
+  A finance payment already marked received is not replaced by a second receipt (409): set it back
+  to pending first.
 - Sale dates cannot be future or precede the product's purchase-invoice day.
 - **An edit keeps what it does not touch.** Product cannot change; sale type can, on the web too.
   EMI terms/date/price changes rebuild a
@@ -128,7 +135,7 @@ Prisma Decimal values may serialize as strings; clients must coerce money delibe
 | `GET /` | Paginated list; date range, type, customer/product/ledger search, profit thresholds, approval state; `sales.list`. Restricted projection ignores real-only profit filtering. |
 | `POST /` | `createSaleSchema`; any create permission at route, exact type permission rechecked by controller; 201. |
 | `GET /:id` | Real/restricted detail; `sales.detail`. |
-| `PUT /:id` | Full create-shaped payload, not a patch; `sales.edit`. |
+| `PUT /:id` | Full create-shaped payload, not a patch, plus the sale's `updatedAt` as `expectedUpdatedAt`; `sales.edit`, and the new type's create permission when the type changes. 409 if the sale changed since. |
 | `GET /finance-companies` | Authenticated lookup; still behind the sales feature gate. |
 | `GET /:id/installments` | `sales.detail` and `sales.view_real`. Returns the schedule with its `installments`. |
 | `GET /:id/activity` | Modification history; `sales.view_history`. |
@@ -204,7 +211,7 @@ Offline writes, sync/conflict handling, notifications and invoice sharing remain
 (integration requires the isolated test database). Checked in a browser on 2026-12-27 as the demo
 tenant's owner, staff and an accountant without cost access: EMI sale and its account link, split
 and partial payments, finance receipt, edits of each type, and a sale of another shop.
-Not run: invoice PDF, register scan, approval in the browser, simultaneous edits and payments.
+Not run: invoice PDF, register scan, approval in the browser.
 
 Acceptance:
 - Restricted self-finance list/detail are indistinguishable from cash, including filters/counts;
@@ -218,11 +225,7 @@ Acceptance:
 
 ## Known gaps and next work
 
-- An edit's "has anything been collected" check runs before its transaction, and balance receipts
-  read then write, so two people acting on one sale at the same moment are not protected.
 - A balance receipt is added to the down payment and noted in text; it has no payment row of its own.
-- Changing a sale's type on edit needs `sales.edit` but not the new type's create permission in the
-  API (the web hides types the user cannot create).
 - Catalog permissions for delete, export and changing the ledger number have no matching route.
 - The down payment and financed amount of a company-finance sale are not required to add up to the
   price; the form only shows what remains.
