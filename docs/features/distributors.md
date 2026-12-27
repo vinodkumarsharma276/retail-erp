@@ -224,8 +224,7 @@ Models: `Distributor`, `DistributorCategory`, `Product`, `Purchase`, `PurchasePa
 - List supports stable selection across pages, fetching matching IDs for broader selection,
   totals sorting and bulk merge/delete/clear. Impact previews make destructive choices explicit.
 - Detail shows contact/tax/bank/category information and completeness guidance for imported
-  suppliers. Invoice queries use `allShops=true`; see the purchase API's legacy admin-only
-  interpretation, which can differ from this page's tenant-wide headline totals. Both invoice
+  suppliers. Invoices are those of the shops in view. Both invoice
   tabs share one table; the pending tab asks the purchases list for
   `paymentStatus=pending,partial`. The **Make Payment** amount and dialog use the detail's
   `openBills`, added up by the server (since 2026-12-27; before, only the first 100 bills were

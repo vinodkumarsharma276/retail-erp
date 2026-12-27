@@ -38,8 +38,7 @@ truth for all current/future clients; proposed Flutter workflows below are not d
 - Receipt creates/reuses a customer representing destination (`SHOP-{source}-{destination}`)
   and creates a real source `SaleRecord`: `partial_with_promise`, full amount pending,
   bank-transfer mode, promise date 30 days later, ledger number from transfer invoice.
-- **Current receive explicitly writes no sanitized sale copy.** This is an exception to,
-  and inconsistency with, the general dual-sale invariant; do not document it as dual-write.
+- The source sale has no sanitized copy, like every sale that is not self-finance.
 - Cancel is allowed only while `initiated`: mark cancelled, restore source unit `in_stock`,
   append `transfer_cancelled` audit. There is no received-transfer reversal or delete API.
 
@@ -147,23 +146,21 @@ No existing offline writes, notification delivery or background sync is asserted
 
 ## Verification and acceptance
 
-2026-12-27: [shop-view.test.ts](../../apps/api/tests/integration/shop-view.test.ts) SV3-SV5 cover
-by-ID shop checks, receipt by the destination only, and All Shops lists and refusal. The web
+2026-12-27: [shop-view.test.ts](../../apps/api/tests/integration/shop-view.test.ts) SV3-SV6 cover
+by-ID shop checks, receipt by the destination only, All Shops lists and refusal, and starting,
+receiving or cancelling the same transfer twice at once. The web
 change was type-checked, not opened in a browser. Everything else is source inspection only.
 Acceptance needs: forbidden feature/action/price fields;
 same-shop/non-stock initiation; receipt clone plus matching source/destination accounting;
-cancel restores stock; repeated/concurrent receive/cancel; missing price/GST fallback;
+cancel restores stock; missing price/GST fallback;
 invoice-number collisions; sanitized-sales visibility; advance treatment
 and refreshing related lists after receipt.
 
 ## Known gaps and next work
 
-- General dual-write sale invariant is not honored; decide intended visibility/accounting
-  before treating sanitized sales and real-sales reports as reconciled.
 - Price field redaction does not automatically hide nested dealer cost.
 - In All Shops the detail screen offers no Receive button; the Incoming tab does.
-- Lifecycle checks occur before transactions without conditional status updates/locking;
-  concurrent actions are not proven safe. Generated invoice counting is not a unique sequence.
+- Generated invoice counting is not a unique sequence.
 - `in_transit` is modeled/receivable, but no transition-to-in-transit endpoint exists.
   No received reversal or direct destination-unit relation exists.
 - Receipt bypasses ordinary purchase advance/category maintenance; cross-feature cache

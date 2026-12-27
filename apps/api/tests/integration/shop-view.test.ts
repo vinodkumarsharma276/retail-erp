@@ -129,4 +129,22 @@ describe('SV. Expenses and transfers stay within their shops', () => {
     const refused = await call('POST', '/transfers', 'all', { productId, toShopId: there });
     expect(refused.statusCode, refused.body).toBe(400);
   });
+
+  it('SV6 receiving, cancelling or starting a transfer twice at the same moment happens once', async () => {
+    const ok = (all: Array<{ statusCode: number }>) => all.filter((r) => r.statusCode < 300).length;
+    const received = await addTransfer(here, there);
+    expect(ok(await Promise.all([1, 2, 3].map(() => call('PUT', `/transfers/${received}/receive`, there))))).toBe(1);
+    const { productId } = await prisma.interShopTransfer.findUniqueOrThrow({ where: { id: received } });
+    expect(await prisma.saleRecord.count({ where: { productId } })).toBe(1);
+    expect(await prisma.productAuditTrail.count({ where: { referenceId: received, eventType: 'transferred_in' } })).toBe(1);
+
+    const both = await addTransfer(here, there);
+    expect(ok(await Promise.all([call('PUT', `/transfers/${both}/receive`, there), call('PUT', `/transfers/${both}/cancel`, here)]))).toBe(1);
+
+    const unit = await prisma.product.create({
+      data: { tenantId, shopId: here, categoryId, brand: 'LG', modelNumber: 'T-ONCE', mrp: 20000, sellingPrice: 19000, purchasePrice: 15000, status: 'in_stock' },
+    });
+    expect(ok(await Promise.all([1, 2, 3].map(() => call('POST', '/transfers', here, { productId: unit.id, toShopId: there }))))).toBe(1);
+    expect(await prisma.interShopTransfer.count({ where: { productId: unit.id } })).toBe(1);
+  });
 });

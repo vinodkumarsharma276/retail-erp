@@ -324,11 +324,12 @@ export const transfersService = {
         }),
       });
 
-      // 5. Update product status to 'transferred'
-      await tx.product.update({
-        where: { id: data.productId },
+      // 5. Update product status to 'transferred', unless someone else just took it
+      const taken = await tx.product.updateMany({
+        where: { id: data.productId, status: 'in_stock' },
         data: { status: 'transferred' },
       });
+      if (taken.count === 0) throw new Error('Only in-stock products can be transferred');
 
       // 6. Create ProductAuditTrail entry for 'transferred_out'
       await tx.productAuditTrail.create({
@@ -405,15 +406,17 @@ export const transfersService = {
       gstRate > 0 ? Math.round((sourceDp * gstRate) / (100 + gstRate)) : 0;
 
     await prisma.$transaction(async (tx) => {
-      // 2. Mark transfer as received
-      await tx.interShopTransfer.update({
-        where: { id: transferId },
+      // 2. Mark transfer as received. Only one request can: a second one waits here,
+      //    then finds it no longer open and changes nothing.
+      const open = await tx.interShopTransfer.updateMany({
+        where: { id: transferId, status: { in: ['initiated', 'in_transit'] } },
         data: {
           status: 'received',
           receivedBy: userId,
           receivedAt: new Date(),
         },
       });
+      if (open.count === 0) throw new Error('Transfer cannot be received in its current status');
 
       // 3. Source product: stays at source shop, status becomes 'sold'
       //    (it was effectively sold to the destination GST entity).
@@ -597,11 +600,12 @@ export const transfersService = {
 
     // 2-4. Transaction: update transfer, revert product, create audit trail
     await prisma.$transaction(async (tx) => {
-      // 2. Update transfer status to 'cancelled'
-      await tx.interShopTransfer.update({
-        where: { id: transferId },
+      // 2. Update transfer status to 'cancelled', unless it was just received
+      const open = await tx.interShopTransfer.updateMany({
+        where: { id: transferId, status: 'initiated' },
         data: { status: 'cancelled' },
       });
+      if (open.count === 0) throw new Error('Only initiated transfers can be cancelled');
 
       // 3. Revert product status to 'in_stock' (stays at source shop)
       await tx.product.update({
