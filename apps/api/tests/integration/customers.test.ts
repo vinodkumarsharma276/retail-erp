@@ -73,6 +73,38 @@ describe('CU. Customers', () => {
     });
   });
 
+  /** Every field the form offers, filled in as staff would. */
+  const FULL = {
+    name: 'Meera Traders', phone: '9811122233', altPhone: '01204567890', aadhaarNumber: '234567890123',
+    addressLine1: 'Shop 14, Ground Floor, Sample Market Complex, 12 Main Road', addressLine2: 'Near Clock Tower, Sector 18',
+    city: 'Ghaziabad', state: 'Uttar Pradesh', pincode: '201010', zone: 'Ghaziabad',
+    customerType: 'business', businessName: 'Meera Traders and Sons Pvt Ltd', gstNumber: '09ABCDE1234F1Z5',
+  };
+
+  it('CU13 saves every field on create, and each one changed on an edit', async () => {
+    const guarantor = await seed();
+    const created = await api.call('editor', 'POST', BASE, { ...FULL, isGuarantor: true, guarantorId: guarantor.id });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(await reload(created.json().data.id)).toMatchObject({ ...FULL, isGuarantor: true, guarantorId: guarantor.id });
+
+    const plain = await seed();
+    for (const [field, value] of Object.entries({ ...FULL, isGuarantor: true, guarantorId: guarantor.id })) {
+      const res = await edit('editor', plain.id, { [field]: value });
+      expect(res.statusCode, `${field}: ${res.body}`).toBe(200);
+      expect(await reload(plain.id)).toMatchObject({ [field]: value });
+    }
+  });
+
+  it.each([
+    ['name', 200], ['addressLine1', 255], ['addressLine2', 255], ['city', 100], ['state', 100], ['businessName', 200],
+  ])('CU14 %s takes its full %i characters and no more', async (field, max) => {
+    const c = await seed();
+    const longest = 'x'.repeat(max);
+    expect((await edit('editor', c.id, { [field]: longest })).statusCode).toBe(200);
+    expect(await reload(c.id)).toMatchObject({ [field]: longest });
+    expect((await edit('editor', c.id, { [field]: longest + 'x' })).statusCode).toBe(400);
+  });
+
   describe('Edit', () => {
     it('CU3 clears an address, Aadhaar, second phone and guarantor', async () => {
       const guarantor = await seed({ isGuarantor: true });

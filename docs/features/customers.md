@@ -207,7 +207,8 @@ list/search scope, history access, days late with a split payment, which EMIs co
 field saved on create and changed on edit, up to its full database length.
 Checked in a browser the same day with made-up data in a separate database: list, detail, form (clearing,
 removing a guarantor, refused values, another shop's customer), staff and no-phone views, and the sale screen's
-risk banner and inline new customer. Not covered: B2B fields in the browser, All Shops mode, mobile widths.
+risk banner, and creating a business customer, an inline customer and an inline guarantor with full addresses.
+Not covered: All Shops mode, mobile widths.
 Runtime acceptance should check:
 - Tenant isolation across direct IDs/search; selected/all-shops list versus intentionally
   tenant-wide quick search and detail; edit limited to the user's own shops.
