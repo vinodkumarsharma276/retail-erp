@@ -37,16 +37,18 @@ export function generateCustomerCode(lastCode?: string): string {
 }
 
 /**
- * Generates a sale number like SALE-VE-20260416-001
+ * The next free sale number for a sale dated `date`, like SALE-VE-20260416-001.
+ * Numbers run per shop and sale date, so a backdated sale continues its own
+ * day, and are compared as numbers (as text, 999 sorts after 1000).
  */
-export function generateSaleNumber(shopCode: string, date: Date, lastNumber?: string): string {
+export async function nextSaleNumber(
+  db: Pick<Prisma.TransactionClient, 'saleRecord'>,
+  shopCode: string,
+  date: Date,
+): Promise<string> {
   const dateStr = date.toISOString().split('T')[0].replace(/-/g, '');
-  const prefix = `SALE-${shopCode}-${dateStr}`;
-
-  if (!lastNumber || !lastNumber.startsWith(prefix)) {
-    return `${prefix}-001`;
-  }
-
-  const seq = parseInt(lastNumber.split('-').pop()!, 10);
-  return `${prefix}-${String(seq + 1).padStart(3, '0')}`;
+  const prefix = `SALE-${shopCode.toUpperCase()}-${dateStr}-`;
+  const sameDay = await db.saleRecord.findMany({ where: { saleNumber: { startsWith: prefix } }, select: { saleNumber: true } });
+  const last = Math.max(0, ...sameDay.map((s) => parseInt(s.saleNumber.slice(prefix.length), 10) || 0));
+  return `${prefix}${String(last + 1).padStart(3, '0')}`;
 }

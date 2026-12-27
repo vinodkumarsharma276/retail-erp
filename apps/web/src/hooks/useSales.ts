@@ -126,10 +126,11 @@ export function useSaleInstallmentsQuery(id: string | undefined, enabled = true)
   return useQuery({
     queryKey: keys.saleInstallments(id ?? ''),
     queryFn: async () => {
-      const { data } = await apiClient.get<ApiResponse<SaleInstallmentsResponse>>(
+      const { data } = await apiClient.get<ApiResponse<InstallmentSchedule & { installments: Installment[] }>>(
         `/sales/${id}/installments`,
       );
-      return data.data!;
+      const { installments, ...schedule } = data.data!;
+      return { schedule: schedule as InstallmentSchedule, installments };
     },
     enabled: !!id && enabled,
   });
@@ -219,7 +220,11 @@ export function useRecordFinancePaymentMutation() {
       payload,
     }: {
       saleId: string;
-      payload: Record<string, unknown>;
+      payload: {
+        financePaymentStatus: string;
+        financePaymentReceivedDate?: string;
+        financeReferenceNumber?: string;
+      };
     }) => {
       const { data } = await apiClient.put<ApiResponse<SaleRecord>>(
         `/sales/${saleId}/finance-payment`,
@@ -237,7 +242,7 @@ export function useRecordFinancePaymentMutation() {
 }
 
 // ---------------------------------------------------------------------------
-// Record pending payment (partial_with_promise or any sale with pendingAmount > 0)
+// Record pending payment (partial_with_promise; EMIs are paid on the installment account)
 // ---------------------------------------------------------------------------
 export function useRecordPendingPaymentMutation() {
   const queryClient = useQueryClient();
@@ -328,9 +333,7 @@ export interface SaleDetailResponse extends SaleRecord {
     name: string;
     code: string;
   };
+  /** The EMI account of a self-finance sale. */
+  installmentSchedule?: { id: string } | null;
 }
 
-export interface SaleInstallmentsResponse {
-  schedule: InstallmentSchedule;
-  installments: Installment[];
-}

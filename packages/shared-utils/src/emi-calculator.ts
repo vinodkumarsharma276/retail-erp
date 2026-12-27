@@ -1,30 +1,32 @@
 import type { EMICalculationInput, EMICalculationResult } from '@retailerp/shared-types';
 
 /**
- * Calculates EMI schedule for self-finance installment sales.
+ * Calculates the EMI schedule of a self-finance sale.
  *
- * Formula: Simple interest on reducing balance per month.
- * Total = Principal + (Principal * interestRate/100 * numInstallments) + fileCharge
- * EMI = Total / numInstallments
+ * Total = Principal + (Principal × interestRate/100 × numInstallments) + fileCharge (flat interest)
+ * EMI = Total / numInstallments, in whole rupees; the last EMI absorbs the
+ * rounding so the EMIs add up to the total exactly.
+ * EMIs fall on the sale date's day of each following month, or on the last day
+ * of a month too short to have it (31 Jan → 28 Feb → 31 Mar).
  */
 export function calculateEMI(input: EMICalculationInput): EMICalculationResult {
-  const { sellingPrice, downPayment, interestRate, fileCharge, numInstallments } = input;
+  const { sellingPrice, downPayment, interestRate, fileCharge, numInstallments, startDate } = input;
 
-  const principal = sellingPrice - downPayment;
-  const totalInterest = principal * (interestRate / 100) * numInstallments;
-  const totalPayable = principal + totalInterest + fileCharge;
-  const emiAmount = Math.round(totalPayable / numInstallments);
+  const principal = round2(sellingPrice - downPayment);
+  const totalInterest = round2(principal * (interestRate / 100) * numInstallments);
+  const totalPayable = round2(principal + totalInterest + fileCharge);
+
+  const lastFor = (emi: number) => round2(totalPayable - emi * (numInstallments - 1));
+  let emiAmount = Math.round(totalPayable / numInstallments);
+  // A few rupees over many months: rounding up would leave nothing for the last EMI.
+  if (lastFor(emiAmount) <= 0) emiAmount = Math.floor((totalPayable / numInstallments) * 100) / 100;
 
   const schedule: EMICalculationResult['schedule'] = [];
-  const today = new Date();
-
   for (let i = 1; i <= numInstallments; i++) {
-    const dueDate = new Date(today);
-    dueDate.setMonth(dueDate.getMonth() + i);
     schedule.push({
       installmentNumber: i,
-      dueDate: dueDate.toISOString().split('T')[0],
-      amount: emiAmount,
+      dueDate: addMonths(startDate, i),
+      amount: i === numInstallments ? lastFor(emiAmount) : emiAmount,
     });
   }
 
@@ -36,6 +38,15 @@ export function calculateEMI(input: EMICalculationInput): EMICalculationResult {
     emiAmount,
     schedule,
   };
+}
+
+/** `YYYY-MM-DD`, `months` later. Dates are plain days, so all of it is in UTC. */
+function addMonths(start: string | Date, months: number): string {
+  const from = new Date(start);
+  const due = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + months, 1));
+  const lastDay = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate();
+  due.setUTCDate(Math.min(from.getUTCDate(), lastDay));
+  return due.toISOString().split('T')[0];
 }
 
 /**

@@ -166,10 +166,8 @@ function SaleListPageInner() {
         return 'paid';
       case 'partial_with_promise':
         return sale.pendingAmount > 0 ? 'pending' : 'paid';
-      case 'self_finance': {
-        const schedule = (sale as any).installmentSchedule;
-        return schedule?.status || 'active';
-      }
+      case 'self_finance':
+        return sale.completedAt ? 'completed' : 'active';
       case 'company_finance':
         return sale.financePaymentStatus || 'pending';
       default:

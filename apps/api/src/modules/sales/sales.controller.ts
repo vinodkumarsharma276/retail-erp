@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { salesService } from './sales.service.js';
+import { SaleError, salesService } from './sales.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { getCurrentUserPermissions } from '../../middleware/permissions.js';
@@ -12,6 +12,15 @@ const SALE_TYPE_PERMISSION: Record<string, string> = {
   self_finance: 'sales.create_self_finance',
   company_finance: 'sales.create_company_finance',
 };
+
+function sendFailure(reply: FastifyReply, error: unknown, fallback: string) {
+  if (error instanceof SaleError) return sendError(reply, error.message, error.status);
+  return sendError(reply, error instanceof Error ? error.message : fallback, 500);
+}
+
+/** Without "see real sales", self-finance sales are only ever shown as their cash copy. */
+const isRestrictedViewer = async (request: FastifyRequest) =>
+  !(await getCurrentUserPermissions(request)).includes('sales.view_real');
 
 export const salesController = {
   async list(
@@ -40,10 +49,12 @@ export const salesController = {
       const { shopId, shopIds, allShops } = request.shopFilter!;
       // Without "see real sales" a user gets the restricted view: real records,
       // except self-finance sales, which show as their cash-sale copy.
-      const restrictedViewer = !(await getCurrentUserPermissions(request)).includes('sales.view_real');
+      const restrictedViewer = await isRestrictedViewer(request);
 
+      // Filtering by profit would tell the cost to someone who isn't shown it.
+      const canSeeProfit = (await getCurrentUserPermissions(request)).includes('sales.section.profit');
       const parsePct = (v?: string) => {
-        if (v === undefined || v === '') return undefined;
+        if (!canSeeProfit || v === undefined || v === '') return undefined;
         const n = Number(v);
         return Number.isFinite(n) ? n : undefined;
       };
@@ -68,8 +79,7 @@ export const salesController = {
 
       return sendPaginated(reply, sales, { page, pageSize, totalItems });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch sales';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch sales');
     }
   },
 
@@ -119,26 +129,7 @@ export const salesController = {
       const sale = await salesService.create(shopId, request.body, userId, { autoApprove });
       return sendSuccess(reply, sale, 201);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to create sale';
-      if (
-        message === 'Product not found' ||
-        message === 'Customer not found' ||
-        message === 'Guarantor not found' ||
-        message === 'Finance company not found'
-      ) {
-        return sendError(reply, message, 404);
-      }
-      if (
-        message === 'Product does not belong to this shop' ||
-        message === 'Product is not available for sale' ||
-        message === 'Guarantor is required for self-finance sales' ||
-        message === 'Number of installments is required for self-finance sales' ||
-        message === 'Interest rate is required for self-finance sales' ||
-        message === 'Finance company is required for company-finance sales'
-      ) {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to create sale');
     }
   },
 
@@ -147,15 +138,14 @@ export const salesController = {
     reply: FastifyReply,
   ) {
     try {
-      const restrictedViewer = !(await getCurrentUserPermissions(request)).includes('sales.view_real');
+      const restrictedViewer = await isRestrictedViewer(request);
       const sale = await salesService.getById(request.params.id, restrictedViewer);
       if (!sale) {
         return sendError(reply, 'Sale not found', 404);
       }
       return sendSuccess(reply, sale);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch sale';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch sale');
     }
   },
 
@@ -188,34 +178,11 @@ export const salesController = {
     reply: FastifyReply,
   ) {
     try {
-      const shopId = request.shopFilter!.shopId;
       const userId = request.currentUser!.userId;
-      const sale = await salesService.update(request.params.id, shopId, request.body, userId);
+      const sale = await salesService.update(request.params.id, request.body, userId);
       return sendSuccess(reply, sale);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update sale';
-      if (
-        message === 'Sale not found' ||
-        message === 'Customer not found' ||
-        message === 'Guarantor not found' ||
-        message === 'Finance company not found'
-      ) {
-        return sendError(reply, message, 404);
-      }
-      if (
-        message === 'Sale does not belong to this shop' ||
-        message === 'Product cannot be changed when editing a sale' ||
-        message === 'Guarantor is required for self-finance sales' ||
-        message === 'Number of installments is required for self-finance sales' ||
-        message === 'Interest rate is required for self-finance sales' ||
-        message === 'Finance company is required for company-finance sales' ||
-        message === 'Sale date cannot be in the future' ||
-        message.startsWith('Sale date cannot be before') ||
-        message.startsWith('This sale already has installment activity')
-      ) {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to update sale');
     }
   },
 
@@ -233,8 +200,7 @@ export const salesController = {
       }
       return sendSuccess(reply, schedule);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch installments';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch installments');
     }
   },
 
@@ -249,8 +215,7 @@ export const salesController = {
       }
       return sendSuccess(reply, logs);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch activity';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch activity');
     }
   },
 
@@ -272,14 +237,7 @@ export const salesController = {
       );
       return sendSuccess(reply, updated);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to record finance payment';
-      if (message === 'Sale not found') {
-        return sendError(reply, message, 404);
-      }
-      if (message === 'Finance payment can only be recorded for company-finance sales') {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to record finance payment');
     }
   },
 
@@ -302,14 +260,7 @@ export const salesController = {
       );
       return sendSuccess(reply, updated);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to record payment';
-      if (message === 'Sale not found') {
-        return sendError(reply, message, 404);
-      }
-      if (message.includes('pending') || message.includes('exceeds')) {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to record payment');
     }
   },
 
@@ -321,8 +272,7 @@ export const salesController = {
       const companies = await salesService.listFinanceCompanies();
       return sendSuccess(reply, companies);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch finance companies';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch finance companies');
     }
   },
 
@@ -338,8 +288,7 @@ export const salesController = {
       });
       return sendSuccess(reply, { count });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to fetch pending count';
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to fetch pending count');
     }
   },
 
@@ -350,13 +299,9 @@ export const salesController = {
     try {
       const userId = request.currentUser!.userId;
       const updated = await salesService.approveSale(request.params.id, userId);
-      return sendSuccess(reply, updated);
+      return sendSuccess(reply, (await isRestrictedViewer(request)) ? await salesService.getById(updated.id, true) : updated);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to approve sale';
-      if (message === 'Sale not found') {
-        return sendError(reply, message, 404);
-      }
-      return sendError(reply, message, 500);
+      return sendFailure(reply, error, 'Failed to approve sale');
     }
   },
 };

@@ -1,7 +1,7 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
-import { generateSaleNumber } from '../../utils/id-generator.js';
+import { nextSaleNumber } from '../../utils/id-generator.js';
 
 type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>;
 
@@ -527,19 +527,8 @@ export const transfersService = {
         userId,
       );
 
-      const lastSale = await tx.saleRecord.findFirst({
-        where: {
-          saleNumber: { startsWith: `SALE-${transfer.fromShop.code.toUpperCase()}-` },
-        },
-        orderBy: { saleNumber: 'desc' },
-        select: { saleNumber: true },
-      });
       const saleDate = transfer.receivedAt ?? new Date();
-      const saleNumber = generateSaleNumber(
-        transfer.fromShop.code.toUpperCase(),
-        saleDate,
-        lastSale?.saleNumber ?? undefined,
-      );
+      const saleNumber = await nextSaleNumber(tx, transfer.fromShop.code, saleDate);
       // 30-day promise by default — customisable later.
       const promiseDate = new Date(saleDate);
       promiseDate.setDate(promiseDate.getDate() + 30);

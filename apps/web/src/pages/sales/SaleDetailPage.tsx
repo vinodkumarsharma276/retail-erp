@@ -132,9 +132,9 @@ function SaleDetailPageInner() {
       {
         saleId: id,
         payload: {
-          status: FinancePaymentStatus.RECEIVED,
-          referenceNumber: financeRefNumber.trim() || undefined,
-          receivedDate: new Date().toISOString().split('T')[0],
+          financePaymentStatus: FinancePaymentStatus.RECEIVED,
+          financeReferenceNumber: financeRefNumber.trim() || undefined,
+          financePaymentReceivedDate: new Date().toISOString().split('T')[0],
         },
       },
       {
@@ -162,7 +162,7 @@ function SaleDetailPageInner() {
         <AlertCircle className="h-12 w-12 text-destructive mb-4" />
         <h2 className="text-lg font-medium mb-2">Sale Not Found</h2>
         <p className="text-sm text-muted-foreground mb-4">
-          The sale record you are looking for does not exist.
+          It does not exist, or it belongs to another shop. Check the shop chosen at the top.
         </p>
         <button
           onClick={() => navigate(-1)}
@@ -174,6 +174,14 @@ function SaleDetailPageInner() {
       </div>
     );
   }
+
+  // An EMI sale owes through its EMIs and is paid on the installment account. A pending
+  // amount on it is left over from older code; money entered against it would leave the EMIs unpaid.
+  const isEmiSale = sale.saleType === SaleType.SELF_FINANCE;
+  const pendingOnSale = isEmiSale ? 0 : Number(sale.pendingAmount);
+  const emiBalance = (installmentData?.installments ?? [])
+    .filter((i) => !i.isRescheduled)
+    .reduce((sum, i) => sum + Number(i.remainingAmount), 0);
 
   return (
     <div>
@@ -191,7 +199,7 @@ function SaleDetailPageInner() {
           </h1>
           <div className="flex flex-wrap items-center gap-2 mt-1">
             <StatusBadge status={sale.saleType} />
-            {sale.pendingAmount > 0 && (
+            {pendingOnSale > 0 && (
               <StatusBadge status="pending" />
             )}
             <CompletionBadge completedAt={(sale as any).completedAt} variant="hero" />
@@ -265,13 +273,30 @@ function SaleDetailPageInner() {
                     : sale.paymentMode.replace(/_/g, ' ')
                 }
               />
-              {sale.pendingAmount > 0 && (
+              {pendingOnSale > 0 && (
                 <InfoRow
                   label="Pending Amount"
-                  value={formatINR(sale.pendingAmount)}
+                  value={formatINR(pendingOnSale)}
                 />
               )}
-              {sale.pendingAmount > 0 && canMarkPartialSettled && (
+              {isEmiSale && installmentData && (
+                <InfoRow label="EMI Balance" value={formatINR(emiBalance)} />
+              )}
+              {isEmiSale && sale.installmentSchedule && can('installments.detail') && (
+                <div className="sm:col-span-2">
+                  <Link
+                    to={`/installments/${sale.installmentSchedule.id}`}
+                    className={cn(
+                      'inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
+                      'hover:bg-primary-hover transition-colors',
+                    )}
+                  >
+                    <Banknote className="h-4 w-4" />
+                    Open Installment Account
+                  </Link>
+                </div>
+              )}
+              {pendingOnSale > 0 && canMarkPartialSettled && (
                 <div className="sm:col-span-2">
                   <button
                     type="button"
@@ -317,8 +342,8 @@ function SaleDetailPageInner() {
             </dl>
           </div>
 
-          {/* Profit & GST Breakdown Card (permission-gated) */}
-          {(canViewProfit || canViewPurchasePrice) && sale.product && (
+          {/* Profit & GST Breakdown Card — worked out from the purchase price, so it needs that permission */}
+          {canViewPurchasePrice && sale.product && (
             <ProfitBreakdownCard
               sellingPrice={sale.sellingPrice}
               purchasePrice={sale.product.purchasePrice}
@@ -370,7 +395,7 @@ function SaleDetailPageInner() {
                 </dl>
 
                 {/* Total Earnings — product profit + financing income */}
-                {sale.product && (() => {
+                {canViewProfit && canViewPurchasePrice && sale.product && (() => {
                   const sp = Number(sale.sellingPrice);
                   const dp = Number(sale.product.purchasePrice);
                   const outGst = Number(sale.gstAmount);
@@ -472,7 +497,7 @@ function SaleDetailPageInner() {
                       <h3 className="text-sm font-medium">
                         Installment Schedule
                       </h3>
-                      {installmentData.schedule?.id && (
+                      {can('installments.detail') && (
                         <Link
                           to={`/installments/${installmentData.schedule.id}`}
                           className={cn(
@@ -570,7 +595,7 @@ function SaleDetailPageInner() {
                                             id: inst.id,
                                             amount: Number(inst.remainingAmount),
                                             number: inst.installmentNumber,
-                                            scheduleId: installmentData?.schedule?.id,
+                                            scheduleId: installmentData.schedule.id,
                                           })
                                         }
                                         className={cn(
@@ -658,6 +683,11 @@ function SaleDetailPageInner() {
                             )}
                           />
                         </div>
+                        {financePaymentMutation.error && (
+                          <p className="text-xs text-destructive">
+                            {(financePaymentMutation.error as any)?.response?.data?.error ?? 'Failed to record payment'}
+                          </p>
+                        )}
                         <div className="flex items-center gap-2">
                           <button
                             onClick={handleRecordFinancePayment}
@@ -793,7 +823,7 @@ function SaleDetailPageInner() {
       )}
 
       {/* Record Payment Dialog */}
-      {showPaymentDialog && sale.pendingAmount > 0 && (
+      {showPaymentDialog && pendingOnSale > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="rounded-lg border bg-card p-6 shadow-xl w-full max-w-md mx-4">
             <h3 className="text-lg font-medium mb-4">Record Payment</h3>

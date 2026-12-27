@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import {
@@ -17,7 +17,7 @@ import {
   CreditCard,
   Shield,
 } from 'lucide-react';
-import { useValidationDialog, issuesFromFormErrors } from '../../components/ValidationDialog';
+import { useValidationDialog, issuesFromFormErrors, type ValidationIssue } from '../../components/ValidationDialog';
 import { cn } from '../../lib/utils';
 import { useDebounce } from '../../hooks/useDebounce';
 import { CityInput } from '../../components/CityInput';
@@ -374,13 +374,18 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
   // Auto-adjust financed amount = SP - down payment (for company finance)
   useEffect(() => {
     if (saleType === SaleType.COMPANY_FINANCE && sellingPrice > 0) {
-      setValue('financedAmount', Math.max(0, sellingPrice - downPayment));
+      // An existing sale keeps the amount agreed with the finance company until its price or down payment changes.
+      const agreed =
+        existingSale?.saleType === SaleType.COMPANY_FINANCE &&
+        Number(existingSale.sellingPrice) === sellingPrice &&
+        Number(existingSale.downPayment) === downPayment;
+      setValue('financedAmount', agreed ? Number(existingSale.financedAmount ?? 0) : Math.max(0, sellingPrice - downPayment));
     }
-  }, [saleType, sellingPrice, downPayment, setValue]);
+  }, [saleType, sellingPrice, downPayment, setValue, existingSale]);
 
   // Reset payment splits and down payment defaults when sale type changes
   useEffect(() => {
-    if (isEditMode) return; // edit mode locks saleType; defaults come from prefill
+    if (isEditMode) return; // the values come from the existing sale
     setPaymentSplits([{ mode: PaymentMode.CASH, amount: '' }]);
     setDownPaymentManuallySet(false);
     if (saleType === SaleType.COMPANY_FINANCE) {
@@ -395,6 +400,10 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
   // Edit-mode prefill — runs once when existingSale loads
   // -----------------------------------------------------------------------
   const editPrefilledRef = useRef(false);
+  /** The payment as loaded: a later balance payment can leave it not adding up, which only matters if it is edited. */
+  const loadedPaymentRef = useRef('');
+  const paymentSignature = (type: string, price: number, down: number, splits: typeof paymentSplits) =>
+    JSON.stringify([type === SaleType.FULL_PAYMENT ? price : down, splits.map((p) => [p.mode, Number(p.amount) || 0])]);
   useEffect(() => {
     if (!isEditMode) return;
     if (!existingSale) return;
@@ -448,19 +457,13 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
     if (s.guarantor) setSelectedGuarantor(s.guarantor as Customer);
 
     // Payment splits
-    if (Array.isArray(s.paymentBreakdown) && s.paymentBreakdown.length > 0) {
-      setPaymentSplits(
-        s.paymentBreakdown.map((b: { mode: PaymentMode; amount: number }) => ({
-          mode: b.mode,
-          amount: Number(b.amount),
-        })),
-      );
-    } else if (s.paymentMode) {
-      const totalPaid = s.saleType === 'full_payment'
-        ? Number(s.sellingPrice)
-        : Number(s.downPayment ?? 0);
-      setPaymentSplits([{ mode: s.paymentMode as PaymentMode, amount: totalPaid }]);
-    }
+    const totalPaid = s.saleType === 'full_payment' ? Number(s.sellingPrice) : Number(s.downPayment ?? 0);
+    const splits: typeof paymentSplits =
+      Array.isArray(s.paymentBreakdown) && s.paymentBreakdown.length > 0
+        ? s.paymentBreakdown.map((b: { mode: PaymentMode; amount: number }) => ({ mode: b.mode, amount: Number(b.amount) }))
+        : [{ mode: s.paymentMode as PaymentMode, amount: totalPaid }];
+    setPaymentSplits(splits);
+    loadedPaymentRef.current = paymentSignature(s.saleType, Number(s.sellingPrice), Number(s.downPayment ?? 0), splits);
 
     setDownPaymentManuallySet(true);
     editPrefilledRef.current = true;
@@ -558,8 +561,10 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
       interestRate,
       fileCharge,
       numInstallments,
+      startDate: watchedSaleDate || new Date(),
     });
-  }, [saleType, sellingPrice, downPayment, interestRate, fileCharge, numInstallments]);
+  }, [saleType, sellingPrice, downPayment, interestRate, fileCharge, numInstallments, watchedSaleDate]);
+  const lastEmi = emiResult?.schedule.at(-1)?.amount;
 
   // Effective monthly rate % = interest + (fileCharge / principal / months) × 100.
   // Mirrors server-side calculation so UI and DB agree.
@@ -578,8 +583,37 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
   const updateSaleMutation = useUpdateSaleMutation();
   const activeMutation = isEditMode ? updateSaleMutation : createSaleMutation;
 
+  /** The same money checks as the API, said before anything is sent. */
+  const paymentIssues = (): ValidationIssue[] => {
+    const issues: ValidationIssue[] = [];
+    if (saleType !== SaleType.FULL_PAYMENT) {
+      if (downPayment > sellingPrice) {
+        issues.push({ severity: 'block', title: 'Down payment is more than the selling price', field: 'downPayment' });
+      } else if (saleType === SaleType.SELF_FINANCE && downPayment === sellingPrice) {
+        issues.push({
+          severity: 'block',
+          title: 'Nothing is left to pay in EMIs',
+          detail: 'The down payment must be less than the selling price for an installment sale.',
+          field: 'downPayment',
+        });
+      }
+    }
+    const paid = saleType === SaleType.FULL_PAYMENT ? sellingPrice : downPayment;
+    const entered = paymentSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+    const untouched = isEditMode && paymentSignature(saleType, sellingPrice, downPayment, paymentSplits) === loadedPaymentRef.current;
+    if (!untouched && Math.abs(entered - paid) >= 0.01) {
+      issues.push({
+        severity: 'block',
+        title: 'The payment does not add up',
+        detail: `The payment modes come to ${formatINR(entered)}, but ${formatINR(paid)} is being paid.`,
+      });
+    }
+    return issues;
+  };
+
   const onSubmit = (formData: SaleFormValues) => {
     if (!selectedProduct || !selectedCustomer) return;
+    if (validation.show(paymentIssues())) return;
 
     // Discount is auto-calculated as MRP - Selling Price
     const autoDiscount = selectedProduct.mrp - Number(formData.sellingPrice);
@@ -800,6 +834,9 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
             <SummaryRow label="File Charge" value={formatINR(emiResult.fileCharge)} />
           )}
           <SummaryRow label="EMI / month" value={formatINR(emiResult.emiAmount)} />
+          {lastEmi !== undefined && lastEmi !== emiResult.emiAmount && (
+            <SummaryRow label="Last EMI" value={formatINR(lastEmi)} />
+          )}
           <div className="flex justify-between border-t pt-2 font-semibold text-base">
             <span>Total Amount</span>
             <span className="text-primary">
@@ -854,7 +891,11 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
         <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>
-            Editing this sale will reset any installment payments, finance payment status, and partial-promise settlements. Product and sale type cannot be changed.
+            The product cannot be changed. Payments already recorded are kept.
+            {existingSale.saleType === SaleType.SELF_FINANCE &&
+              ' Changing the price, down payment, sale date, sale type or EMI terms makes a new EMI schedule, so it is not possible once a payment, penalty or promise is recorded. Everything else can still be edited.'}
+            {existingSale.saleType === SaleType.COMPANY_FINANCE &&
+              ' Changing the finance company or the financed amount sets the finance payment back to pending.'}
           </span>
         </div>
       )}
@@ -1084,9 +1125,9 @@ function SaleCreatePageInner({ editingSaleId }: { editingSaleId?: string }) {
           </div>
           {isEditMode && (
             <p className="-mt-3 mb-4 text-xs text-muted-foreground">
-              Changing the sale type will reset payment status, finance details
-              and any installment schedule for this sale. The change will be
-              recorded in the sale's activity log.
+              Changing the sale type replaces the terms of the old type, including
+              any finance payment recorded. The change is recorded in the sale's
+              activity log.
             </p>
           )}
 
@@ -2730,26 +2771,32 @@ function PaymentSplitSection({
   totalRequired,
 }: {
   splits: Array<{mode: PaymentMode; amount: number | ''}>;
-  onChange: (splits: Array<{mode: PaymentMode; amount: number | ''}>) => void;
+  onChange: Dispatch<SetStateAction<Array<{mode: PaymentMode; amount: number | ''}>>>;
   totalRequired: number;
 }) {
   const prevTotalRef = useRef(totalRequired);
   const userEditedRef = useRef(false);
 
-  // Auto-fill single split amount to match totalRequired
+  // Keep a single mode at the amount required until the user types another one. Works on the
+  // current splits, never the rendered ones: an edited sale's own splits may just have been loaded.
   useEffect(() => {
-    if (splits.length === 1) {
-      const currentAmt = splits[0].amount;
-      const prevTotal = prevTotalRef.current;
-      // Auto-fill if: amount is empty, or it matches previous totalRequired (user hasn't manually edited)
-      if (!userEditedRef.current || currentAmt === '' || currentAmt === prevTotal) {
-        onChange([{ ...splits[0], amount: totalRequired || '' }]);
-        userEditedRef.current = false;
-      }
-    }
+    const previous = prevTotalRef.current;
     prevTotalRef.current = totalRequired;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [totalRequired]);
+    onChange((current) => {
+      if (current.length !== 1) return current;
+      const { amount } = current[0];
+      const follows = !userEditedRef.current || amount === '' || amount === previous;
+      const next = totalRequired || '';
+      return follows && amount !== next ? [{ ...current[0], amount: next }] : current;
+    });
+  }, [totalRequired, onChange]);
+
+  // Changing the sale type empties the amount after the effect above has run
+  useEffect(() => {
+    if (splits.length === 1 && splits[0].amount === '' && !userEditedRef.current && totalRequired > 0) {
+      onChange((current) => (current.length === 1 && current[0].amount === '' ? [{ ...current[0], amount: totalRequired }] : current));
+    }
+  }, [splits, totalRequired, onChange]);
 
   const totalEntered = splits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
   const isMatch = Math.abs(totalEntered - totalRequired) < 0.01;
