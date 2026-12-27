@@ -86,7 +86,6 @@ export function DistributorDetailPage() {
     pageSize: 1000,
     distributorId: id,
     paymentStatus: 'pending,partial',
-    allShops: true,
   });
   const allPurchases = allPurchasesQuery.data?.data ?? [];
   // A payment made with one shop in the header pays only that shop's bills; All Shops pays any.
@@ -171,7 +170,7 @@ export function DistributorDetailPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          {can('purchases.create') && (
+          {(can('purchases.create') || can('purchases.create_unbilled')) && (
             allShopsMode ? (
               <button
                 disabled
@@ -633,7 +632,6 @@ function InvoicesTab({ distributorId, pendingOnly }: { distributorId: string; pe
     distributorId,
     // Filtered by the server, so every page is full and the count is right.
     paymentStatus: pendingOnly ? 'pending,partial' : '',
-    allShops: true, // Show invoices across all shops for this distributor
   });
 
   const purchases = purchasesQuery.data?.data ?? [];

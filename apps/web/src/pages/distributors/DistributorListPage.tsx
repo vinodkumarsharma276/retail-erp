@@ -319,7 +319,7 @@ export function DistributorListPage() {
       header: 'Actions',
       render: (row) => (
         <div className="flex items-center gap-2">
-          {can('purchases.create') && !allShopsMode && (
+          {(can('purchases.create') || can('purchases.create_unbilled')) && !allShopsMode && (
           <button
             onClick={(e) => {
               e.stopPropagation();

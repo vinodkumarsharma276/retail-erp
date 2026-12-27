@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, Building2, Check, Globe, Link2, Pencil, Plus, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Building2, Check, Globe, Link2, Pencil, Plus, Search, Undo2, X } from 'lucide-react';
 import type {
   DistributorOverwriteField,
   ImportAttributeDefinition,
@@ -13,6 +13,8 @@ import { Badge } from '../../components/ui/badge';
 import { Select } from '../../components/ui/select';
 import { CategorySelect } from '../../components/CategorySelect';
 import { Input } from '../../components/ui/input';
+import { useDebounce } from '../../hooks/useDebounce';
+import { useDistributorsQuery } from '../../hooks/useDistributors';
 
 /**
  * The parts of one invoice on the import review: who it is from, and what
@@ -29,6 +31,68 @@ export interface SupplierActions {
   add: (supplier: PurchaseImportPreviewInvoice['distributor']) => void;
   /** Whether this person may add distributors. */
   canAdd: boolean;
+}
+
+const SUPPLIERS_SHOWN = 8;
+
+/** Any supplier the shop has on file, for one the sheet names in a way nothing here recognised. */
+function SupplierSearch({
+  busy,
+  onChoose,
+  onClose,
+}: {
+  busy: boolean;
+  onChoose: (distributorId: string) => void;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState('');
+  const search = useDebounce(text.trim(), 300);
+  const query = useDistributorsQuery({
+    page: 1, pageSize: SUPPLIERS_SHOWN, search: search || undefined, sortBy: 'companyName', sortDir: 'asc',
+  });
+  const found = query.data?.data ?? [];
+  const more = (query.data?.pagination.totalItems ?? 0) - found.length;
+
+  return (
+    <div className="mt-2 rounded-md border bg-card p-2.5">
+      <div className="flex items-center gap-2">
+        <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <Input
+          autoFocus
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Search this shop’s suppliers…"
+          aria-label="Search this shop’s suppliers"
+          className="h-8 text-xs"
+        />
+        <Button size="xs" variant="ghost" onClick={onClose}>Close</Button>
+      </div>
+      <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+        {found.map((s) => (
+          <li key={s.id} className="flex flex-wrap items-center gap-2 rounded border px-2.5 py-1.5">
+            <span className="font-medium">{s.companyName}</span>
+            <span className="text-xs text-muted-foreground">
+              {[s.gstNumber && `GSTIN ${s.gstNumber}`, s.phone && `ph ${s.phone}`, s.city].filter(Boolean).join(' · ')}
+            </span>
+            <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => onChoose(s.id)}>
+              <Link2 className="mr-1 h-3 w-3" /> Use this supplier
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        {query.isError
+          ? 'Could not load the suppliers.'
+          : query.isLoading
+            ? 'Loading suppliers…'
+            : found.length === 0
+              ? 'No supplier of this shop matches.'
+              : more > 0
+                ? `${more} more — type to narrow.`
+                : ''}
+      </p>
+    </div>
+  );
 }
 
 /**
@@ -48,6 +112,17 @@ export function SupplierPanel({
   busy: boolean;
 }) {
   const d = inv.distributor;
+  const [searching, setSearching] = useState(false);
+  const supplierSearch = searching && (
+    <SupplierSearch
+      busy={busy}
+      onClose={() => setSearching(false)}
+      onChoose={(id) => {
+        setSearching(false);
+        actions.choose(d.sheetKey, id);
+      }}
+    />
+  );
   const scope =
     invoicesFromSupplier > 1 ? ` Applies to all ${invoicesFromSupplier} invoices from this supplier in the sheet.` : '';
   const details = [
@@ -78,7 +153,18 @@ export function SupplierPanel({
               <Undo2 className="h-3 w-3" /> Undo
             </button>
           )}
+          {!searching && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setSearching(true)}
+              className="text-xs text-muted-foreground underline hover:text-foreground"
+            >
+              Choose another
+            </button>
+          )}
         </div>
+        {supplierSearch}
         {d.matchedName !== d.name && (
           <p className="mt-1 text-xs text-muted-foreground">The sheet calls them “{d.name}”.</p>
         )}
@@ -165,10 +251,16 @@ export function SupplierPanel({
             You can’t add distributors — ask someone who can, then open this again.
           </span>
         )}
+        {!searching && (
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => setSearching(true)}>
+            <Search className="mr-1 h-3 w-3" /> Find on file
+          </Button>
+        )}
         <span className="text-xs text-muted-foreground">
-          The invoice can’t be imported until its supplier is {hasLookAlikes ? 'linked or added' : 'added'}.{scope}
+          The invoice can’t be imported until its supplier is linked or added.{scope}
         </span>
       </div>
+      {supplierSearch}
     </div>
   );
 }

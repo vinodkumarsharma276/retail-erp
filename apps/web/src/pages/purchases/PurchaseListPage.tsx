@@ -23,7 +23,7 @@ import { DateInput } from '../../components/DateInput';
 import { StatusBadge } from '../../components/StatusBadge';
 import { formatINR, formatDateIN, getCurrentFinancialYearRange, getLastFinancialYearRange } from '@retailerp/shared-utils';
 import type { Purchase } from '@retailerp/shared-types';
-import { usePermission } from '../../hooks/usePermission';
+import { useAnyPermission, usePermission } from '../../hooks/usePermission';
 import { useShopStore, isAllShops } from '../../stores/shop-store';
 
 const PAGE_SIZE = 20;
@@ -40,7 +40,7 @@ const defaultDateFrom = () => getCurrentFinancialYearRange().dateFrom;
 export function PurchaseListPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const canCreate = usePermission('purchases.create');
+  const canCreate = useAnyPermission('purchases.create', 'purchases.create_unbilled');
   const canViewDetail = usePermission('purchases.detail');
   const canDelete = usePermission('purchases.delete');
   // What is still owed on each purchase. Its own permission, because seeing

@@ -182,6 +182,8 @@ export function PurchaseImportPage() {
   /** The sheet's new suppliers, frozen while the bulk-add dialog is open. */
   const [bulkSuppliers, setBulkSuppliers] = useState<SupplierToAdd[] | null>(null);
   const canAddDistributor = usePermission('distributors.create');
+  const canImportBilled = usePermission('purchases.create');
+  const canImportUnbilled = usePermission('purchases.create_unbilled');
 
   // --- The saved import -------------------------------------------------------------
   // A sheet is kept in the database from the moment it is read, and every check
@@ -380,6 +382,15 @@ export function PurchaseImportPage() {
       // Purchases without a bill first: that sheet has no quantity column,
       // which is what tells it apart from an ordinary purchase sheet.
       const withoutBill = readUnbilledSheet(wb, categoryChoices);
+      const isUnbilled = Boolean(withoutBill && withoutBill.rows.length > 0);
+      if (isUnbilled ? !canImportUnbilled : !canImportBilled) {
+        setReadError(
+          isUnbilled
+            ? "That sheet lists goods bought without a bill, which you don't have permission to record."
+            : "You can only import sheets of goods bought without a bill, and that sheet isn't one.",
+        );
+        return;
+      }
       if (withoutBill && withoutBill.rows.length > 0) {
         setUnbilled(withoutBill);
         setPurchaseSheet(null);

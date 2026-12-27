@@ -1386,11 +1386,12 @@ export function PurchaseCreatePage() {
   const [searchParams] = useSearchParams();
   const can = useCanCheck();
   // Buying off the books is kept to the people answerable for it, so the
-  // choice is not offered to anyone else — and with only one kind left to
-  // record, there is nothing to choose.
+  // choice is not offered to anyone else — and with only one kind the person
+  // may record, there is nothing to choose.
   const mayRecordUnbilled = can('purchases.create_unbilled');
+  const mayRecordBilled = can('purchases.create');
   const [kind, setKind] = useState<'billed' | 'unbilled' | null>(
-    mayRecordUnbilled ? null : 'billed',
+    !mayRecordUnbilled ? 'billed' : !mayRecordBilled ? 'unbilled' : null,
   );
 
   // Set when the purchase was started from a supplier's own page.
@@ -1412,7 +1413,7 @@ export function PurchaseCreatePage() {
   if (kind === 'unbilled')
     return (
       <UnbilledPurchaseForm
-        onBack={() => setKind(null)}
+        onBack={() => (mayRecordBilled ? setKind(null) : navigate(-1))}
         presetDistributor={preset.distributor}
       />
     );
@@ -1457,27 +1458,25 @@ export function PurchaseCreatePage() {
           </span>
         </button>
 
-        {mayRecordUnbilled && (
-          <button
-            type="button"
-            onClick={() => setKind('unbilled')}
-            className={cn(
-              'group rounded-lg border bg-card p-6 text-left transition-colors',
-              'hover:border-primary/60 hover:bg-primary-muted/30',
-            )}
-          >
-            <NotebookPen className="h-7 w-7 text-primary" />
-            <h2 className="mt-3 text-lg font-medium">Without a bill</h2>
-            <p className="text-caption mt-1">
-              Goods bought with no invoice at all. No tax, and the invoice number is the next
-              one in the shop's own series.
-            </p>
-            <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary">
-              Continue
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-            </span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setKind('unbilled')}
+          className={cn(
+            'group rounded-lg border bg-card p-6 text-left transition-colors',
+            'hover:border-primary/60 hover:bg-primary-muted/30',
+          )}
+        >
+          <NotebookPen className="h-7 w-7 text-primary" />
+          <h2 className="mt-3 text-lg font-medium">Without a bill</h2>
+          <p className="text-caption mt-1">
+            Goods bought with no invoice at all. No tax, and the invoice number is the next
+            one in the shop's own series.
+          </p>
+          <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary">
+            Continue
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          </span>
+        </button>
       </div>
 
       <p className="text-caption mt-6">
