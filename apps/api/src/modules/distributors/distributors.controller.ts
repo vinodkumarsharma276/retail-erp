@@ -14,7 +14,8 @@ import type { ParsedCreditor, CandidateDistributor } from '@retailerp/shared-uti
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { prisma } from '../../config/database.js';
-import { CHOOSE_SHOP_MESSAGE, shopsInView, singleShop } from './distributor-scope.js';
+import { CHOOSE_SHOP_MESSAGE, singleShop } from './distributor-scope.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 
 export const distributorsController = {
   async list(

@@ -100,7 +100,8 @@ npm run docs:test                             # context-checker regression tests
 ### Shops
 - Within a tenant, data is further scoped by shop. `middleware/shop-scope.ts` sets
   `request.shopFilter` (`shopId`, `shopIds`, `allShops`) from the JWT + `X-Shop-Id` header.
-  Services must honour it.
+  Services must honour it. `shopScope` does not check the shop of a record addressed by ID: add
+  `requireInView` (`middleware/shop-view.ts`) to by-ID routes.
 - **Distributors (suppliers) belong to one shop** (`Distributor.shopId`): the same business
   supplying two shops is two records. Match, list and duplicate-check suppliers within the
   shop; a purchase's supplier must be its shop's. See [distributors](docs/features/distributors.md).

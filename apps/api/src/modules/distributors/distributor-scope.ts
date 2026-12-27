@@ -1,12 +1,8 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { prisma } from '../../config/database.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 
 type ShopFilter = NonNullable<FastifyRequest['shopFilter']>;
-
-/** The shops a request sees: the header's shop, or every shop it can reach in All Shops. */
-export function shopsInView(sf: ShopFilter): string[] {
-  return sf.allShops && sf.shopIds?.length ? sf.shopIds : [sf.shopId];
-}
 
 /**
  * A supplier belongs to one shop (each shop is its own GST entity), so a
