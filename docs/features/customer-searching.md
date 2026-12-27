@@ -197,6 +197,8 @@ automatically grant them. Defaults live in
 via [permission sync](../../apps/api/prisma/seed/sync-permission-catalog.ts).
 [Field access](../../apps/api/src/middleware/field-access.ts) strips `mobile`, `altMobile`, `coMobile`,
 `coAltMobile`, `phone` and `rawValues` without `customers.view_phone`; absent fields must stay absent in cache.
+It also strips `isGuarantor` from `/customer-matches` without `customers.view_guarantor_chain`, as the
+Customers API does; co-applicants on register entries stay visible (owner decision).
 The API caches permissions for 60 s; in-app edits invalidate immediately, scripts do not.
 
 Routes run authentication and shop middleware, but register reads are deliberately tenant-wide,

@@ -156,8 +156,8 @@ Offline writes, sync/conflict handling, notifications and invoice sharing remain
 - [Customer Searching](customer-searching.md) is a separate register, not another sale table.
 - Shared [permissions](../../packages/shared-types/src/permissions.ts) and
   [access prerequisites](../../packages/shared-types/src/access.ts) must change together with
-  API/UI behavior. Customer embedded sale/history reads currently bypass the sales projection;
-  see the customer doc's confirmed gap.
+  API/UI behavior. Customer detail and purchase history reuse the public projection
+  (`toPublicSales`); see [Customers](customers.md#sale-details-inside-customer-responses).
 
 ## Code and source references
 
@@ -192,8 +192,7 @@ Acceptance to verify at runtime:
 
 ## Known gaps and next work
 
-Confirmed source gaps: target-shop checks are inconsistent; customer responses bypass restricted
-sale projection; create/update return real service results rather than explicitly reapplying the
+Confirmed source gaps: target-shop checks are inconsistent; create/update return real service results rather than explicitly reapplying the
 restricted list/detail projection. Verify all write responses for customized grants.
 Web edit warnings/type locking disagree with service behavior. Breakdown sums are not schema-checked.
 EMI generation is current-date-based, not sale-date-based, and rounding may diverge from total payable.

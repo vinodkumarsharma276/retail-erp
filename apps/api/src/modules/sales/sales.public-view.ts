@@ -75,6 +75,12 @@ async function copiesFor(sales: Array<{ id: string; saleType: string }>) {
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** The restricted view of sales another module has loaded, e.g. a customer's purchase history. */
+export async function toPublicSales(sales: RealSale[]) {
+  const copies = await copiesFor(sales);
+  return sales.map((s) => toPublicSale(s, copies.get(s.id)));
+}
+
 const LIST_INCLUDE = {
   product: { select: { id: true, brand: true, modelNumber: true, serialNumber: true } },
   customer: { select: { id: true, name: true, phone: true, customerCode: true } },

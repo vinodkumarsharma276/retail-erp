@@ -24,6 +24,9 @@ const RULES: FieldRule[] = [
   { prefix: '/api/v1/customers', permission: 'customers.view_aadhaar', fields: ['aadhaarNumber'] },
   { prefix: '/api/v1/customers', permission: 'customers.view_phone', fields: ['phone', 'altPhone'] },
   { prefix: '/api/v1/customers', permission: 'customers.view_guarantor_chain', fields: ['guarantor', 'guarantorId', 'guaranteedCustomers', 'isGuarantor'] },
+  // Sales inside a customer. The GST paid gives the cost away: cost = GST × (100 + rate) / rate.
+  { prefix: '/api/v1/customers', permission: 'sales.section.purchase_price', fields: ['purchasePrice', 'purchaseGstAmount'] },
+  { prefix: '/api/v1/customer-search', permission: 'customers.view_guarantor_chain', fields: ['isGuarantor'] },
   { prefix: '/api/v1/customer-search', permission: 'customers.view_phone', fields: ['mobile', 'altMobile', 'coMobile', 'coAltMobile', 'phone', 'rawValues'] },
   { prefix: '/api/v1/distributors', permission: 'distributors.view_bank_details', fields: ['bankName', 'bankAccountNumber', 'bankIfsc', 'bankBranch'] },
   { prefix: '/api/v1/distributors', permission: 'distributors.view_gst', fields: ['gstNumber', 'panNumber'] },
@@ -51,7 +54,9 @@ function strip(value: unknown, fields: Set<string>, depth = 0): unknown {
 }
 
 async function hiddenFieldsFor(request: FastifyRequest): Promise<Set<string> | null> {
-  const url = request.url ?? '';
+  // The matched route, not the address as typed: `/api/v1/%63ustomers` reaches
+  // the same handler but wouldn't match a prefix.
+  const url = request.routeOptions?.url ?? request.url ?? '';
   const rules = RULES.filter((r) => url.startsWith(r.prefix));
   if (rules.length === 0 || !request.currentUser) return null;
   const perms =
