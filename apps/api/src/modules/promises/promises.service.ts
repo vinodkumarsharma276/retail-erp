@@ -146,12 +146,12 @@ export const promisesService = {
   async list(
     query: { scheduleId?: string; customerId?: string; status?: InstallmentPromiseStatus },
     tenantId: string,
-    shopIds: string[],
+    accounts: Prisma.InstallmentScheduleWhereInput,
   ) {
     const rows = await prisma.installmentPromise.findMany({
       where: {
         tenantId,
-        schedule: { sale: { shopId: { in: shopIds } } },
+        schedule: accounts,
         scheduleId: query.scheduleId,
         customerId: query.customerId,
       },

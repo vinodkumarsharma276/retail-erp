@@ -6,24 +6,15 @@ import { computeDaysOverdue, mergeInstallmentSettings, toDateOnly } from './inst
 import type { CallListResponse, CallListRow } from '@retailerp/shared-types';
 import { businessDay, businessToday } from '../../utils/business-date.js';
 import { promisesService } from '../promises/promises.service.js';
+import { assignedTo, type AccountScope } from './installments.access.js';
+import { currentCollector } from './installments.assignments.js';
 
-/**
- * Scope object passed to read endpoints. `shopId` is always set (the user's
- * currently-active shop). When `shopIds` is also set we are in "All Shops"
- * mode: the read should fan out across every accessible shop.
- */
-type ReadScope = { shopId: string; shopIds?: string[] };
-
-/**
- * Builds the `sale.shopId` Prisma filter fragment for a read scope. In
- * single-shop mode returns `{ shopId: 'x' }`; in all-shops mode returns
- * `{ shopId: { in: [...] } }`.
- */
-function saleScopeFilter(scope: ReadScope): Prisma.SaleRecordWhereInput {
-  if (scope.shopIds && scope.shopIds.length > 0) {
-    return { shopId: { in: scope.shopIds } };
-  }
-  return { shopId: scope.shopId };
+/** The sales whose accounts a list may show: those of the scope's shops and, for a collector, only their own. */
+function saleScopeFilter(scope: AccountScope): Prisma.SaleRecordWhereInput {
+  return {
+    shopId: scope.shopIds?.length ? { in: scope.shopIds } : scope.shopId,
+    ...(scope.collectorId ? { installmentSchedule: assignedTo(scope.collectorId) } : {}),
+  };
 }
 
 export const installmentsService = {
@@ -32,7 +23,7 @@ export const installmentsService = {
    * with optional status filter.
    */
   async listSchedules(
-    scope: ReadScope,
+    scope: AccountScope,
     filters: {
       skip: number;
       take: number;
@@ -139,7 +130,7 @@ export const installmentsService = {
    * EMI due dates never move; promises only decide when to call.
    */
   async getCallList(
-    scope: ReadScope,
+    scope: AccountScope,
     tenantId: string,
     date: string,
     opts?: { zone?: string },
@@ -327,7 +318,7 @@ export const installmentsService = {
     return { date, rows, snoozed };
   },
 
-  async getOverdue(scope: ReadScope, opts?: { zone?: string }) {
+  async getOverdue(scope: AccountScope, opts?: { zone?: string }) {
     const today = businessToday();
 
     // Stored statuses only move when something reads or pays them; bring them up to date first.
@@ -431,7 +422,7 @@ export const installmentsService = {
    * for employees. Optionally filter by assigned employee.
    */
   async getCollectionsForDate(
-    scope: ReadScope,
+    scope: AccountScope,
     date: string,
     employeeId?: string,
     opts?: { zone?: string },
@@ -610,7 +601,7 @@ export const installmentsService = {
    * who actually paid (on or around their due date) over a period.
    */
   async getPaidCollectionsForDateRange(
-    scope: ReadScope,
+    scope: AccountScope,
     dateFrom: string,
     dateTo: string,
     opts?: { zone?: string },
@@ -691,7 +682,7 @@ export const installmentsService = {
    * (e.g., last 2 weeks to today). Optionally filter by assigned employee.
    */
   async getCollectionsForDateRange(
-    scope: ReadScope,
+    scope: AccountScope,
     dateFrom: string,
     dateTo: string,
     employeeId?: string,
@@ -966,14 +957,6 @@ export const installmentsService = {
             },
           },
         },
-        collectionAssigns: {
-          where: { isActive: true },
-          select: {
-            employee: {
-              select: { id: true, fullName: true, username: true },
-            },
-          },
-        },
       },
     });
 
@@ -981,7 +964,8 @@ export const installmentsService = {
 
     // Reshape to the response contract expected by the web client:
     // { schedule, installments, sale, customer, product, guarantor, shop, collectionAssigns }
-    const { sale, installments, collectionAssigns, ...scheduleCore } = schedule;
+    const { sale, installments, ...scheduleCore } = schedule;
+    const employee = await currentCollector(scheduleId, scheduleCore.tenantId, sale.shop.id);
     const { customer, product, guarantor, shop, ...saleCore } = sale;
 
     // The rate actually in force, so the screen never has to guess the shop
@@ -1003,7 +987,7 @@ export const installmentsService = {
       product,
       guarantor,
       shop,
-      collectionAssigns,
+      collectionAssigns: employee ? [{ employee }] : [],
     };
   },
 
@@ -1088,7 +1072,7 @@ export const installmentsService = {
    * Search installment schedules by ledger number, sale number, customer phone, or customer name.
    * Used for quick lookup when a customer walks in to pay.
    */
-  async searchSchedules(scope: ReadScope, query: string, filterBy: string) {
+  async searchSchedules(scope: AccountScope, query: string, filterBy: string) {
     const searchTerm = query.trim();
     if (!searchTerm) return [];
 

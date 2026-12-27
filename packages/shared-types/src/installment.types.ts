@@ -47,6 +47,29 @@ export interface InstallmentPayment {
   createdAt: string;
 }
 
+/** An open account on the "Assign collectors" screen. */
+export interface AssignableAccount {
+  scheduleId: string;
+  saleNumber: string;
+  ledgerNumber: string;
+  shopCode: string;
+  customer: { name: string; phone: string; zone: string | null; area: string };
+  owed: number;
+  overdue: number;
+  nextDue: string | null;
+  collector: { id: string; name: string } | null;
+  /** Who it was assigned to, when that person can no longer collect in the shop. */
+  formerCollector: string | null;
+}
+
+export interface AssignmentSummary {
+  /** Open accounts in the shops on screen. */
+  total: number;
+  /** Of those, how many nobody is working on. */
+  unassigned: number;
+  collectors: Array<{ id: string; name: string; shopIds: string[]; seesAllAccounts: boolean; accounts: number }>;
+}
+
 export interface EMICalculationInput {
   sellingPrice: number;
   downPayment: number;

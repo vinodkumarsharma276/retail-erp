@@ -118,6 +118,8 @@ const EXTRA_REQUIRES: Record<string, string[]> = {
   'sales.create_self_finance': ['customers.list', 'products.list', 'sales.view_real'],
   'transfers.initiate': ['products.list'],
   'employees.assign_collection_route': ['installments.list'],
+  // Handing out work needs the whole shop in view.
+  'installments.assign_to_employee': ['installments.view_all_accounts'],
   'users.change_role': ['roles.list'],
   'users.edit_permissions': ['roles.list'],
   'shop.view_all': ['shop.switch'],
@@ -159,8 +161,21 @@ export function isSanitizedViewer(perms: Set<string>): boolean {
   return perms.has('sales.view_sanitized') && !perms.has('sales.view_real');
 }
 
+/**
+ * True for a collector: someone with installment access who may see and act on
+ * only the accounts assigned to them. A person without installment access is
+ * not limited by this; other permissions decide what they see.
+ */
+export function seesOnlyAssignedAccounts(perms: Set<string>): boolean {
+  return (perms.has('installments.list') || perms.has('installments.detail')) && !perms.has('installments.view_all_accounts');
+}
+
 /** Every permission `key` needs before it can take effect. */
 export function prerequisitesFor(key: string): string[] {
+  // It widens whichever installment access someone has, so it must not drop out
+  // (and hide the shop's accounts) when they have only the list or only the detail.
+  if (key === 'installments.view_all_accounts') return [];
+
   const out = new Set<string>();
   if (NAV_TARGET[key]) out.add(NAV_TARGET[key]);
   else if (key.startsWith('nav.')) out.add(`${key.slice(4)}.list`);

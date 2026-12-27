@@ -1,4 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { assignedTo, onlyAssignedTo } from '../installments/installments.access.js';
 import { bankService } from './bank.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
@@ -189,7 +190,7 @@ export const bankController = {
     reply: FastifyReply,
   ) {
     try {
-      const suggestions = await bankService.getSuggestedMatches(request.params.id);
+      const suggestions = await bankService.getSuggestedMatches(request.params.id, assignedTo(await onlyAssignedTo(request)));
       if (suggestions === null) {
         return sendError(reply, 'Transaction not found', 404);
       }

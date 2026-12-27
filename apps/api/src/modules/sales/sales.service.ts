@@ -700,8 +700,13 @@ export const salesService = {
 
       // 1. Tear down the existing schedule — only when it is being rebuilt, and
       //    (per the guard above) only when nothing has been collected on it.
+      let collector: { employeeId: string; shopId: string; isActive: boolean } | null = null;
       if (existing.installmentSchedule && rebuildSchedule) {
         const scheduleId = existing.installmentSchedule.id;
+        collector = await tx.employeeCollectionAssignment.findUnique({
+          where: { scheduleId },
+          select: { employeeId: true, shopId: true, isActive: true },
+        });
         await tx.installmentRollLog.deleteMany({ where: { scheduleId } });
         await tx.employeeCollectionAssignment.deleteMany({ where: { scheduleId } });
         await tx.installment.deleteMany({ where: { scheduleId } });
@@ -807,6 +812,12 @@ export const salesService = {
             status: 'active',
           },
         });
+        // The new schedule is the same account to its collector.
+        if (collector) {
+          await tx.employeeCollectionAssignment.create({
+            data: { tenantId: existing.tenantId, scheduleId: schedule.id, ...collector },
+          });
+        }
         for (const inst of emiResult.schedule) {
           await tx.installment.create({
             data: {

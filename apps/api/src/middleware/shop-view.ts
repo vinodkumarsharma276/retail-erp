@@ -17,12 +17,12 @@ export function shopsInView(sf: ShopFilter): string[] {
  */
 export function requireInView(
   notFound: string,
-  count: (id: string, shopIds: string[]) => Promise<number>,
+  count: (id: string, shopIds: string[], request: FastifyRequest) => Promise<number>,
   param = 'id',
 ) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     const id = (request.params as Record<string, string>)[param];
-    if ((await count(id, shopsInView(request.shopFilter!))) === 0) {
+    if ((await count(id, shopsInView(request.shopFilter!), request)) === 0) {
       return reply.status(404).send({ success: false, error: notFound });
     }
   };

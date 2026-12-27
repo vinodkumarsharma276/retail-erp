@@ -1,4 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { accountScope } from '../installments/installments.access.js';
 import { dashboardService } from './dashboard.service.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
@@ -91,11 +92,10 @@ export const dashboardController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const { dateFrom, dateTo } = request.query;
 
       const data = await dashboardService.getOverdueInstallments(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         dateFrom,
         dateTo,
       );
@@ -111,12 +111,7 @@ export const dashboardController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
-
-      const data = await dashboardService.getSummary({
-        shopId,
-        shopIds: allShops ? shopIds : undefined,
-      });
+      const data = await dashboardService.getSummary(await accountScope(request));
       return sendSuccess(reply, data);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch dashboard summary';

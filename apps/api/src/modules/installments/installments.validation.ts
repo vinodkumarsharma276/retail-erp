@@ -62,6 +62,12 @@ export const recordPaymentSchema = z.object({
   }
 });
 
+/** Body for `POST /installments/assignments`. A null collector takes the accounts away. */
+export const assignAccountsSchema = z.object({
+  scheduleIds: z.array(z.string().uuid()).min(1, 'Pick at least one account').max(500, 'Assign at most 500 accounts at a time'),
+  collectorId: z.string().uuid().nullable(),
+});
+
 /** Body for `POST /installments/payments/:paymentId/revert`. */
 export const revertPaymentSchema = z.object({
   reason: z.string().min(1, 'Reason is required').max(500),

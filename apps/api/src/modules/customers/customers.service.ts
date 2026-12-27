@@ -326,12 +326,12 @@ export const customersService = {
    * screens - that one covers recent promises and payments and what is owed
    * now (`computeCustomerReliability`). The two can disagree.
    */
-  async getInstallmentHistory(customerId: string) {
+  async getInstallmentHistory(customerId: string, accounts: Prisma.InstallmentScheduleWhereInput = {}) {
     const customer = await prisma.customer.findUnique({ where: { id: customerId } });
     if (!customer) return null;
 
     const schedules = await prisma.installmentSchedule.findMany({
-      where: { sale: { customerId } },
+      where: { ...accounts, sale: { customerId } },
       include: {
         sale: { select: { shopId: true, saleDate: true, totalAmount: true } },
         installments: {

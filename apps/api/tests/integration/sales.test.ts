@@ -259,6 +259,18 @@ describe('SL. Sales', () => {
     expect(Number(after[0].amountDue)).toBe(3250);
   });
 
+  it('SL19 new EMI terms rebuild the schedule but the account stays with its collector', async () => {
+    const { payload, sale } = await sell(EMI());
+    const schedule = () => prisma.installmentSchedule.findUniqueOrThrow({ where: { saleId: sale.id }, include: { collectionAssigns: true } });
+    const collector = await prisma.user.findFirstOrThrow({ where: { tenantId, fullName: 'noCost' } });
+    const before = await schedule();
+    await prisma.employeeCollectionAssignment.create({ data: { tenantId, scheduleId: before.id, employeeId: collector.id, shopId: shops.A.id } });
+    await ok(edit(sale.id, { ...payload, numInstallments: 3 }));
+    const after = await schedule();
+    expect(after.id).not.toBe(before.id);
+    expect(after.collectionAssigns).toMatchObject([{ employeeId: collector.id, shopId: shops.A.id, isActive: true }]);
+  });
+
   it('SL12 a refused date is explained as a 400, not a server error', async () => {
     const res = await call('owner', 'POST', '', await base({ saleDate: '2026-10-09' }));
     expect(res.statusCode).toBe(400);

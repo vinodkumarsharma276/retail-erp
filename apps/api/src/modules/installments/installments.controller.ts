@@ -13,7 +13,9 @@ import {
   rollbackInterest,
 } from './installments.engine.js';
 import { installmentsService } from './installments.service.js';
-import { limitedToOwnCollections } from './installments.access.js';
+import { accountScope } from './installments.access.js';
+import { assignAccounts, countOwnAccounts, listAssignments, summariseAssignments } from './installments.assignments.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { addDays, businessToday, isoDay } from '../../utils/business-date.js';
@@ -32,10 +34,9 @@ export const installmentsController = {
     try {
       const { page, pageSize, skip, take } = parsePagination(request.query);
       const { status } = request.query;
-      const { shopId, shopIds, allShops } = request.shopFilter!;
 
       const { schedules, totalItems } = await installmentsService.listSchedules(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         {
           page,
           pageSize,
@@ -60,9 +61,8 @@ export const installmentsController = {
     try {
       const date = request.query.date ?? isoDay(businessToday());
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(reply, 'date must be YYYY-MM-DD', 400);
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const result = await installmentsService.getCallList(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         request.tenant!.id,
         date,
         { zone: request.query.zone || undefined },
@@ -79,9 +79,8 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const overdue = await installmentsService.getOverdue(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         { zone: request.query.zone || undefined },
       );
       return sendSuccess(reply, overdue);
@@ -98,17 +97,13 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const { employeeId } = request.query;
-
-      const { userId } = request.currentUser!;
-      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
 
       const today = isoDay(businessToday());
       const result = await installmentsService.getCollectionsForDate(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         today,
-        effectiveEmployeeId,
+        employeeId,
         { zone: request.query.zone || undefined },
       );
 
@@ -127,7 +122,6 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const { date } = request.params;
       const { employeeId } = request.query;
 
@@ -136,13 +130,10 @@ export const installmentsController = {
         return sendError(reply, 'Date must be in YYYY-MM-DD format', 400);
       }
 
-      const { userId } = request.currentUser!;
-      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
-
       const result = await installmentsService.getCollectionsForDate(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         date,
-        effectiveEmployeeId,
+        employeeId,
         { zone: request.query.zone || undefined },
       );
 
@@ -160,7 +151,6 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const today = isoDay(businessToday());
       const twoWeeksAgo = isoDay(addDays(businessToday(), -14));
 
@@ -168,14 +158,11 @@ export const installmentsController = {
       const dateTo = request.query.dateTo || today;
       const employeeId = request.query.employeeId;
 
-      const { userId } = request.currentUser!;
-      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
-
       const result = await installmentsService.getCollectionsForDateRange(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         dateFrom,
         dateTo,
-        effectiveEmployeeId,
+        employeeId,
         { zone: request.query.zone || undefined },
       );
       return sendSuccess(reply, result);
@@ -192,7 +179,6 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const today = isoDay(businessToday());
       const twoWeeksAgo = isoDay(addDays(businessToday(), -14));
 
@@ -200,7 +186,7 @@ export const installmentsController = {
       const dateTo = request.query.dateTo || today;
 
       const result = await installmentsService.getPaidCollectionsForDateRange(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         dateFrom,
         dateTo,
         { zone: request.query.zone || undefined },
@@ -220,12 +206,11 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const { shopId, shopIds, allShops } = request.shopFilter!;
       const query = request.query.q || '';
       const filterBy = request.query.filterBy || 'all';
 
       const results = await installmentsService.searchSchedules(
-        { shopId, shopIds: allShops ? shopIds : undefined },
+        await accountScope(request),
         query,
         filterBy,
       );
@@ -234,6 +219,44 @@ export const installmentsController = {
       const message = error instanceof Error ? error.message : 'Search failed';
       return sendError(reply, message, 500);
     }
+  },
+
+  // ---- Assigning accounts to collectors ------------------------------------
+
+  /** How many accounts are assigned to the person asking, for a collector's empty screen. */
+  async getOwnAccounts(request: FastifyRequest, reply: FastifyReply) {
+    const { collectorId } = await accountScope(request);
+    if (!collectorId) return sendSuccess(reply, { onlyAssigned: false, here: 0, otherShops: 0 });
+    const counts = await countOwnAccounts(collectorId, shopsInView(request.shopFilter!));
+    return sendSuccess(reply, { onlyAssigned: true, ...counts });
+  },
+
+  async getAssignmentSummary(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(reply, await summariseAssignments(request.tenant!.id, shopsInView(request.shopFilter!)));
+  },
+
+  async listAssignments(
+    request: FastifyRequest<{ Querystring: { page?: string; pageSize?: string; collector?: string; zone?: string; q?: string } }>,
+    reply: FastifyReply,
+  ) {
+    const { page, pageSize, skip, take } = parsePagination(request.query);
+    const { collector, zone, q } = request.query;
+    const { rows, totalItems } = await listAssignments(request.tenant!.id, shopsInView(request.shopFilter!), {
+      collector: collector || undefined, zone: zone || undefined, q: q?.trim() || undefined, skip, take,
+    });
+    return sendPaginated(reply, rows, { page, pageSize, totalItems });
+  },
+
+  async assignAccounts(
+    request: FastifyRequest<{ Body: { scheduleIds: string[]; collectorId: string | null } }>,
+    reply: FastifyReply,
+  ) {
+    const result = await assignAccounts(request.body, shopsInView(request.shopFilter!), {
+      tenantId: request.tenant!.id,
+      actorUserId: request.currentUser!.userId,
+    });
+    if ('error' in result) return sendError(reply, result.error, result.status);
+    return sendSuccess(reply, result);
   },
 
   async getScheduleDetail(

@@ -3,6 +3,7 @@ import { CustomerError, customersService } from './customers.service.js';
 import type { CustomerUpdateInput } from './customers.validation.js';
 import { prisma } from '../../config/database.js';
 import { computeCustomerReliability } from './customers.reliability.js';
+import { assignedTo, hideOthersAccounts, onlyAssignedTo } from '../installments/installments.access.js';
 import { mergeInstallmentSettings } from '../installments/installments.derivations.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
@@ -24,6 +25,18 @@ async function canUseShop(request: FastifyRequest, shopId: string) {
   const { userId, tenantId } = request.currentUser!;
   return (await prisma.userShop.count({ where: { userId, shopId, tenantId, shop: { isActive: true } } })) > 0;
 }
+
+/**
+ * The accounts an installment summary may cover: all of the customer's or, for a
+ * collector, those assigned to them. Null when a collector has none of this
+ * customer's, since an empty summary would read as "no risk".
+ */
+async function summaryAccounts(request: FastifyRequest, customerId: string) {
+  const accounts = assignedTo(await onlyAssignedTo(request));
+  if (!accounts.collectionAssigns) return accounts;
+  return (await prisma.installmentSchedule.count({ where: { ...accounts, sale: { customerId } } })) > 0 ? accounts : null;
+}
+const NOT_ASSIGNED = 'No installment account of this customer is assigned to you';
 
 export const customersController = {
   async list(
@@ -108,12 +121,15 @@ export const customersController = {
     reply: FastifyReply,
   ) {
     try {
+      const accounts = await summaryAccounts(request, request.params.id);
+      if (!accounts) return sendError(reply, NOT_ASSIGNED, 404);
       const settings = mergeInstallmentSettings(request.tenant?.settings);
       const metrics = await computeCustomerReliability(
         prisma,
         request.params.id,
         request.tenant!.id,
         settings.reliabilityWindowDays,
+        accounts,
       );
       if (!metrics) return sendError(reply, 'Customer not found', 404);
       return sendSuccess(reply, metrics);
@@ -190,7 +206,7 @@ export const customersController = {
       if (sales === null) {
         return sendError(reply, 'Customer not found', 404);
       }
-      return sendSuccess(reply, sales);
+      return sendSuccess(reply, await hideOthersAccounts<object>(request, sales));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch customer sales';
       return sendError(reply, message, 500);
@@ -202,7 +218,9 @@ export const customersController = {
     reply: FastifyReply,
   ) {
     try {
-      const summary = await customersService.getInstallmentHistory(request.params.id);
+      const accounts = await summaryAccounts(request, request.params.id);
+      if (!accounts) return sendError(reply, NOT_ASSIGNED, 404);
+      const summary = await customersService.getInstallmentHistory(request.params.id, accounts);
       if (summary === null) {
         return sendError(reply, 'Customer not found', 404);
       }
