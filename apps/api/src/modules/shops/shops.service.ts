@@ -1,39 +1,23 @@
 import { prisma } from '../../config/database.js';
+import { AccountRuleError, hasShop, loadStanding } from '../roles/owner-protection.js';
 
 export const shopsService = {
-  async list() {
-    const shops = await prisma.shop.findMany({
-      orderBy: { name: 'asc' },
-    });
-    return shops;
+  /** Every shop of the business, marking the ones this person may change. */
+  async list(actorId: string) {
+    const [actor, shops] = await Promise.all([
+      loadStanding(actorId),
+      prisma.shop.findMany({ orderBy: { name: 'asc' } }),
+    ]);
+    return shops.map((shop) => ({ ...shop, access: { edit: hasShop(actor, shop.id) } }));
   },
 
   async getById(id: string) {
-    const shop = await prisma.shop.findUnique({
-      where: { id },
-      include: {
-        userShops: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                username: true,
-                fullName: true,
-                role: true,
-                isActive: true,
-              },
-            },
-          },
-        },
-      },
-    });
-    return shop;
+    return prisma.shop.findUnique({ where: { id } });
   },
 
   /**
-   * Lean shop record exposed to non-admin users — only the fields the
-   * frontend invoice/PDF actually needs (no bank details, no user list).
-   * The Admin-only `getById` retains everything for the Roles & Users UI.
+   * Lean shop record for everyone else — only the fields the frontend
+   * invoice/PDF actually needs (no bank details).
    */
   async getPublicById(id: string) {
     return prisma.shop.findUnique({
@@ -57,7 +41,7 @@ export const shopsService = {
     });
   },
 
-  async update(id: string, data: {
+  async update(actorId: string, id: string, data: {
     name?: string;
     gstNumber?: string;
     panNumber?: string;
@@ -79,6 +63,9 @@ export const shopsService = {
     const existing = await prisma.shop.findUnique({ where: { id } });
     if (!existing) {
       return null;
+    }
+    if (!hasShop(await loadStanding(actorId), id)) {
+      throw new AccountRuleError('Only an Owner can change a shop you do not have yourself');
     }
 
     const updated = await prisma.shop.update({

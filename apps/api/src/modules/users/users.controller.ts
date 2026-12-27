@@ -3,6 +3,7 @@ import { usersService } from './users.service.js';
 import { ruleStatus } from '../roles/owner-protection.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+import { getCurrentUserPermissions } from '../../middleware/permissions.js';
 
 export const usersController = {
   async list(
@@ -62,7 +63,8 @@ export const usersController = {
         fullName: string;
         email?: string | null;
         phone: string;
-        role: string;
+        role?: string;
+        roleId?: string;
         isMobileOnly?: boolean;
         shopIds: string[];
       };
@@ -98,6 +100,12 @@ export const usersController = {
     reply: FastifyReply,
   ) {
     try {
+      if (
+        request.body.isActive !== undefined &&
+        !(await getCurrentUserPermissions(request)).includes('users.deactivate')
+      ) {
+        return sendError(reply, 'Missing permission: users.deactivate', 403);
+      }
       const updated = await usersService.update(request.currentUser!.userId, request.params.id, request.body);
       if (!updated) {
         return sendError(reply, 'User not found', 404);
@@ -123,6 +131,10 @@ export const usersController = {
       const message = error instanceof Error ? error.message : 'Failed to delete user';
       return sendError(reply, message, ruleStatus(error, 500));
     }
+  },
+
+  async assignableShops(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(reply, await usersService.assignableShops(request.currentUser!.userId));
   },
 
   async assignShops(

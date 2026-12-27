@@ -201,6 +201,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ['bank.unmatch', 'Undo reconciliation'],
     ['bank.delete_statement', 'Delete bank statement'],
     ['bank.view_account_balance', 'See account balance'],
+    ['bank.manage_feeds', 'Connect and manage automatic bank feeds'],
   ]),
 
   g('employees', 'Employees', [
