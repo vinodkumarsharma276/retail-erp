@@ -196,6 +196,16 @@ const rollLogConfig: Record<
     color: 'text-blue-600 dark:text-blue-400',
     bg: 'bg-blue-100 dark:bg-blue-900/30',
   },
+  collector_assigned: {
+    icon: <User className="h-4 w-4" />,
+    color: 'text-blue-600 dark:text-blue-400',
+    bg: 'bg-blue-100 dark:bg-blue-900/30',
+  },
+  collector_removed: {
+    icon: <User className="h-4 w-4" />,
+    color: 'text-gray-600 dark:text-gray-400',
+    bg: 'bg-gray-100 dark:bg-gray-800/50',
+  },
   note_added: {
     icon: <FileText className="h-4 w-4" />,
     color: 'text-gray-600 dark:text-gray-400',

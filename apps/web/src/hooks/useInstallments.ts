@@ -139,6 +139,8 @@ export interface ScheduleDetailResponse {
     modelNumber: string;
     serialNumber?: string;
   };
+  /** The person collecting this account; empty when nobody is. */
+  collectionAssigns: Array<{ employee: { id: string; fullName: string } }>;
 }
 
 export interface TimelineEvent {
@@ -331,6 +333,8 @@ export interface RollLogEvent {
     | 'payment_reverted'
     | 'payment_moved'
     | 'early_collection_scheduled'
+    | 'collector_assigned'
+    | 'collector_removed'
     | 'note_added';
   eventDate: string;
   displayMessage: string;
