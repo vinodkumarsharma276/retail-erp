@@ -149,7 +149,9 @@ those gaps are not approval to reproduce unsafe behavior in Flutter or expand ac
   be paid first); a short payment is by default spread over the remaining EMIs (recorded in
   `InstallmentCarryForward`) or kept on the EMI with a promise; surplus goes to `creditBalance`.
   Promises are first-class (`InstallmentPromise`, register-style labels `N.k`, statuses incl.
-  `replaced`/`cancelled`) and never hide a customer from the daily call list. Late penalty is a
+  `replaced`/`cancelled`). An overdue EMI promised for a later date waits under "Waiting on a
+  promise" instead of the daily call list; it returns on the promised date, or when another EMI of
+  that customer falls due, and always stays in All Overdue (owner to confirm). Late penalty is a
   flat ₹/day **per sale** (default ₹2, `SaleRecord.penaltyPerDay`), early-payment deduction is
   opt-in — nothing is charged automatically; the collector ticks a box. Engine:
   `apps/api/src/modules/installments/installments.{engine,allocator,derivations}.ts`.

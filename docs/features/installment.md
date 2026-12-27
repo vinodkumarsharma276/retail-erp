@@ -19,8 +19,8 @@ It is historical evidence, not the current contract. Read
 
 | Surface | Status | Evidence / limits |
 |---|---|---|
-| API | Implemented core; move and settlement still use older service paths | [Routes](../../apps/api/src/modules/installments/installments.routes.ts), [current engine](../../apps/api/src/modules/installments/installments.engine.ts), [service](../../apps/api/src/modules/installments/installments.service.ts), [promises](../../apps/api/src/modules/promises/promises.service.ts). |
-| Web | Implemented collection/account UI; some stale controls | [List](../../apps/web/src/pages/installments/InstallmentListPage.tsx), [detail](../../apps/web/src/pages/installments/InstallmentDetailPage.tsx), [payment dialog](../../apps/web/src/components/RecordPaymentDialog.tsx). |
+| API | Implemented; every change to an account runs in the engine | [Routes](../../apps/api/src/modules/installments/installments.routes.ts), [current engine](../../apps/api/src/modules/installments/installments.engine.ts), [service](../../apps/api/src/modules/installments/installments.service.ts), [promises](../../apps/api/src/modules/promises/promises.service.ts). |
+| Web | Implemented collection/account UI; final settlement has no screen | [List](../../apps/web/src/pages/installments/InstallmentListPage.tsx), [detail](../../apps/web/src/pages/installments/InstallmentDetailPage.tsx), [payment dialog](../../apps/web/src/components/RecordPaymentDialog.tsx). |
 | Flutter | Planned; no implementation now | New app for all authorized tenant roles, staged toward eventual authorized web parity. Existing Expo employee collection app is legacy, not Flutter delivery. |
 
 Reviewed **2026-11-10** by source inspection of current working-tree files; **not runtime-certified**.
@@ -58,10 +58,20 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
 - With a payment promise, omitted shortfall mode defaults to `keep`; explicit `keep` also leaves
   the balance on the source. Payment plus promise is atomic. Invalid promise means no payment,
   penalty or carry from that transaction survives.
-- Surplus beyond **all** current row balances increments schedule `creditBalance` and logs
-  `credit_added`. A fully paid account rejects another payment. The inspected current engine
-  does not implement future automatic credit consumption or refund, nor reverse surplus credit
-  when reverting an allocation; do not promise those ADR intentions as delivered behavior.
+- **Credit:** surplus beyond **all** current row balances increments schedule `creditBalance`. Its
+  history is in the roll log: `credit_added` (modes and the payments it came with), `credit_used`
+  (became a payment), `credit_returned` and `credit_removed`; `loadCredits` works out what is left.
+  Undoing a payment also removes the credit it left; if that credit was used since, the undo is
+  refused until that use is undone. A payment that left credit cannot be lowered with Modify: undo
+  it and record it again. Only final settlement uses credit. A new EMI payment does not consume it
+  automatically and there is no refund action. A fully paid account rejects another payment.
+- **The sale follows its EMIs.** Every payment, undo, move, correction, penalty change and
+  settlement ends with `syncScheduleAndSale` in the same transaction: account status and
+  `sale.completedAt` come from what the EMIs still owe. An EMI sale's `pendingAmount` is always 0,
+  because a pending amount would offer a second, unconnected way to pay. Reading an account or a
+  list may refresh stored EMI statuses but never changes the sale.
+- **One change at a time per account:** each change locks the schedule row first and reads after
+  that, so two payments sent together are both counted.
 - [Status derivation](../../apps/api/src/modules/installments/installments.derivations.ts) uses
   UTC date-only days: nonpositive remaining → paid; otherwise any paid amount → partially paid;
   otherwise past/today/future → overdue/due_today/upcoming. Thus partially paid can also be late;
@@ -88,7 +98,7 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
   retaining history. Pending promises can be cancelled as mistakes, not deleted.
 - Register labels are `N.k` per covered EMI, ordered by creation; a multi-EMI promise has multiple
   labels. Cancelled promises take no number; replaced promises remain numbered and are not broken.
-- **Actual call-list policy differs from ADR prose:** `/call-list` returns one row per active
+- **Call list** (ADR-0001 amendment of 2026-12-27, pending the owner's confirmation): `/call-list` returns one row per active
   account with due-today, promise-due, broken-promise or uncovered-overdue reasons.
   Overdue EMIs covered by a later pending promise are **snoozed** into `snoozed` (“Waiting on a
   promise”); another EMI due today still produces a call. Promise due day restores the call;
@@ -100,9 +110,9 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
   keep it. Job is tenant-filtered. Daily scheduler runs only with `ENABLE_SCHEDULER=true`
   (default 01:00 Asia/Kolkata); no automatic penalty/redistribution. Compatibility
   `runDailyRollover` is a no-op, not an overdue-status refresh.
-- Current engine revert deletes one payment allocation row, restores balance/status, reverses
-  linked live rebates/carries and reactivates schedule. If a carried target has already been paid
-  including that carry, revert is rejected atomically: undo dependent payment first.
+- **Undo** deletes one payment row, restores its EMI and takes back everything linked to it: spread
+  shortfall, deduction, settlement waiver and credit. If a later EMI has already been paid including
+  a carried share, undo is refused (400) with nothing changed: undo that payment first.
   Penalty rollback is separate and cannot lower due below paid amount. Revert does not promise
   to cancel/recompute earlier promise outcomes or reverse all rows from one receipt.
 - **Correct ("Modify")** runs in the current engine (`correctPayment`). It lowers one payment to a
@@ -112,12 +122,19 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
   owed on it. Optional interest is added to the same EMI, which must be overdue and still owing.
   If a moved payment left the EMI holding more than its amount, that excess is used up first (it
   was never credited elsewhere). The account is reopened when money becomes owed.
-- Move and final settlement still call older **service** implementations, not the current
-  engine. Move is same-schedule only. These are explicit compatibility actions, not evidence that normal Pattern B redistributes missed
-  payments. Automatic interest-waiving final settlement was removed from the sale screen, but its
-  API remains reachable: quote uses principal/file-charge shares of unpaid rows and settlement
-  rewrites/marks them paid. Optional expected quote rejects >₹1 drift. Treat it as a policy/code
-  mismatch needing review, not the recommended current early-payment deduction flow.
+- **Move** (`movePayment`, same account only) takes the payment off its EMI like an undo, then
+  records it again starting at the chosen EMI. What that EMI does not need goes to the oldest unpaid
+  EMI (possibly the one it came from), and only then to credit. A balance left on an EMI stays
+  there. The payment keeps its ID, mode, reference, notes and original collector; the roll log says
+  who moved it. Credit the payment had left stays. The chosen EMI must still owe money.
+- **Final settlement** (API only; the owner removed the sale-page card) closes the account without
+  the remaining interest. Each unpaid EMI is owed **as it stands**, so part payments, carried
+  shortfalls, deductions and charged penalty all count, minus its share of the sale's interest
+  (`totalInterest / numInstallments`, never below zero). Interest is waived on overdue EMIs too, as
+  before. Credit is used first and becomes a payment in the mode and on the day it was received.
+  The waiver is an `InstallmentRebate` linked to every payment of the account, so undoing any of
+  them brings all waived interest back; Modify and Move are refused until then. An expected amount
+  more than ₹1 off the live quote is rejected.
 
 ## Access, tenancy, and shop scope
 
@@ -135,17 +152,18 @@ permissions; a field collector with no sales-view access can retain authorized c
   interest rollback: `.interest.rollback`; final settlement: `.final_settlement`.
 - Promise create uses `.record_payment`; list accepts either `.detail` or `.list`.
   No separate promise permission or role-only gate is registered.
-- Read lists pass selected-shop or accessible `shopIds` through the sale relation. Date/today/range
-  controllers force JWT role `employee` to its own **user ID** and active assignment filter;
-  other callers may request `employeeId`. Call-list, overdue, paid-range and search are not
-  universally assignment-filtered.
-- Detail/timeline/roll-log/quote/accrual routes omit shop middleware and use tenant-isolated IDs.
-  Payment/preview/promises and several correction routes run shop middleware, but inspected
-  handlers do not compare target account shop/assignment against that request scope.
-  Do not label every mutation “assignment-scoped” or “target-shop-enforced.”
+- Read lists pass selected-shop or accessible `shopIds` through the sale relation.
+- **Scheduled today/date/range** show an Employee only the accounts assigned to them
+  (`limitedToOwnCollections`). The role is read from the database on each request, not from the
+  login token. A built-in role decides by itself; someone on a custom role keeps the label they had
+  before it, so moving there never shows them more. Other callers may request `employeeId`.
+  Call-list, overdue, paid-range, search and opening an account by ID are not assignment-filtered.
+- **By ID:** every route naming an account, EMI, payment, penalty charge or promise returns 404
+  outside the shop in view ([installments.access.ts](../../apps/api/src/modules/installments/installments.access.ts),
+  built on the shared `requireInView`). Creating a promise checks the account in the body, and the
+  promise list returns only promises of shops in view.
 - [Tenant Prisma](../../apps/api/src/config/database.ts) and explicit engine/promise tenant filters
-  protect tenant boundaries. [Shop middleware](../../apps/api/src/middleware/shop-scope.ts)
-  validates current selected tenant shop and membership, not arbitrary target-row ownership.
+  protect tenant boundaries.
 - [Field filtering](../../apps/api/src/middleware/field-access.ts) strips `interestRate`/`effectiveRate`
   on the installment prefix without `.view_interest_rate`. It does not generally strip all finance
   amounts or guarantor contacts there, nor does the customer phone-prefix rule apply to this prefix.
@@ -168,7 +186,7 @@ permissions; a field collector with no sales-view access can retain authorized c
    or cancel a mistaken pending one with the required correction permission.
 6. Correct mistakes through permitted revert/move/correct actions. Review dependent carry/rebate
    effects first; a failed dependent revert requires unwinding target payment, not a blind retry.
-   Refresh state after failures; controller error status mapping is not uniform across domain errors.
+   The screen shows the reason when an action is refused.
 
 ## API contracts and data
 
@@ -188,16 +206,16 @@ paginated. Decimal money often serializes as strings; payment preview uses numer
 | `GET /:scheduleId/timeline`, `/:scheduleId/roll-log` | Payment/history views, including legacy events. |
 | `GET /:installmentId/payment-preview` | Optional payment date and `targetInstallmentId`; read-only outstanding, carry, penalty and rebate eligibility. |
 | `POST /:installmentId/pay` | Positive `amount` or `amountPaid`, required mode; optional `paymentBreakdown` (`[{mode, amount}]`, max 3, must equal the amount), date/reference/notes/explicit target, adjustment flags, shortfall and promise; 201. |
-| `POST /payments/:paymentId/revert` | Current engine; controller uses body reason only, ignoring legacy cascade/interest options; no body Zod validator registered on this route. |
-| `POST /payments/:paymentId/move` | Target UUID, required reason, optional date/interest; older service. |
+| `POST /payments/:paymentId/revert` | Required `reason` (max 500). 400 when a later payment depends on it. |
+| `POST /payments/:paymentId/move` | Target UUID, required reason, optional date/interest. Returns source/target IDs, `amountMoved`, `paymentIds`, `creditAdded`. |
 | `POST /payments/:paymentId/correct` | Positive lower `correctAmount`, reason, optional interest; current engine. Returns `installmentId`, `originalAmount`, `correctAmount`, `shortfall`. |
 | `PATCH /schedules/:scheduleId/penalty-per-day` | Numeric `penaltyPerDay` 0–10,000. |
-| `GET /schedules/:scheduleId/settlement-quote`, `POST /schedules/:scheduleId/final-settlement` | Surviving older waiver/closure API; not the removed sale-page card. |
-| `GET /schedules/:scheduleId/interest-accrual` | Per-row active applications and flat per-sale uncharged penalty reported once on the oldest unpaid primary row. The monthly-rate method comment is stale. |
+| `GET /schedules/:scheduleId/settlement-quote`, `POST /schedules/:scheduleId/final-settlement` | Quote: `unpaidCount`, `outstanding`, `waivedInterest`, `creditUsed`, `finalSettlement`. Settlement takes mode, optional date/reference/notes and `expectedAmount`; returns `quote` and `paymentIds`. |
+| `GET /schedules/:scheduleId/interest-accrual` | Per-row active applications and flat per-sale uncharged penalty reported once on the oldest unpaid primary row. |
 | `POST /:installmentId/apply-interest` | Explicit positive amount, optional notes. |
 | `POST /interest-applications/:applicationId/rollback` | Required reason; refuses rollback below paid balance. |
 | `POST /api/v1/promises` | Validated schedule/customer/covered UUIDs, date, amount and optional ≤500-character notes; 201. |
-| `GET /api/v1/promises` | Optional schedule/customer/status; stable labels computed before status filtering. |
+| `GET /api/v1/promises` | Optional schedule/customer/status, within the shops in view; stable labels computed before status filtering. |
 | `DELETE /api/v1/promises/:id` | Cancels pending promise with optional reason; retains history. |
 
 [Payment validation](../../apps/api/src/modules/installments/installments.validation.ts) accepts six
@@ -206,8 +224,8 @@ modes: cash, cards, UPI, bank transfer, cheque; date strings match `YYYY-MM-DD`.
 payment promise for older clients. Positive amount is mandatory, so separate promise is the
 no-payment path. Unknown body keys are stripped, so every new field must be declared there.
 When `paymentBreakdown` is present it replaces `paymentMode`.
-No live rollover/reschedule/undo-reschedule/assignment route is registered in this installment
-router, even though related service methods, validation exports, permissions and web hooks remain.
+There is no rollover, reschedule, undo-reschedule or assignment route. The old code for them was
+removed on 2026-12-27; the `installments.reschedule_*` permission keys remain in the catalog, unused.
 
 Models: `InstallmentSchedule`, `Installment`, `InstallmentPayment`,
 `InstallmentInterestApplication`, `InstallmentCarryForward`, `InstallmentRebate`,
@@ -232,10 +250,9 @@ split-mode input (the parts must match the amount exactly before it can be saved
 shows every mode with its amount when an EMI was paid in more than one. Undo and Modify start from
 the newest payment (the API returns them newest first); Modify lets the user pick another payment
 when the EMI has several, and shows what will be paid and owed afterwards.
-Legacy reschedule/undo/manual controls still occur in detail/hooks; absent route registration
-means they must not be documented as supported new workflows.
-Revert dialog still sends legacy cascade/interest choices not consumed by current controller.
-The sale detail's automatic final-settlement card is removed, while hooks/API remain.
+The Undo dialog says what the EMI will owe afterwards and what else is undone; its Move option lists
+only EMIs that still owe money. Credit is shown in the sale summary when there is any.
+`FinalSettlementCard` and its hooks exist but no page uses them, by the owner's earlier decision.
 
 ## Mobile behavior and differences
 
@@ -275,7 +292,9 @@ background sync and device PII retention are open decisions; none is implied by 
   [engine](../../apps/api/src/modules/installments/installments.engine.ts),
   [allocator](../../apps/api/src/modules/installments/installments.allocator.ts),
   [derivations](../../apps/api/src/modules/installments/installments.derivations.ts),
-  [service](../../apps/api/src/modules/installments/installments.service.ts).
+  [service](../../apps/api/src/modules/installments/installments.service.ts) (reads),
+  [access checks](../../apps/api/src/modules/installments/installments.access.ts),
+  [status sync](../../apps/api/src/modules/installments/installments.rules.ts).
 - Promise [routes](../../apps/api/src/modules/promises/promises.routes.ts),
   [controller](../../apps/api/src/modules/promises/promises.controller.ts),
   [service](../../apps/api/src/modules/promises/promises.service.ts),
@@ -292,20 +311,21 @@ background sync and device PII retention are open decisions; none is implied by 
   [promises](../../apps/api/tests/integration/promises.test.ts),
   [call-list/preview](../../apps/api/tests/integration/call-list.test.ts),
   [recording/undoing payments](../../apps/api/tests/integration/payments.test.ts),
-  [corrections and split modes over HTTP](../../apps/api/tests/integration/installment-corrections.test.ts).
+  [corrections and split modes over HTTP](../../apps/api/tests/integration/installment-corrections.test.ts),
+  [move, undo, settlement, sale status and access over HTTP](../../apps/api/tests/integration/installment-accounts.test.ts).
 - [ADR/amendments](../adr/0001-per-emi-overdue-installment-model.md),
   [historical implementation plan](../adr/0001-implementation-plan.md),
   [preserved redistribution reference](../legacy/installment-redistribution.md).
 
 ## Verification and acceptance
 
-2026-12-27: the commands below and the full API suite passed after the correction/split-payment
-change; splitting, the mismatch block, the Mode column and Modify were also checked in a browser
-with made-up data. The rest of this document is source inspection only.
+2026-12-27: the commands below and the full API suite passed. Splitting, Modify, Move, Undo of an
+overpayment, the sale page's status and the result of a settlement (made through the API) were also
+checked in a browser with made-up data. The rest of this document is source inspection only.
 
 ```text
 npm run test --workspace=apps/api -- tests/unit/allocator.test.ts tests/unit/penalty-rules.test.ts tests/unit/access-rules.test.ts
-npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts
+npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts tests/integration/installment-accounts.test.ts
 ```
 
 Integration commands require PostgreSQL and the isolated test database. Acceptance should cover:
@@ -319,43 +339,47 @@ Integration commands require PostgreSQL and the isolated test database. Acceptan
   multiple covered EMIs and on-time/late resolver classification.
 - Actual snoozed call behavior versus all-overdue visibility; another EMI becoming due restores
   calls even while older debt has a promise; disabled scheduler leaves pending outcomes.
-- Revert dependencies, surplus-credit behavior, correction versus current carry/rebate data,
-  legacy settlement waiver and stale quote rejection.
+- Revert dependencies, credit through undo/move/settlement, correction versus current carry/rebate
+  data, settlement of part-paid, carried, deducted and penalised EMIs, and stale quote rejection.
 - Feature/user denies, sanitized-viewer prohibition, collector access without sales access,
   tenant boundaries, inaccessible shop/assignment IDs and field leakage on every response prefix.
 - Split modes across EMIs and into credit; mismatched parts refused; a correction keeps other payments.
-- Stale undo hooks and ignored revert options fail visibly rather
-  than being advertised as reliable supported workflows.
+- The sale changes with its EMIs and never by reading.
 
 ## Known gaps and next work
 
 Confirmed source discrepancies needing coordinated decisions/fixes:
-- ADR/legacy “never suppress calls” conflicts with implemented later-promise snoozing, which is
-  also asserted by existing call-list tests. Resolve policy/documentation deliberately; this task
-  records reality, not an approved change to that ADR.
-- Recording or undoing a payment does not update the sale's `pendingAmount`/`completedAt`; opening
-  the account does (`syncScheduleAndSale`), so the Sales pages can lag until then. That sync also
-  gives the sale page a pending amount, whose **Record Payment** adds to the down payment and
-  leaves the EMIs unpaid.
-- Old reschedule/undo controls have no routes.
-  Legacy revert cascade/interest inputs are ignored by current revert handler.
-- Move/settlement remain older service paths. Review their carry/rebate/credit consistency
-  before calling them Pattern B-safe. Modify is offered only on a paid EMI, does not change
-  credit, and does not re-judge promises already marked kept. Average days-late in customer
-  reliability counts payment rows, so a split payment weighs more than a single-mode one. Credit spending/refund/revert handling is
-  not established by the current engine.
-- ID-based shop/assignment checks and permission-based field redaction are incomplete. UI penalty
-  permission gating is stricter than the payment flag's API guard.
-- Current-date schedule generation, month-end rollover, whole-rupee sum mismatch and stale stored
-  statuses need runtime/accounting review. Original immutable/no-redistribution language has
-  explicit shortfall and compatibility exceptions.
+- The owner still has to confirm two choices made without them: the call-list rule (ADR-0001
+  amendment) and where the extra of a moved payment goes.
+- Credit is not used by a later EMI payment, and there is no refund action.
+- Modify is offered only on a paid EMI. Undo, Move and Modify do not re-judge promises already marked
+  kept.
+- Move and Modify suggest overdue interest from the loan's monthly rate, not the flat ₹/day penalty.
+- Someone moved from Employee to a custom role keeps seeing only their own scheduled collections.
+  There is no screen for assigning collectors, so an Employee without assignments sees none.
+- Permission-based field redaction is incomplete. UI penalty permission gating is stricter than the
+  payment flag's API guard.
+- "Today" is the UTC date: between midnight and 5:30 am in India the lists still show yesterday.
+- Schedule dates and rounding at sale creation belong to [Sales](sales.md).
 - Expo partial-payment promise omission is known; new Flutter planning must use current contracts,
   not copy legacy inputs. No Flutter delivery or runtime certification is claimed.
-- `movePayment` calls `distributeOverpayment` with the old positional arguments; at runtime it
-  does nothing, so excess moved onto a target EMI is **not** redistributed. Marked with
-  `@ts-expect-error` (2026-11-14 type cleanup) pending a decision on how moved excess should flow.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (remaining bugs from the first review; the owner asked for everything to be fixed without
+questions, so these are the chats' choices):
+- Extra from a moved payment goes to the oldest unpaid EMI, then credit (chosen by the coordinating
+  chat, **not confirmed by the owner**). The call-list rule keeps the app's behaviour (same status).
+- Undoing any part of an overpayment removes all the credit that came with it, matching how spread
+  shortfalls and deductions already behaved.
+- A settlement charges what each EMI really owes instead of a fixed principal share. Before, part
+  payments, carried shortfalls, deductions, penalties and credit were ignored. A penalty the
+  collector charged stays owed.
+- Credit history lives in the roll log, so no table or migration was added.
+- Scheduled and overdue lists compared local midnight with UTC dates, so on a computer set to India
+  time "today" showed yesterday's EMIs; settlement dates could slip a day the same way. Fixed.
+- About 3,000 lines that no route reached (old payment, undo, reschedule and redistribution code)
+  were deleted; `computeSettlementQuote` and `computeAccruedInterest` left shared-utils with them.
 
 2026-12-27 (correction and split fixes; options chosen by the Installment chat because the owner
 asked for the fixes without questions):

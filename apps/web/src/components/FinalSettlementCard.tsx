@@ -26,8 +26,8 @@ const PAYMENT_MODES = [
 
 /**
  * Card shown on Sale Detail (and accessible from the Installment payment
- * dialog) that surfaces a live "final settlement" quote: principal + file
- * charge for unpaid installments, with future interest waived.
+ * dialog) that surfaces a live "final settlement" quote: what the unpaid
+ * installments still owe, without their share of the sale's interest.
  */
 export function FinalSettlementCard({ scheduleId, canSettle }: Props) {
   const { data: quote, isLoading, isError } = useSettlementQuoteQuery(scheduleId);
@@ -103,10 +103,10 @@ export function FinalSettlementCard({ scheduleId, canSettle }: Props) {
 
       <dl className="grid grid-cols-2 gap-3 text-sm mb-4">
         <Row label="Unpaid installments" value={String(quote.unpaidCount)} />
-        <Row label="Principal due" value={formatINR(quote.unpaidPrincipal)} />
-        <Row label="File charge due" value={formatINR(quote.unpaidFileCharge)} />
+        <Row label="Still owed" value={formatINR(quote.outstanding)} />
+        {quote.creditUsed > 0 && <Row label="Credit used" value={formatINR(quote.creditUsed)} />}
         <Row
-          label="Future interest waived"
+          label="Interest waived"
           value={formatINR(quote.waivedInterest)}
           valueClass="text-emerald-700 dark:text-emerald-400"
         />

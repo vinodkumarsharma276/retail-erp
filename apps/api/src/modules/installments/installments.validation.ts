@@ -62,13 +62,8 @@ export const recordPaymentSchema = z.object({
   }
 });
 
-export const rescheduleSchema = z.object({
-  newDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
-  notes: z.string().optional(),
-});
-
-/** Body for `POST /installments/:installmentId/undo-reschedule`. */
-export const undoRescheduleSchema = z.object({
+/** Body for `POST /installments/payments/:paymentId/revert`. */
+export const revertPaymentSchema = z.object({
   reason: z.string().min(1, 'Reason is required').max(500),
 });
 
@@ -134,8 +129,8 @@ export const correctPaymentSchema = z.object({
 
 /**
  * Body for `POST /installments/payments/:paymentId/move`.
- * Moves a mis-recorded payment from one installment to the correct one,
- * atomically in a single transaction.
+ * Moves a mis-recorded payment to the correct installment. What that one does
+ * not need goes to the oldest unpaid installment, then to credit.
  */
 export const movePaymentSchema = z.object({
   /** The installment this payment should actually belong to. */

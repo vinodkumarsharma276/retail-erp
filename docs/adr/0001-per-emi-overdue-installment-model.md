@@ -21,6 +21,16 @@
 >   counts as broken); register-style labels `N.k`; `GET /installments/call-list` drives a
 >   "Today's Calls" tab.
 > - **Final settlement** card that auto-waived interest was removed from the sale page.
+>
+> **Amendment of 2026-12-27 — call list, PENDING THE OWNER'S CONFIRMATION:**
+> - §2.2 and §9 item 3 say a promise never suppresses a call. The app has worked differently since
+>   the "Today's Calls" tab was built, and its tests assert it: an overdue EMI covered by a promise
+>   for a **later** date is listed under "Waiting on a promise" instead of among the calls. The
+>   customer is called again on the promised date, the day after if it was not kept, and on any day
+>   another of their EMIs falls due. All Overdue always shows the EMI.
+> - The app's behaviour is kept for now, chosen by the coordinating chat on the Installment chat's
+>   recommendation. If the owner prefers the original rule, change `getCallList` in
+>   `installments.service.ts` and call-list tests I4 to I7, and drop this amendment.
 
 ---
 

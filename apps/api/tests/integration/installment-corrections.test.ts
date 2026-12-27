@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ALL_FEATURE_KEYS, ALL_PERMISSION_KEYS } from '@retailerp/shared-types';
 import { buildApp } from '../../src/app.js';
-import { createInstallmentSale, day, emiStates, prisma, toNumber, type SaleOptions } from '../helpers/fixtures';
+import { day, prisma, toNumber, type SaleOptions } from '../helpers/fixtures';
+import { monthly, openAccount, seedPermissions } from '../helpers/installment-account';
 
 /**
  * Correcting ("Modify") and splitting EMI payments through the real HTTP app, so request
@@ -12,58 +12,14 @@ let app: FastifyInstance;
 
 beforeAll(async () => {
   app = await buildApp();
-  await prisma.permission.createMany({
-    data: ALL_PERMISSION_KEYS.map((key) => ({ key, module: key.split('.')[0] })),
-    skipDuplicates: true,
-  });
+  await seedPermissions();
 });
 
 afterAll(async () => {
   await app.close();
 });
 
-const monthly = (dates: string[], amount = 3000) => dates.map((due) => ({ due, amount }));
-
-async function account(options: SaleOptions) {
-  const sale = await createInstallmentSale(options);
-  const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: sale.tenantId } });
-  await prisma.tenantFeature.createMany({
-    data: ALL_FEATURE_KEYS.map((featureKey) => ({ tenantId: sale.tenantId, featureKey, enabled: true })),
-  });
-  const role = await prisma.role.create({ data: { tenantId: sale.tenantId, code: 'owner', name: 'Owner', isSystem: true } });
-  const permissions = await prisma.permission.findMany({ select: { id: true } });
-  await prisma.rolePermission.createMany({
-    data: permissions.map((p) => ({ tenantId: sale.tenantId, roleId: role.id, permissionId: p.id })),
-  });
-  await prisma.user.update({ where: { id: sale.userId }, data: { role: 'owner', roleId: role.id } });
-  await prisma.userShop.create({ data: { tenantId: sale.tenantId, userId: sale.userId, shopId: sale.shopId, isPrimary: true } });
-  const token = app.jwt.sign({
-    userId: sale.userId, username: 'owner', role: 'owner', tenantId: sale.tenantId, shopId: sale.shopId, isMobileOnly: false,
-  });
-
-  const call = (method: 'GET' | 'POST', url: string, payload?: object) =>
-    app.inject({
-      method,
-      url: `/api/v1/installments${url}`,
-      headers: { 'x-tenant-slug': tenant.slug, authorization: `Bearer ${token}` },
-      payload,
-    });
-  const pay = async (amount: number, extra: Record<string, unknown> = {}): Promise<string[]> => {
-    const res = await call('POST', `/${sale.emis[0]}/pay`, { amount, paymentMode: 'cash', paymentDate: '2026-10-04', ...extra });
-    expect(res.statusCode, res.body).toBe(201);
-    return res.json().data.paymentIds;
-  };
-  const correct = async (paymentId: string, correctAmount: number, extra: Record<string, unknown> = {}) => {
-    const res = await call('POST', `/payments/${paymentId}/correct`, { correctAmount, reason: 'typed wrong', ...extra });
-    expect(res.statusCode, res.body).toBe(200);
-  };
-  const rows = async (emi: number) =>
-    (await prisma.installmentPayment.findMany({ where: { installmentId: sale.emis[emi - 1] } }))
-      .map((p) => ({ mode: p.paymentMode as string, amount: toNumber(p.amount) }))
-      .sort((a, b) => a.mode.localeCompare(b.mode) || a.amount - b.amount);
-
-  return { ...sale, call, pay, correct, rows, emiStates: () => emiStates(sale.scheduleId) };
-}
+const account = (options: SaleOptions) => openAccount(app, options);
 
 // ---------------------------------------------------------------------------
 describe('L. Correcting a payment recorded too high', () => {
@@ -91,7 +47,7 @@ describe('L. Correcting a payment recorded too high', () => {
     expect((await a.emiStates())[0]).toMatchObject({ paid: 2800, remaining: 200, status: 'partially_paid' });
     const schedule = await prisma.installmentSchedule.findUniqueOrThrow({ where: { id: a.scheduleId }, include: { sale: true } });
     expect(schedule.status).toBe('active');
-    expect(toNumber(schedule.sale.pendingAmount)).toBe(200);
+    expect(toNumber(schedule.sale.pendingAmount)).toBe(0); // the balance is on the EMI, not the sale
   });
 
   it('L3 interest charged with the correction is added to the same EMI', async () => {
