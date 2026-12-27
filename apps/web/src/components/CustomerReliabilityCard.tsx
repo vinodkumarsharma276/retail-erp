@@ -14,7 +14,7 @@ export function CustomerReliabilityCard({ customerId, variant = 'card' }: Props)
   if (isLoading) {
     return (
       <div className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" /> Loading reliability...
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading installment risk...
       </div>
     );
   }
@@ -23,7 +23,10 @@ export function CustomerReliabilityCard({ customerId, variant = 'card' }: Props)
   if (variant === 'banner') {
     return (
       <div className="rounded-md border bg-muted/30 px-4 py-3 text-sm">
-        <div className="mb-2"><ReliabilityBadge metrics={data} /></div>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <span className="font-medium">Installment risk</span>
+          <ReliabilityBadge metrics={data} />
+        </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span>{data.activeOverdueEmiCount} active overdue EMI(s)</span>
           <span>{data.promisesBrokenEmiCount} broken promised EMI(s)</span>
@@ -35,10 +38,13 @@ export function CustomerReliabilityCard({ customerId, variant = 'card' }: Props)
 
   return (
     <div className="rounded-lg border bg-card p-4">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h3 className="font-semibold">Installment Reliability</h3>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold">Installment risk</h3>
         <ReliabilityBadge metrics={data} />
       </div>
+      <p className="mb-3 mt-1 text-xs text-muted-foreground">
+        Promises and payments from the last {data.windowDays} days. Overdue and outstanding are as of today.
+      </p>
       <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
         <Metric label="Promises made" value={data.promisesMade} />
         <Metric label="Kept" value={data.promisesKept} />
@@ -47,7 +53,7 @@ export function CustomerReliabilityCard({ customerId, variant = 'card' }: Props)
         <Metric label="Broken EMI count" value={data.promisesBrokenEmiCount} />
         <Metric label="Overdue EMIs" value={data.activeOverdueEmiCount} />
         <Metric label="Outstanding" value={formatINR(data.totalOutstanding)} />
-        <Metric label="Avg DPD" value={data.avgDpdAtPayment == null ? '-' : `${data.avgDpdAtPayment.toFixed(1)}d`} />
+        <Metric label="Average days late" value={data.avgDpdAtPayment == null ? '-' : `${data.avgDpdAtPayment.toFixed(1)}d`} />
       </div>
     </div>
   );

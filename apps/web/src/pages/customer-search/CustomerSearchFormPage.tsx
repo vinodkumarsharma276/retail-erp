@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Check, UserCheck, UserPlus, X } from 'lucide-react';
-import { formatAccountNumber, formatPhone, isValidAccountPrefix, isValidMobile } from '@retailerp/shared-utils';
+import { formatAccountNumber, formatPhone, isValidAccountPrefix, isValidMobile, mergeEdits, formatDateIN } from '@retailerp/shared-utils';
 import { DateInput } from '../../components/DateInput';
 import { PageHeader } from '../../components/PageHeader';
 import { Button } from '../../components/ui/button';
@@ -19,6 +19,7 @@ import {
   apiErrorMessage,
   takenSuggestion,
   isTakenNumber,
+  isStaleEntry,
   useAreasQuery,
   useCreateEntryMutation,
   useCustomerNamesQuery,
@@ -28,6 +29,7 @@ import {
   usePrefixesQuery,
   useUpdateEntryMutation,
   type CustomerMatch,
+  type CustomerSearchDetail,
   type EntryPayload,
 } from '../../hooks/useCustomerSearch';
 import { useRegisterListUrl } from './registerListUrl';
@@ -63,6 +65,52 @@ const EMPTY: FormState = {
   accountNumber: '', customerName: '', mobile: '', address: '', area: '', coName: '', coMobile: '', altMobile: '', coAltMobile: '', moreAddresses: [], coAddress: '', coMoreAddresses: [],
   purchaseDate: today(), product: '', items: [newItemRow()], customerId: null, coCustomerId: null, shopId: '',
 };
+
+/** The parts of an entry the form edits, as the entry holds them (the first item is the entry's own product). */
+function editedFields(e: CustomerSearchDetail) {
+  return {
+    accountNumber: e.accountNumber,
+    customerName: e.customerName,
+    mobile: e.mobile ?? '',
+    address: e.address ?? '',
+    moreAddresses: e.moreAddresses ?? [],
+    coAddress: e.coAddress ?? '',
+    coMoreAddresses: e.coMoreAddresses ?? [],
+    area: e.area ?? '',
+    coName: e.coName ?? '',
+    coMobile: e.coMobile ?? '',
+    altMobile: e.altMobile ?? '',
+    coAltMobile: e.coAltMobile ?? '',
+    purchaseDate: e.purchaseDate ?? '',
+    product: e.product ?? '',
+    shopId: e.shopId,
+    categoryId: e.categoryId ?? '',
+    brand: e.brand ?? '',
+    model: e.model ?? '',
+  };
+}
+type EditedFields = ReturnType<typeof editedFields>;
+
+const FIELD_LABELS: Record<keyof EditedFields, string> = {
+  accountNumber: 'Account Number', customerName: 'Customer name', mobile: 'Mobile', address: 'Address', moreAddresses: 'More addresses',
+  coAddress: 'Co-applicant address', coMoreAddresses: 'More co-applicant addresses', area: 'Area', coName: 'Co-applicant', coMobile: 'Co-applicant mobile',
+  altMobile: 'Second mobile', coAltMobile: 'Co-applicant second mobile', purchaseDate: 'Purchase date', product: 'Product', shopId: 'Shop',
+  categoryId: 'Product type', brand: 'Brand', model: 'Model',
+};
+
+/** One field of the latest entry, as the clash notice shows it. */
+function latestValue(e: CustomerSearchDetail, key: keyof EditedFields): string {
+  if (key === 'shopId') return e.shop.code;
+  if (key === 'categoryId') return e.productType?.join(' › ') || 'empty';
+  if (key === 'purchaseDate') return e.purchaseDate ? formatDateIN(e.purchaseDate) : 'empty';
+  const value = editedFields(e)[key];
+  return (Array.isArray(value) ? value.join(' | ') : value) || 'empty';
+}
+
+interface Clash {
+  theirs: Array<{ label: string; value: string }>;
+  both: Array<{ label: string; value: string }>;
+}
 
 function Field({ label, hint, required, children, className }: { label: string; hint?: ReactNode; required?: boolean; children: ReactNode; className?: string }) {
   return (
@@ -265,7 +313,10 @@ export function CustomerSearchFormPage() {
   const shops = me.data?.shops ?? [];
   const currentShopId = useShopStore((s) => s.currentShopId);
 
-  const entry = useCustomerSearchEntryQuery(id);
+  /** The version of the entry the form's edits are based on. */
+  const [base, setBase] = useState<CustomerSearchDetail | null>(null);
+  const [clash, setClash] = useState<Clash | null>(null);
+  const entry = useCustomerSearchEntryQuery(id, { latest: true });
   const prefixes = usePrefixesQuery(!isEdit);
   const areas = useAreasQuery();
   const activePrefix = prefixChoice === NEW_PREFIX ? (isValidAccountPrefix(newPrefix) ? newPrefix.toUpperCase() : '') : prefixChoice;
@@ -275,30 +326,18 @@ export function CustomerSearchFormPage() {
   const saving = createMutation.isPending || updateMutation.isPending;
 
   useEffect(() => {
-    if (!isEdit || !entry.data || loaded) return;
+    if (!isEdit || !entry.data || entry.isFetching || loaded) return;
     const e = entry.data;
+    const { categoryId, brand, model, ...fields } = editedFields(e);
     setForm({
-      accountNumber: e.accountNumber,
-      customerName: e.customerName,
-      mobile: e.mobile ?? '',
-      address: e.address ?? '',
-      moreAddresses: e.moreAddresses ?? [],
-      coAddress: e.coAddress ?? '',
-      coMoreAddresses: e.coMoreAddresses ?? [],
-      area: e.area ?? '',
-      coName: e.coName ?? '',
-      coMobile: e.coMobile ?? '',
-      altMobile: e.altMobile ?? '',
-      coAltMobile: e.coAltMobile ?? '',
-      purchaseDate: e.purchaseDate ?? '',
-      product: e.product ?? '',
-      items: [{ ...newItemRow({ categoryId: e.categoryId ?? '', brand: e.brand ?? '', model: e.model ?? '' }), existing: true, originalCategoryId: e.categoryId ?? '' }],
+      ...fields,
+      items: [{ ...newItemRow({ categoryId, brand, model }), existing: true, originalCategoryId: categoryId }],
       customerId: null,
       coCustomerId: null,
-      shopId: e.shopId,
     });
+    setBase(e);
     setLoaded(true);
-  }, [isEdit, entry.data, loaded]);
+  }, [isEdit, entry.data, entry.isFetching, loaded]);
 
   // A new entry belongs to the shop the person is working in, until they pick another.
   useEffect(() => {
@@ -345,9 +384,31 @@ export function CustomerSearchFormPage() {
     [form.accountNumber, form.customerName, mobileOk, form.purchaseDate, typeOk, form.shopId],
   );
 
+  /** Someone saved this entry first: bring in their changes under this person's, for them to check. */
+  const takeLatest = async () => {
+    const { data: latest } = await entry.refetch({ throwOnError: true });
+    const [first, ...added] = form.items;
+    const { items: _items, customerId, coCustomerId, ...typed } = form;
+    const mine: EditedFields = { ...typed, categoryId: first.categoryId, brand: first.brand, model: first.model };
+    const { merged, theirs, both } = mergeEdits(editedFields(base!), mine, editedFields(latest!));
+    const { categoryId, brand, model, ...fields } = merged;
+    const samePerson = merged.customerName === mine.customerName && merged.mobile === mine.mobile;
+    const sameCo = merged.coName === mine.coName && merged.coMobile === mine.coMobile;
+    setForm({
+      ...fields,
+      items: [{ ...first, categoryId, brand, model, originalCategoryId: latest!.categoryId ?? '' }, ...added],
+      customerId: samePerson ? customerId : null,
+      coCustomerId: sameCo ? coCustomerId : null,
+    });
+    setBase(latest!);
+    const show = (keys: Array<keyof EditedFields>) => keys.map((key) => ({ label: FIELD_LABELS[key], value: latestValue(latest!, key) }));
+    setClash({ theirs: show(theirs), both: show(both) });
+  };
+
   const submit = async (event: FormEvent | null, allowDuplicate = false) => {
     event?.preventDefault();
     setError(null);
+    setClash(null);
     const blank = (v: string) => (v.trim() ? v.trim() : null);
     const [first, ...rest] = form.items;
     const moreItems = rest.map((r) => ({ categoryId: r.categoryId, brand: blank(r.brand), model: blank(r.model), quantity: r.quantity }));
@@ -382,6 +443,7 @@ export function CustomerSearchFormPage() {
               ...payload,
               categoryId: first.categoryId && first.categoryId !== first.originalCategoryId ? first.categoryId : undefined,
               moreItems,
+              expectedUpdatedAt: base?.updatedAt,
               customerId: form.customerId ?? undefined,
               coCustomerId: form.coCustomerId ?? undefined,
             },
@@ -391,12 +453,31 @@ export function CustomerSearchFormPage() {
       toast.success(saved.issues?.length ? `Saved ${what} — listed under Needs review` : `Saved ${what}`);
       navigate(`/customer-search/${saved.id}`, { state: { listUrl } });
     } catch (err) {
+      if (isStaleEntry(err)) {
+        try {
+          return await takeLatest();
+        } catch {
+          // The latest version didn't load: fall through and show the API's own message.
+        }
+      }
       setError({ message: apiErrorMessage(err, "Couldn't save the entry"), suggestion: takenSuggestion(err), taken: isTakenNumber(err) });
     }
   };
 
   // Shown above the form and above the bottom buttons, so whichever Save was used shows it.
-  const errorBox = error ? (
+  const errorBox = clash ? (
+    <div role="alert" className="mb-4 space-y-1 rounded-lg border border-warning/40 bg-warning-muted p-3 text-sm text-warning">
+      <p className="font-medium">Someone else changed this entry while you had it open. Nothing of yours is saved yet.</p>
+      {clash.theirs.length > 0 && (
+        <p>Their changes are now in the form. {clash.theirs.map((c) => `${c.label}: ${c.value}`).join('; ')}.</p>
+      )}
+      {clash.both.length > 0 && (
+        <p>You both changed these, and yours is kept. Theirs was: {clash.both.map((c) => `${c.label}: ${c.value}`).join('; ')}.</p>
+      )}
+      {clash.theirs.length + clash.both.length === 0 && <p>Their change doesn't affect anything on this form.</p>}
+      <p>Check the form, then save again.</p>
+    </div>
+  ) : error ? (
     <div
       className={cn(
         'mb-4 flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm',

@@ -5,7 +5,18 @@ import { getCurrentUserPermissions, requirePermission, requireAnyPermission } fr
 import { shopScope } from '../../middleware/shop-scope.js';
 import { validate } from '../../middleware/validate.js';
 import { sendError } from '../../utils/response.js';
+import { invalidCustomer } from './customers.service.js';
 import { createCustomerSchema, updateCustomerSchema } from './customers.validation.js';
+
+/** Like `validate`, but the message says what is wrong: the sale screen shows only that. */
+async function validateNewCustomer(request: FastifyRequest, reply: FastifyReply) {
+  const parsed = createCustomerSchema.safeParse(request.body);
+  if (!parsed.success) {
+    const { message, details } = invalidCustomer(parsed.error);
+    return reply.status(400).send({ success: false, error: message, details });
+  }
+  request.body = parsed.data;
+}
 
 /**
  * An installment summary gives away which "cash" sales are really EMI sales,
@@ -33,7 +44,7 @@ export async function customerRoutes(app: FastifyInstance) {
 
   // Create customer (admin, accountant, others — shop-scoped)
   app.post('/', {
-    preHandler: [authenticate, shopScope, requirePermission('customers.create'), validate(createCustomerSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('customers.create'), validateNewCustomer],
   }, customersController.create as any);
 
   // Get single customer detail (admin, accountant, others)

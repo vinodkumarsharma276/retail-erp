@@ -1,7 +1,13 @@
 import { InstallmentPromiseStatus } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import type { ReliabilityMetrics } from '@retailerp/shared-types';
+import { computeDaysOverdue } from '../installments/installments.derivations.js';
 
+/**
+ * Installment risk level (low / medium / high): promises and payments of the
+ * last `windowDays` days, plus what is overdue and outstanding now. Not the
+ * lifetime payment score (`customersService.getInstallmentHistory`).
+ */
 export async function computeCustomerReliability(
   prisma: PrismaClient,
   customerId: string,
@@ -23,7 +29,7 @@ export async function computeCustomerReliability(
     }),
     prisma.installment.findMany({
       where: { tenantId, schedule: { sale: { customerId } } },
-      select: { status: true, remainingAmount: true },
+      select: { dueDate: true, remainingAmount: true, isRescheduled: true, isClosed: true },
     }),
     prisma.installmentPayment.findMany({
       where: {
@@ -32,6 +38,7 @@ export async function computeCustomerReliability(
         installment: { schedule: { sale: { customerId } } },
       },
       select: {
+        installmentId: true,
         paymentDate: true,
         installment: { select: { dueDate: true } },
       },
@@ -49,15 +56,20 @@ export async function computeCustomerReliability(
     0,
   );
 
+  // From the due date, not the stored status: that can be stale, and a part-paid
+  // EMI isn't overdue before it is due. Replaced and absorbed rows are owed elsewhere.
   const activeOverdueEmiCount = installments.filter(
-    (installment) => installment.status === 'overdue' || installment.status === 'partially_paid',
+    (emi) => !emi.isRescheduled && !emi.isClosed && Number(emi.remainingAmount) > 0 && computeDaysOverdue(emi.dueDate) > 0,
   ).length;
   const totalOutstanding = installments.reduce(
     (sum, installment) => sum + Number(installment.remainingAmount),
     0,
   );
 
-  const dpdValues = payments.map((payment) => {
+  // A payment split over several modes is one row per mode, but the EMI was paid
+  // late only once: count each day an EMI was paid, not each row.
+  const paidDays = new Map(payments.map((p) => [`${p.installmentId}|${p.paymentDate.toISOString().slice(0, 10)}`, p]));
+  const dpdValues = [...paidDays.values()].map((payment) => {
     const due = new Date(payment.installment.dueDate);
     const paid = new Date(payment.paymentDate);
     due.setHours(0, 0, 0, 0);
@@ -77,6 +89,7 @@ export async function computeCustomerReliability(
 
   return {
     customerId,
+    windowDays,
     promisesMade,
     promisesKept,
     promisesPartiallyKept,

@@ -352,7 +352,7 @@ and migration `20261110120000_customer_search_sync_log`.
 - `PATCH /:id` accepts optional `expectedUpdatedAt` (the `updatedAt` the editor loaded). If
   the entry changed since — including issue refreshes caused by other entries — **409**
   `details: { code: 'stale', updatedAt }`; checked again under a row lock inside the
-  transaction. The web sends neither field, so its behaviour is unchanged.
+  transaction. The web sends `expectedUpdatedAt` on edit since 2026-12-27; it does not send `clientRequestId`.
 - The reused-number 409 now also carries `details.code = 'duplicate_account'`.
 
 ## Web behavior
@@ -375,7 +375,7 @@ The [form](../../apps/web/src/pages/customer-search/CustomerSearchFormPage.tsx) 
 suggestions, existing-person selection, category cascades, selectable shops and duplicate-number
 confirmation. Products sit in an **Items** table ([ItemsTable](../../apps/web/src/pages/customer-search/ItemsTable.tsx),
 owner request 2026-11-12): a spreadsheet-style row per product — type (any level, picked by full
-path such as `Refrigerator › Deep Freezer`, or "+ New type…"), brand, model, Qty — with Add item,
+path such as `Refrigerator › Deep Freezer`, or "+ New type…", which can also pick a type that already exists), brand, model, Qty — with Add item,
 Duplicate row and Remove row, and a count of the entries the save makes. On Edit, row 1 is the
 entry itself (Qty fixed at 1, can't be removed) and added rows become new entries under the same
 account. Cancel and Save sit both in the page header and at the bottom (the header button
@@ -412,6 +412,11 @@ or model can be typed and joins the lists when saved. The API writes known missp
 (`canonicalBrand`: `whirlphool` → `WHIRLPOOL`, `TRU/LUM` → `TRUFAST, LUMINOUS`) on create, edit
 and import; `build-brand-catalog.ts --apply` corrected 1,296 existing entries (2026-11-13, owner
 approved the merge list; ambiguous `LIV`, SAVITA, SUNITA, ASHU, SADI left as written).
+**Two people editing one entry** (2026-12-27): the edit form always loads the current entry and sends its
+`expectedUpdatedAt`. If someone saved first, nothing is overwritten: the latest version is loaded, fields only
+they changed take their value, fields this person changed keep theirs ([mergeEdits](../../packages/shared-utils/src/merge-edits.ts)),
+and a notice lists both kinds, with the other value where both changed. Saving again saves the result. "Save anyway" is
+offered only for a reused account number, not for this.
 The [detail screen](../../apps/web/src/pages/customer-search/CustomerSearchDetailPage.tsx)
 shows preserved invalid imported values only when returned by the API.
 The [hook](../../apps/web/src/hooks/useCustomerSearch.ts) invalidates relevant register/customer
@@ -555,7 +560,7 @@ Confirmed with the owner on 2026-11-10 for the first release:
 | Web | `apps/web/src/pages/customer-search/` (Search, Form, Detail, Import, `CustomerRegisterSection`); hook `apps/web/src/hooks/useCustomerSearch.ts` |
 | Flutter | `apps/mobile-flutter/lib/features/customer_search/` (models, encrypted store, sync, controller, background task, setting, screens); shell wiring in `lib/app/app_shell.dart` |
 | Scripts | `apps/api/prisma/seed/backfill-customer-search-issues.ts` |
-| Tests | `apps/api/tests/unit/customer-search.test.ts`; `apps/api/tests/integration/customer-search.test.ts` (CS1–CS22); `apps/mobile-flutter/test/customer_search/` (store/sync/search, screens, form); `apps/mobile-flutter/integration_test/register_perf_test.dart` (on-device timings, synthetic data only) |
+| Tests | `apps/api/tests/unit/customer-search.test.ts`; `apps/api/tests/integration/customer-search.test.ts` (CS1–CS31); `apps/mobile-flutter/test/customer_search/` (store/sync/search, screens, form); `apps/mobile-flutter/integration_test/register_perf_test.dart` (on-device timings, synthetic data only) |
 
 Authoritative entry points:
 [routes](../../apps/api/src/modules/customer-search/customer-search.routes.ts),
@@ -724,6 +729,10 @@ current debug build (`--dart-define=API_BASE_URL=http://<LAN IP>:3001`) was inst
 phone's browser; the owner confirmed `MN 1` is found with "Search in" → Account number. Other new
 phone screens were not exercised on the device.
 
+2026-12-27 (web edit clash): unit `merge-edits.test.ts`; in a browser with made-up data, two accountants edited
+one entry: the second save was held back, showed the other's Area and the address both had changed, and saved the
+merged entry on the next click. CS22 covers the API check.
+
 Acceptance must cover shared-mobile relatives, duplicate 409/confirmation, no-mobile entries,
 invalid dates/mobile, category hierarchy, forbidden shop, cross-tenant IDs, restricted phones,
 review updates, missing entry, save failure, and preserving customers on deletion. Flutter
@@ -776,8 +785,6 @@ permission downgrades and measured approximately 58,000-row cache/search perform
 - Existing list pagination is for interactive web search, not a bulk sync protocol — use `/sync`.
 - Existing Area values are not rewritten: `khora` and `KHORA` stay as stored (the suggestion list
   merges them; search is case-insensitive). New/edited entries get capitals on the web form.
-- The web edit form does not send `expectedUpdatedAt`, so two web editors still overwrite each
-  other (unchanged behaviour); only device edits are version-checked.
 
 ## Decisions and review checkpoint
 

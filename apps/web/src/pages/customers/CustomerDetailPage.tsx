@@ -4,9 +4,10 @@ import { cn } from '../../lib/utils';
 import { useCustomerDetailQuery, useCustomerSalesQuery } from '../../hooks/useCustomers';
 import { StatusBadge } from '../../components/StatusBadge';
 import { CustomerReliabilityCard } from '../../components/CustomerReliabilityCard';
-import { formatINR, formatDateIN, formatPhone } from '@retailerp/shared-utils';
+import { formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { usePermission, useCanCheck } from '../../hooks/usePermission';
 import { CustomerRegisterSection } from '../customer-search/CustomerRegisterSection';
+import { phoneText } from './phoneText';
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -18,7 +19,9 @@ export function CustomerDetailPage() {
   const canSeeGuarantors = can('customers.view_guarantor_chain');
 
   const { data: customer, isLoading, isError } = useCustomerDetailQuery(id);
-  const { data: sales, isLoading: isSalesLoading } = useCustomerSalesQuery(id);
+  const canSeeHistory = can('customers.view_purchase_history');
+  const canOpenSale = can('sales.detail');
+  const { data: sales, isLoading: isSalesLoading, isError: isSalesError } = useCustomerSalesQuery(id, canSeeHistory);
 
   // Loading
   if (isLoading) {
@@ -90,7 +93,7 @@ export function CustomerDetailPage() {
           </div>
         </div>
 
-        {can('customers.edit') && (
+        {customer.canEdit && (
         <button
           onClick={() => navigate(`/customers/${customer.id}/edit`)}
           className={cn(
@@ -114,9 +117,9 @@ export function CustomerDetailPage() {
             <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <InfoRow label="Customer Code" value={customer.customerCode} />
               <InfoRow label="Name" value={customer.name} />
-              <InfoRow label="Phone" value={formatPhone(customer.phone)} />
+              <InfoRow label="Phone" value={phoneText(customer.phone)} />
               {customer.altPhone && (
-                <InfoRow label="Alt. Phone" value={formatPhone(customer.altPhone)} />
+                <InfoRow label="Alt. Phone" value={phoneText(customer.altPhone)} />
               )}
               {maskedAadhaar && (
                 <InfoRow label="Aadhaar" value={maskedAadhaar} />
@@ -161,7 +164,7 @@ export function CustomerDetailPage() {
               </h2>
               <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <InfoRow label="Name" value={customer.guarantor.name} />
-                <InfoRow label="Phone" value={formatPhone(customer.guarantor.phone)} />
+                <InfoRow label="Phone" value={phoneText(customer.guarantor.phone)} />
                 <InfoRow label="Code" value={customer.guarantor.customerCode} />
               </dl>
               <Link
@@ -190,7 +193,7 @@ export function CustomerDetailPage() {
                     <div>
                       <p className="text-sm font-medium">{gc.name}</p>
                       <p className="text-xs text-muted-foreground">
-                        {gc.phone} | {gc.customerCode}
+                        {phoneText(gc.phone)} | {gc.customerCode}
                       </p>
                     </div>
                     <span className="text-xs text-primary">View</span>
@@ -205,11 +208,19 @@ export function CustomerDetailPage() {
 
         {/* Right: Sales History (40%) */}
         <div className="lg:col-span-2 space-y-4">
-          <CustomerReliabilityCard customerId={id!} />
+          {can('installments.detail') && <CustomerReliabilityCard customerId={id!} />}
           <div className="rounded-lg border bg-card p-6">
             <h2 className="text-lg font-medium mb-4">Sales History</h2>
 
-            {isSalesLoading ? (
+            {!canSeeHistory ? (
+              <p className="text-sm text-muted-foreground py-4">
+                You don't have access to this customer's purchase history.
+              </p>
+            ) : isSalesError ? (
+              <p className="text-sm text-destructive py-4">
+                Couldn't load the sales history. Refresh the page to try again.
+              </p>
+            ) : isSalesLoading ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 Loading sales...
@@ -223,16 +234,16 @@ export function CustomerDetailPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b bg-muted/50">
-                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">
+                      <th className="px-2 py-2 text-left font-medium text-muted-foreground">
                         Date
                       </th>
-                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">
+                      <th className="px-2 py-2 text-left font-medium text-muted-foreground">
                         Product
                       </th>
-                      <th className="px-3 py-2 text-left font-medium text-muted-foreground">
+                      <th className="px-2 py-2 text-left font-medium text-muted-foreground">
                         Type
                       </th>
-                      <th className="px-3 py-2 text-right font-medium text-muted-foreground">
+                      <th className="px-2 py-2 text-right font-medium text-muted-foreground">
                         Amount
                       </th>
                     </tr>
@@ -241,19 +252,22 @@ export function CustomerDetailPage() {
                     {sales.map((sale) => (
                       <tr
                         key={sale.id}
-                        className="border-b last:border-0 hover:bg-muted/30 cursor-pointer transition-colors"
-                        onClick={() => navigate(`/sales/${sale.id}`)}
+                        className={cn(
+                          'border-b last:border-0',
+                          canOpenSale && 'hover:bg-muted/30 cursor-pointer transition-colors',
+                        )}
+                        onClick={canOpenSale ? () => navigate(`/sales/${sale.id}`) : undefined}
                       >
-                        <td className="px-3 py-2 text-muted-foreground">
+                        <td className="px-2 py-2 text-muted-foreground">
                           {formatDateIN(sale.saleDate)}
                         </td>
-                        <td className="px-3 py-2">
-                          {sale.productBrand} {sale.productModel}
+                        <td className="px-2 py-2">
+                          {[sale.product?.brand, sale.product?.modelNumber].filter(Boolean).join(' ') || '-'}
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-2 py-2">
                           <StatusBadge status={sale.saleType} />
                         </td>
-                        <td className="px-3 py-2 text-right font-medium">
+                        <td className="px-2 py-2 text-right font-medium">
                           {formatINR(sale.totalAmount)}
                         </td>
                       </tr>

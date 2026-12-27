@@ -84,7 +84,7 @@ export function useCustomerDetailQuery(id: string | undefined) {
 // ---------------------------------------------------------------------------
 // Customer sales
 // ---------------------------------------------------------------------------
-export function useCustomerSalesQuery(id: string | undefined) {
+export function useCustomerSalesQuery(id: string | undefined, enabled = true) {
   return useQuery({
     queryKey: keys.customerSales(id ?? ''),
     queryFn: async () => {
@@ -93,12 +93,12 @@ export function useCustomerSalesQuery(id: string | undefined) {
       );
       return data.data!;
     },
-    enabled: !!id,
+    enabled: enabled && !!id,
   });
 }
 
 // ---------------------------------------------------------------------------
-// Customer installment reliability history
+// Lifetime payment score (not the risk level of useCustomerReliabilityQuery)
 // ---------------------------------------------------------------------------
 export interface CustomerInstallmentHistory {
   customer: { id: string; name: string; customerCode: string };
@@ -115,8 +115,8 @@ export interface CustomerInstallmentHistory {
   longestOverdueDays: number;
   lifetimeFinancedAmount: number;
   lifetimePaid: number;
-  reliabilityScore: number;
-  rating: 'excellent' | 'good' | 'fair' | 'poor';
+  lifetimePaymentScore: number;
+  lifetimePaymentRating: 'excellent' | 'good' | 'fair' | 'poor';
 }
 
 export function useCustomerInstallmentHistoryQuery(id: string | undefined) {
@@ -132,6 +132,7 @@ export function useCustomerInstallmentHistoryQuery(id: string | undefined) {
   });
 }
 
+/** Installment risk level: recent promises and payments, and what is owed now. */
 export function useCustomerReliabilityQuery(id: string | undefined) {
   return useQuery({
     queryKey: ['customers', id, 'reliability'],
@@ -200,6 +201,8 @@ export function useUpdateCustomerMutation() {
 export interface CustomerDetailResponse extends Customer {
   guarantor?: Customer;
   guaranteedCustomers?: Customer[];
+  /** May edit customers, and works in this customer's shop. */
+  canEdit: boolean;
 }
 
 export interface CustomerSaleItem {
@@ -209,7 +212,5 @@ export interface CustomerSaleItem {
   saleType: string;
   totalAmount: number;
   paymentMode: string;
-  productBrand?: string;
-  productModel?: string;
-  status?: string;
+  product: { id: string; brand: string | null; modelNumber: string | null } | null;
 }

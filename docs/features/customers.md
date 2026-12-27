@@ -12,12 +12,12 @@ these identities; [Sales](sales.md) and [Installment](installment.md) consume th
 
 | Surface | Status | Evidence / limits |
 |---|---|---|
-| API | Implemented, with shop-scope gaps | [Routes](../../apps/api/src/modules/customers/customers.routes.ts), [service](../../apps/api/src/modules/customers/customers.service.ts); CRUD without delete, search, sales history and two different reliability endpoints. |
+| API | Implemented | [Routes](../../apps/api/src/modules/customers/customers.routes.ts), [service](../../apps/api/src/modules/customers/customers.service.ts); CRUD without delete, search, sales history and two different reliability endpoints. |
 | Web | Implemented | [List](../../apps/web/src/pages/customers/CustomerListPage.tsx), [form](../../apps/web/src/pages/customers/CustomerFormPage.tsx), [detail](../../apps/web/src/pages/customers/CustomerDetailPage.tsx). |
 | Flutter | Planned | New app for all authorized roles, staged toward authorized web parity; legacy Expo collections only display customer context. |
 
-Reviewed **2026-11-10** against source; the sale-privacy rules below were implemented and tested
-**2026-12-27**. Other parts are source-inspected only, not runtime-certified. No Flutter implementation is part of this work.
+Reviewed against source and tested through the HTTP routes and the web screens on **2026-12-27**
+(see Verification). Flutter is not started. No Flutter implementation is part of this work.
 
 ## Business rules and invariants
 
@@ -31,13 +31,19 @@ Reviewed **2026-11-10** against source; the sale-privacy rules below were implem
   move. Cross-shop sale lookup deliberately finds existing identities without duplicating them.
 - `isGuarantor`, nullable `guarantorId` and reverse guaranteed-customer relationships use Customer
   records, not an independent guarantor table. Services check referenced guarantor existence
-  within the tenant, but do not validate a full acyclic/non-self guarantor graph.
+  within the tenant and refuse a customer as their own guarantor, directly or round a loop. A loop
+  already in the data is left alone and does not block other edits. Guarantor changes run one at a time per tenant.
 - Individual/business type, business name, GSTIN, zone, address, alternate contact and
   `dynamicAttributes` are supported. General API validation does not require business name/GSTIN
   for business type. Optional blank GSTIN becomes null.
-- Two different reliability contracts coexist: `/installment-history` is lifetime,
-  legacy-aware schedule/payment scoring (absorbed/rescheduled rows included in its statistics);
-  `/reliability` reports promise/payment risk metrics. Do not equate their scores or time windows.
+- **Editing checks only what changes.** Old customers hold values today's rules refuse (no phone, a
+  short Aadhaar); they stay editable, and a new value for those fields must be valid.
+- Two different measures, named apart so they are not mistaken for each other:
+  **Installment risk** (`/reliability`, `riskBand` low/medium/high) covers promises and payments of the
+  last `windowDays` days plus what is overdue and owed now, and is the only one shown on screens;
+  the **lifetime payment score** (`/installment-history`, `lifetimePaymentScore` 0-100 and
+  `lifetimePaymentRating`) covers every schedule ever, including absorbed/rescheduled rows, and has no
+  screen yet. They can disagree.
 - No delete route exists here, despite `customers.delete` being in the permission catalog.
 
 ## Access, tenancy, and shop scope
@@ -51,14 +57,15 @@ role/user grants minus user denies, disabled features and recursively missing pr
 | List | `customers.list`, selected shop or accessible all-shops IDs. |
 | Search | Either `customers.list` or `customers.detail`; tenant-wide, no shop middleware. |
 | Create | `customers.create`, current single shop from `shopFilter`. |
-| Detail / edit | `customers.detail` / `customers.edit`; shop middleware runs, but service selects/updates by customer ID without comparing target shop. |
+| Detail | `customers.detail`; any shop of the tenant, on purpose: repeat customers buy in several shops. `canEdit` says whether this user may edit. |
+| Edit | `customers.edit` **and** access to the customer's own shop (an assigned active shop; without `shop.switch`, only the current one), whichever shop the header shows. Otherwise 403. Guarantor fields also need `customers.view_guarantor_chain`. |
 | Sales history | `customers.view_purchase_history`; tenant-wide by customer ID, no shop middleware. |
 | Reliability | `installments.detail`, and not a restricted sales viewer (below); explicit tenant/customer filter, no shop middleware. |
 | Installment history | Either `installments.list` or `sales.create_self_finance`, and not a restricted sales viewer; tenant-wide by customer ID. |
 
-[Shop middleware](../../apps/api/src/middleware/shop-scope.ts) verifies chosen active tenant shop
-membership and permission-based switching/all-shops. The distinction between that request check
-and a missing target-row shop comparison is important; do not claim all detail reads are shop-isolated.
+[Shop middleware](../../apps/api/src/middleware/shop-scope.ts) verifies the chosen shop, not the
+customer's; reads by ID are deliberately not shop-isolated. Edit compares the customer's shop itself
+instead of using `requireInView`, because a customer is often opened from another shop's screen.
 [Prisma tenancy](../../apps/api/src/config/database.ts) filters/stamps tenant-owned models.
 
 [Field access](../../apps/api/src/middleware/field-access.ts) strips phone/altPhone, Aadhaar and
@@ -72,6 +79,7 @@ a percent-encoded path cannot skip them.
 
 One rule with the sales list and detail (2026-12-27), enforced by the API:
 
+- **Without `customers.view_purchase_history`**, detail has no `saleRecords` at all.
 - **Without `sales.view_real`**, detail (`saleRecords`) and sales history go through the sales
   [public projection](../../apps/api/src/modules/sales/sales.public-view.ts) (`toPublicSales`): a
   self-finance sale is a cash sale with the same fields as any other, with no EMI terms, interest,
@@ -97,6 +105,7 @@ the whole feature into a role-only “admin/accountant” contract.
    ledger number or account-register number. Reuse an existing identity when appropriate.
 4. Open details, permitted guarantor links, purchase history, register entries and reliability context;
    edit authorized fields. Missing records show a not-found/error state.
+   Clearing a field and saving removes it; **Remove** drops the guarantor, **Change** picks another.
 5. For register reconciliation, duplicates or shop moves follow
    [Customer Searching](customer-searching.md), not an undocumented customer merge endpoint.
 
@@ -109,15 +118,16 @@ Prefix `/api/v1/customers`; authenticated feature-gated JSON success/error envel
 | `GET /` | `page`, `pageSize`, `search`, `zone`; returns joined guarantor/creator/shop data subject to field stripping. |
 | `GET /search?query=...` | Minimum two characters checked by controller; up to 20 newest matches across all tenant shops. Includes sales ledger and whitespace-normalized register account-number matching. |
 | `POST /` | Validated create; 201, creator and current shop recorded. |
-| `GET /:id` | Customer, guarantor chain, shop/creator and embedded `saleRecords` (real, or the restricted projection without `sales.view_real`). |
-| `PUT /:id` | Partial update of allowed customer fields; existing code/shop/creator preserved. |
+| `GET /:id` | Customer, guarantor chain, shop/creator, `canEdit`, and `saleRecords` for users with purchase-history access (real, or the restricted projection without `sales.view_real`). |
+| `PUT /:id` | Partial update; fields equal to the stored value are ignored, changed ones validated. 400 names each field in `details`; 403 for another shop's customer; code/shop/creator preserved. |
 | `GET /:id/sales` | Real sales plus product/shop/guarantor/company and schedule summary; the restricted projection (with product, shop and company) without `sales.view_real`. |
-| `GET /:id/installment-history` | Lifetime totals, on-time/late/completed/active/absorbed/reschedule counts, delay metrics, financed/paid sums, numeric score and rating. |
-| `GET /:id/reliability` | `ReliabilityMetrics`: promise outcomes, broken EMI coverage count, outstanding, overdue count, average DPD, risk band. |
+| `GET /:id/installment-history` | Lifetime totals, on-time/late/completed/active/absorbed/reschedule counts, delay metrics, financed/paid sums, `lifetimePaymentScore` and `lifetimePaymentRating`. |
+| `GET /:id/reliability` | `ReliabilityMetrics`: `windowDays`, promise outcomes, broken EMI coverage count, outstanding, overdue count, average DPD, risk band. |
 
 [Validation](../../apps/api/src/modules/customers/customers.validation.ts): name 1–200;
-phone length 10–15 (not a digits-only regex); alternate phone ≤15; Aadhaar ≤12 (not exactly
-12 digits here); pincode ≤6; GSTIN regex; guarantor UUID; arbitrary dynamic-attribute record.
+phone a 10-digit mobile starting with 6 to 9 (spaces, dashes, `+91` or a leading 0 are tidied away); alternate
+phone the same, or a landline with its STD code; Aadhaar 12 digits; pincode 6 digits not starting with 0; GSTIN regex;
+guarantor UUID; arbitrary dynamic-attribute record. Blank optional fields become null.
 Zones are East, West, North, South, Delhi, Ghaziabad, Noida; blank becomes null.
 Update fields are optional; explicit null clears supported nullable fields.
 
@@ -125,8 +135,11 @@ Update fields are optional; explicit null clears supported nullable fields.
 tenant installment settings (default 365 days) for promises and payments, but all customer
 installments for outstanding/current counts. Cancelled promises do not count as made; replaced
 ones count as made but not broken. Broken-EMI count sums coverage lengths, not unique EMI IDs.
-“Active overdue” currently counts stored `overdue` **or** `partially_paid` statuses, not a fresh
-due-date test; average DPD is over payment rows, not just fully paid EMIs.
+An EMI is overdue (`activeOverdueEmiCount`) when its due date has passed and money is still owed on it, part paid
+or not, worked out from the date rather than the stored status; replaced (`isRescheduled`) and absorbed
+(`isClosed`) rows are left out.
+Average days late (`avgDpdAtPayment`) counts each day an EMI was paid once, so a payment
+split over several modes (one row each) weighs the same as a single one; part payments count too.
 High risk is ≥3 broken-covered EMIs or ≥3 active-overdue rows; medium is ≥1; otherwise low.
 
 ## Web behavior
@@ -139,8 +152,11 @@ creation is disabled there until a single shop is selected.
 The current form uses fixed fields and guarantor search; API `dynamicAttributes` support does not
 mean this screen renders a DB-driven dynamic form. Detail masks returned Aadhaar to its last four
 digits, conditionally presents guarantor links, and embeds the register section.
-Purchase-history query currently runs for any nonempty detail ID rather than checking
-`customers.view_purchase_history` before the request; API permission errors remain authoritative.
+Without `customers.view_purchase_history` the history is not requested and the page says so instead of
+showing "No sales recorded yet"; rows open the sale only with `sales.detail`. A phone the API left out
+shows as "Hidden". The edit form sends only the fields the person changed, so values they
+can't see (Aadhaar, phone, guarantor) are never overwritten; typing in a hidden field replaces it. Refused values
+are listed in a dialog that jumps to the field. Edit is offered only when `canEdit`.
 The API, not the screen, decides which sale details are sent.
 
 ## Mobile behavior and differences
@@ -176,7 +192,8 @@ Customer responses reuse the sales public projection: a new sensitive sale field
   [registration](../../apps/api/src/app.ts),
   [field restrictions](../../apps/api/src/middleware/field-access.ts).
 - Web [hooks](../../apps/web/src/hooks/useCustomers.ts); list/form/detail links above.
-- [Customer privacy tests](../../apps/api/tests/integration/customers-privacy.test.ts) (CP1–CP8),
+- [Customer route tests](../../apps/api/tests/integration/customers.test.ts) (CU1–CU14),
+  [customer privacy tests](../../apps/api/tests/integration/customers-privacy.test.ts) (CP1–CP8),
   [access tests](../../apps/api/tests/unit/access-rules.test.ts),
   [promise integration tests](../../apps/api/tests/integration/promises.test.ts).
 
@@ -184,12 +201,17 @@ Customer responses reuse the sales public projection: a new sensitive sale field
 
 2026-12-27: CP1–CP8 run the real HTTP routes with staff, collector, accountant and custom
 permission sets: restricted detail/history, list/search/register lookup, refused summaries, unchanged
-full access, cost and its GST, and percent-encoded paths. Screens were not exercised in a browser.
-Everything else is source review; existing access and promise tests give related coverage, not
-certification of every customer route.
+full access, cost and its GST, and percent-encoded paths. CU1–CU14 cover create and its number tidying and
+checks, clearing fields, old imperfect values, guarantor loops, editing across shops, hidden guarantors,
+list/search scope, history access, days late with a split payment, which EMIs count as overdue, and every
+field saved on create and changed on edit, up to its full database length.
+Checked in a browser the same day with made-up data in a separate database: list, detail, form (clearing,
+removing a guarantor, refused values, another shop's customer), staff and no-phone views, and the sale screen's
+risk banner, and creating a business customer, an inline customer and an inline guarantor with full addresses.
+Not covered: All Shops mode, mobile widths.
 Runtime acceptance should check:
 - Tenant isolation across direct IDs/search; selected/all-shops list versus intentionally
-  tenant-wide quick search; explicitly test target-shop behavior for detail/edit/history.
+  tenant-wide quick search and detail; edit limited to the user's own shops.
 - Two-character search, ledger/account-number matches, shared family phone numbers and separate
   identities; sequential customer codes past 9999 and concurrent create conflicts.
 - Phone/Aadhaar/guarantor stripping in nested responses and no self-finance disclosure to a
@@ -200,18 +222,20 @@ Runtime acceptance should check:
 
 ## Known gaps and next work
 
-Detail/edit do not enforce target shop; reliability/history are tenant-wide.
-Detail embeds `saleRecords` even without `customers.view_purchase_history` (restricted projection
-where it applies); no current screen reads them.
-General customer API lacks delete/merge and strong phone/Aadhaar/pincode semantic validation.
-Concurrency of customer-code allocation and stale stored-status reliability need runtime review.
-Do not claim these gaps were fixed by documenting them.
+- No delete or merge for customers (a new feature, not started), despite `customers.delete` in the catalog.
+- Reliability and history are tenant-wide by customer ID.
+- Customer-code allocation under concurrent creates needs runtime review.
+- Two people editing the same customer at once: each save sends only its own changes, so they clash only on the same
+  field, where the later save wins.
 
 ## Decisions and review checkpoint
 
 2026-12-27 (owner-approved fix): customer responses follow the restricted sales view; cost and its GST
 need the sale cost permission; installment summaries are refused to restricted sales viewers but kept
 for collectors.
+2026-12-27 (owner: "fix everything"; details chosen by the feature chat): finding and viewing customers stays
+tenant-wide, editing needs the customer's own shop; only changed fields are checked; no self or looped guarantors;
+a second phone may be a landline; Aadhaar is checked for 12 digits, not its checksum.
 
 Checkpoint **2026-11-10**: API is source of truth; general customer identity, register matching and
 two reliability contracts remain distinct. All-role Flutter parity is planned, not current Expo behavior.

@@ -156,8 +156,11 @@ export interface PaymentPreview {
   };
 }
 
+/** Installment risk level - recent promises and payments; not the lifetime payment score. */
 export interface ReliabilityMetrics {
   customerId: string;
+  /** Promises and payments are counted over this many days; overdue and outstanding are as of now. */
+  windowDays: number;
   promisesMade: number;
   promisesKept: number;
   promisesPartiallyKept: number;
