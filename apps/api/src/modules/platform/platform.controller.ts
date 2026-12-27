@@ -15,8 +15,10 @@ export const platformAuthController = {
     const admin = await platformAuthService.validateCredentials(username, password);
     if (!admin) return sendError(reply, 'Invalid username or password', 401);
 
+    const sessionId = crypto.randomUUID();
     const accessToken = request.server.jwt.sign(
       {
+        sid: sessionId,
         platformUserId: admin.id,
         username: admin.username,
         scope: 'platform',
@@ -29,6 +31,7 @@ export const platformAuthController = {
     await platformAuthService.storeRefreshToken(
       admin.id,
       refreshHash,
+      sessionId,
       (request.headers['user-agent'] ?? null) as string | null,
     );
     await platformAuthService.updateLastLogin(admin.id);
@@ -53,33 +56,35 @@ export const platformAuthController = {
     const stored = await platformAuthService.findValidRefreshToken(tokenHash);
     if (!stored) return sendError(reply, 'Invalid or expired refresh token', 401);
 
-    await platformAuthService.revokeRefreshToken(tokenHash);
+    const sessionId = stored.sessionId ?? crypto.randomUUID();
+    const newRefreshToken = crypto.randomUUID();
+    const rotated = await platformAuthService.rotateRefreshToken(tokenHash, {
+      platformUserId: stored.platformUserId,
+      tokenHash: crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
+      sessionId,
+      deviceInfo: stored.deviceInfo,
+    });
+    if (!rotated) return sendError(reply, 'Invalid or expired refresh token', 401);
 
     const accessToken = request.server.jwt.sign(
       {
+        sid: sessionId,
         platformUserId: stored.platformUser.id,
         username: stored.platformUser.username,
         scope: 'platform',
       },
       { expiresIn: config.jwt.accessExpiresIn },
     );
-    const newRefreshToken = crypto.randomUUID();
-    const newRefreshHash = crypto.createHash('sha256').update(newRefreshToken).digest('hex');
-    await platformAuthService.storeRefreshToken(stored.platformUserId, newRefreshHash);
-
     return sendSuccess(reply, { accessToken, refreshToken: newRefreshToken });
   },
 
   async logout(
-    request: FastifyRequest<{ Body: { refreshToken: string } }>,
+    request: FastifyRequest<{ Body?: { refreshToken?: string } | null }>,
     reply: FastifyReply,
   ) {
-    if (request.body.refreshToken) {
-      const tokenHash = crypto
-        .createHash('sha256')
-        .update(request.body.refreshToken)
-        .digest('hex');
-      await platformAuthService.revokeRefreshToken(tokenHash);
+    const refreshToken = request.body?.refreshToken;
+    if (refreshToken) {
+      await platformAuthService.endSession(crypto.createHash('sha256').update(refreshToken).digest('hex'));
     }
     return sendSuccess(reply, { message: 'Logged out' });
   },

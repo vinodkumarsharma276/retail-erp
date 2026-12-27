@@ -5,6 +5,7 @@ import { validate } from '../../middleware/validate.js';
 import {
   loginSchema,
   refreshSchema,
+  logoutSchema,
   changePasswordSchema,
   switchShopSchema,
 } from './auth.validation.js';
@@ -29,7 +30,7 @@ export async function authRoutes(app: FastifyInstance) {
   app.put('/preferences', { preHandler: [authenticate] }, authController.updatePreferences as any);
 
   app.post('/logout', {
-    preHandler: [authenticate, validate(refreshSchema)],
+    preHandler: [authenticate, validate(logoutSchema)],
   }, authController.logout as any);
 
   app.put('/change-password', {

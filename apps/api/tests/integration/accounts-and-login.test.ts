@@ -252,4 +252,59 @@ describe('A. Accounts and sign-in', () => {
     expect(created.statusCode).toBe(201);
     expect((await login('newacct', 'a-good-password')).json().data.permissions).toContain('customers.list');
   });
+
+  it('A12 signing out ends that session at once; a password change or reset ends them all', async () => {
+    const signIn = async (password: string) => (await login('newacct', password)).json().data;
+    const status = async (token: string) => (await call('GET', '/api/v1/auth/me', token)).statusCode;
+
+    const [one, two] = [await signIn('a-good-password'), await signIn('a-good-password')];
+    const rotated = (await refresh(one.refreshToken)).json().data;
+    // Requests already on their way with the previous token still work.
+    expect([await status(one.accessToken), await status(rotated.accessToken)]).toEqual([200, 200]);
+    expect((await refresh(one.refreshToken)).statusCode).toBe(401);
+
+    // The web used to sign out without sending its refresh token.
+    expect((await call('POST', '/api/v1/auth/logout', rotated.accessToken)).statusCode).toBe(200);
+    expect([await status(one.accessToken), await status(rotated.accessToken), await status(two.accessToken)]).toEqual([401, 401, 200]);
+    expect((await refresh(rotated.refreshToken)).statusCode).toBe(401);
+
+    const three = await signIn('a-good-password');
+    const change = await call('PUT', '/api/v1/auth/change-password', two.accessToken, { currentPassword: 'a-good-password', newPassword: 'another-password' });
+    expect(change.statusCode).toBe(200);
+    expect([await status(two.accessToken), await status(three.accessToken)]).toEqual([401, 401]);
+
+    const four = await signIn('another-password');
+    const reset = await call('POST', `/api/v1/roles/users/${four.user.id}/reset-password`, await ownerToken(), { password: 'a-good-password' });
+    expect(reset.statusCode).toBe(200);
+    expect(await status(four.accessToken)).toBe(401);
+  });
+
+  it('A13 a session signed in before sessions were tracked keeps working and is tracked from its next refresh', async () => {
+    const old = (await login('newacct', 'a-good-password')).json().data;
+    await prisma.refreshToken.updateMany({ where: { userId: old.user.id, revokedAt: null }, data: { sessionId: null } });
+    const next = (await refresh(old.refreshToken)).json().data;
+    expect((await call('GET', '/api/v1/auth/me', next.accessToken)).statusCode).toBe(200);
+    expect((await call('POST', '/api/v1/auth/logout', next.accessToken, {})).statusCode).toBe(200);
+    expect((await call('GET', '/api/v1/auth/me', next.accessToken)).statusCode).toBe(401);
+  });
+
+  it('A14 an inactive shop is neither offered nor given a token; a switched token ends with its session', async () => {
+    const owner = (await login('owner1', 'a-new-password-1')).json().data;
+    const ne = await prisma.shop.findFirstOrThrow({ where: { tenantId, code: 'NE' } });
+    const switchTo = () => call('POST', '/api/v1/auth/switch-shop', owner.accessToken, { shopId: ne.id });
+    const switched = (await switchTo()).json().data.accessToken as string;
+
+    await prisma.shop.update({ where: { id: ne.id }, data: { isActive: false } });
+    try {
+      expect((await switchTo()).statusCode).toBe(403);
+      const me = (await call('GET', '/api/v1/auth/me', owner.accessToken)).json().data;
+      expect(me.shops.map((s: any) => s.code)).toEqual(['VE']);
+    } finally {
+      await prisma.shop.update({ where: { id: ne.id }, data: { isActive: true } });
+    }
+
+    expect((await call('GET', '/api/v1/auth/me', switched)).statusCode).toBe(200);
+    expect((await call('POST', '/api/v1/auth/logout', switched)).statusCode).toBe(200);
+    expect((await call('GET', '/api/v1/auth/me', switched)).statusCode).toBe(401);
+  });
 });

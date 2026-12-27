@@ -319,6 +319,8 @@ model PlatformUser {
 model PlatformRefreshToken {
   id             String    @id @default(uuid())
   platformUserId String    @map("platform_user_id")
+  /// As `RefreshToken.sessionId`.
+  sessionId      String?   @map("session_id")
   tokenHash      String    @map("token_hash") @db.VarChar(255)
   deviceInfo     String?   @map("device_info") @db.VarChar(500)
   expiresAt      DateTime  @map("expires_at") @db.Timestamptz()
@@ -608,6 +610,9 @@ model RefreshToken {
   /// Owning tenant (matches user's tenantId). Nullable during migration.
 
   userId     String    @map("user_id")
+  /// One sign-in on one device, kept across rotations and named in its access
+  /// tokens (`sid`). Null only for sign-ins made before sessions were tracked.
+  sessionId  String?   @map("session_id")
   tokenHash  String    @map("token_hash") @db.VarChar(255)
   deviceInfo String?   @map("device_info") @db.VarChar(500)
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz()

@@ -14,6 +14,8 @@ interface TenantTokenClaims {
   tenantId?: string;
   shopId?: string;
   isMobileOnly: boolean;
+  /** The sign-in it was issued for. Absent on tokens issued before sessions were tracked. */
+  sid?: string;
   /** Only platform-admin tokens carry a scope; they are never valid here. */
   scope?: string;
 }
@@ -22,7 +24,9 @@ interface TenantTokenClaims {
  * Tenant user authentication. Accepts only tenant access tokens for the
  * resolved tenant, and only while the user is still active — the user row is
  * read on every request, so switching someone off takes effect at once
- * rather than when their access token expires.
+ * rather than when their access token expires. The token's own sign-in must
+ * still be open too: signing out, or a password change or reset, closes it by
+ * revoking its refresh token.
  */
 export async function authenticate(request: FastifyRequest, reply: FastifyReply) {
   const token = request.headers.authorization?.replace('Bearer ', '');
@@ -52,18 +56,27 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
 
   const user = await prisma.user.findFirst({
     where: { id: decoded.userId, tenantId: decoded.tenantId },
-    select: { isActive: true },
+    select: {
+      isActive: true,
+      role: true,
+      isMobileOnly: true,
+      refreshTokens: { where: { sessionId: decoded.sid ?? '', revokedAt: null }, select: { id: true }, take: 1 },
+    },
   });
   if (!user?.isActive) {
     return reply.status(401).send({ success: false, error: 'This account is switched off' });
+  }
+  if (decoded.sid && user.refreshTokens.length === 0) {
+    return reply.status(401).send({ success: false, error: 'This session has ended. Sign in again.' });
   }
 
   request.currentUser = {
     userId: decoded.userId,
     username: decoded.username,
-    role: decoded.role as any,
+    role: user.role as any,
     tenantId: decoded.tenantId,
     shopId: decoded.shopId,
-    isMobileOnly: decoded.isMobileOnly,
+    isMobileOnly: user.isMobileOnly,
+    sessionId: decoded.sid,
   };
 }

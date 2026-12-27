@@ -4,9 +4,11 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { invalidateTenantCache } from '../../middleware/tenant-resolver.js';
 import { invalidateFeatureCache } from '../../middleware/feature-gate.js';
-import { ALL_FEATURE_KEYS, FeatureKey } from '@retailerp/shared-types';
+import { ALL_FEATURE_KEYS, FeatureKey, OWNER_ROLE_CODE } from '@retailerp/shared-types';
 
 const SALT_ROUNDS = 10;
+/** Same window as tenant user refresh tokens. */
+const REFRESH_TOKEN_MS = 7 * 24 * 60 * 60 * 1000;
 
 // ─── Platform admin authentication ──────────────────────────────────────────
 
@@ -18,28 +20,51 @@ export const platformAuthService = {
     return ok ? admin : null;
   },
 
-  async storeRefreshToken(platformUserId: string, tokenHash: string, deviceInfo?: string | null) {
+  async storeRefreshToken(platformUserId: string, tokenHash: string, sessionId: string, deviceInfo?: string | null) {
     await prisma.platformRefreshToken.create({
       data: {
         platformUserId,
         tokenHash,
+        sessionId,
         deviceInfo: deviceInfo ?? null,
-        // 7-day expiry — same window as tenant user refresh tokens.
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
       },
     });
   },
 
-  async revokeRefreshToken(tokenHash: string) {
+  /** As `authService.rotateRefreshToken`. */
+  async rotateRefreshToken(
+    oldTokenHash: string,
+    next: { platformUserId: string; tokenHash: string; sessionId: string; deviceInfo: string | null },
+  ): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.platformRefreshToken.updateMany({
+        where: { tokenHash: oldTokenHash, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      if (count === 0) return false;
+      await tx.platformRefreshToken.create({ data: { ...next, expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS) } });
+      return true;
+    });
+  },
+
+  /** Ends the sign-in a refresh token belongs to, even if it has been rotated since. */
+  async endSession(tokenHash: string) {
+    const token = await prisma.platformRefreshToken.findFirst({ where: { tokenHash } });
+    if (!token) return;
     await prisma.platformRefreshToken.updateMany({
-      where: { tokenHash, revokedAt: null },
+      where: {
+        platformUserId: token.platformUserId,
+        revokedAt: null,
+        ...(token.sessionId ? { sessionId: token.sessionId } : { tokenHash }),
+      },
       data: { revokedAt: new Date() },
     });
   },
 
   async findValidRefreshToken(tokenHash: string) {
     return prisma.platformRefreshToken.findFirst({
-      where: { tokenHash, revokedAt: null, expiresAt: { gt: new Date() } },
+      where: { tokenHash, revokedAt: null, expiresAt: { gt: new Date() }, platformUser: { isActive: true } },
       include: { platformUser: true },
     });
   },
@@ -405,10 +430,13 @@ export const tenantsService = {
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) throw new Error('Tenant not found');
 
-    const owner = await prisma.user.findFirst({
-      where: { tenantId, role: 'owner', isActive: true },
-      orderBy: { createdAt: 'asc' },
-    });
+    // Whoever holds the Owner role now. The old `role` label outlives a change
+    // of role, so it counts only for someone never given a role row, which is
+    // how a newly onboarded business's owner starts.
+    const oldest = (who: Prisma.UserWhereInput) =>
+      prisma.user.findFirst({ where: { tenantId, isActive: true, ...who }, orderBy: { createdAt: 'asc' } });
+    const owner =
+      (await oldest({ customRole: { code: OWNER_ROLE_CODE } })) ?? (await oldest({ role: 'owner', roleId: null }));
     if (!owner) throw new Error('Tenant has no active owner user');
 
     const tempPassword = crypto.randomBytes(12).toString('base64url').slice(0, 16);

@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../../config/database.js';
 
 const SALT_ROUNDS = 10;
+const REFRESH_TOKEN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const authService = {
   /** List active shops in a specific tenant — used by the login screen. */
@@ -47,10 +48,11 @@ export const authService = {
     }
   },
 
+  /** True for an active shop the user is assigned to. */
   async verifyUserShopAccess(userId: string, shopId: string, tenantId: string) {
     try {
       const assignment = await prisma.userShop.findFirst({
-        where: { userId, shopId, tenantId },
+        where: { userId, shopId, tenantId, shop: { isActive: true } },
       });
       return !!assignment;
     } catch (error) {
@@ -73,6 +75,7 @@ export const authService = {
     userId: string,
     tenantId: string,
     tokenHash: string,
+    sessionId: string,
     deviceInfo?: string,
   ) {
     try {
@@ -81,8 +84,9 @@ export const authService = {
           userId,
           tenantId,
           tokenHash,
+          sessionId,
           deviceInfo,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS),
         },
       });
     } catch (error) {
@@ -90,15 +94,37 @@ export const authService = {
     }
   },
 
-  async revokeRefreshToken(tokenHash: string) {
-    try {
-      await prisma.refreshToken.updateMany({
-        where: { tokenHash, revokedAt: null },
+  /**
+   * Swaps a refresh token for the next one of the same session, in one step:
+   * between the two the session would look ended to any other request. Returns
+   * false when the old one was already used or revoked.
+   */
+  async rotateRefreshToken(
+    oldTokenHash: string,
+    next: { userId: string; tenantId: string; tokenHash: string; sessionId: string; deviceInfo: string | null },
+  ): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.refreshToken.updateMany({
+        where: { tokenHash: oldTokenHash, tenantId: next.tenantId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
-    } catch (error) {
-      throw new Error('Failed to revoke refresh token');
-    }
+      if (count === 0) return false;
+      await tx.refreshToken.create({ data: { ...next, expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS) } });
+      return true;
+    });
+  },
+
+  /** Ends one sign-in: the session named by the access token, and the refresh token sent with it. */
+  async endSession(userId: string, session: { sessionId?: string; tokenHash?: string }) {
+    const which = [
+      ...(session.sessionId ? [{ sessionId: session.sessionId }] : []),
+      ...(session.tokenHash ? [{ tokenHash: session.tokenHash }] : []),
+    ];
+    if (which.length === 0) return;
+    await prisma.refreshToken.updateMany({
+      where: { userId, revokedAt: null, OR: which },
+      data: { revokedAt: new Date() },
+    });
   },
 
   /**
@@ -155,7 +181,7 @@ export const authService = {
       data: { passwordHash: newHash },
     });
 
-    // Revoke all existing refresh tokens for the user so they must re-login on other devices
+    // Ends every session, this one included.
     await prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
@@ -174,7 +200,7 @@ export const authService = {
       where: { id: userId, tenantId },
       include: {
         userShops: {
-          where: { tenantId },
+          where: { tenantId, shop: { isActive: true } },
           include: { shop: { select: { id: true, name: true, code: true } } },
           orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
         },
