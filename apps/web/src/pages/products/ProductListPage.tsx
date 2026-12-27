@@ -45,9 +45,6 @@ import type { Product, ProductCategory } from '@retailerp/shared-types';
 
 const PAGE_SIZE = 20;
 
-/** Picker value for every category at once; no value means "open on the first with stock". */
-const ALL_CATEGORIES = 'all';
-
 /** Specification columns shown before the rest wait in the column picker. */
 const SPEC_COLUMNS_SHOWN = 4;
 
@@ -68,7 +65,9 @@ export function ProductListPage() {
 
   // ------ Filters state (URL search params) ------
   const page = Number(searchParams.get('page')) || 1;
-  const chosenRootCategoryId = searchParams.get('rootCategoryId') || '';
+  // None = every category. Links saved while the list opened on one category say "all" for that.
+  const rootCategoryParam = searchParams.get('rootCategoryId') || '';
+  const rootCategoryId = rootCategoryParam === 'all' ? '' : rootCategoryParam;
   const subCategoryId = searchParams.get('subCategoryId') || '';
   const statusFilter = searchParams.get('statusFilter') || '';
   const searchText = searchParams.get('searchText') || '';
@@ -99,9 +98,7 @@ export function ProductListPage() {
   const allShopsMode = isAllShops(currentShopId);
   const rootCategories = categoryTree ?? [];
 
-  // How many units sit in each category, counting everything under it, so
-  // the list opens on the first category that has stock rather than on a
-  // mix of every category at once.
+  // How many units sit in each category, counting everything under it.
   const countsQuery = useProductCategoryCountsQuery(statusFilter || undefined);
   const unitsUnder = useMemo(() => {
     const counts = countsQuery.data ?? {};
@@ -115,13 +112,7 @@ export function ProductListPage() {
     for (const root of categoryTree ?? []) walk(root);
     return totals;
   }, [countsQuery.data, categoryTree]);
-  const firstStockedRoot = rootCategories.find((c) => (unitsUnder.get(c.id) ?? 0) > 0)?.id ?? '';
-  const defaultsReady = !!categoryTree && countsQuery.isFetched;
-  // A search looks through every category unless one was chosen: the one the list opens on was
-  // nobody's choice, and searching only that hid stock filed anywhere else.
   const searching = debouncedSearch.trim().length >= 3;
-  const rootCategoryId =
-    chosenRootCategoryId === ALL_CATEGORIES ? '' : chosenRootCategoryId || (searching ? '' : firstStockedRoot);
 
   /** "TV › LED TV": a sub-type on its own reads like a family of its own. */
   const categoryPaths = useMemo(() => {
@@ -178,7 +169,7 @@ export function ProductListPage() {
     search: searching ? debouncedSearch.trim() : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
-  }, chosenRootCategoryId !== '' || searching || defaultsReady);
+  });
 
   // Nothing in the chosen category: is it filed under another one?
   const nothingHere = searching && !!activeCategoryId && groupedQuery.data?.pagination.totalItems === 0;
@@ -210,7 +201,7 @@ export function ProductListPage() {
 
   // ------ Clear filters ------
   const hasFilters =
-    chosenRootCategoryId || statusFilter || searchText || dateFrom || dateTo;
+    rootCategoryId || statusFilter || searchText || dateFrom || dateTo;
   const clearFilters = () => {
     setSearchParams({}, { replace: true });
   };
@@ -227,7 +218,7 @@ export function ProductListPage() {
         : 'custom';
 
   const activeFilterCount = [
-    !!chosenRootCategoryId || !!subCategoryId,
+    !!rootCategoryId || !!subCategoryId,
     !!statusFilter,
     !!dateFrom || !!dateTo,
   ].filter(Boolean).length;
@@ -486,10 +477,10 @@ export function ProductListPage() {
       >
         <FilterField label="Category">
           <Select
-            value={rootCategoryId || ALL_CATEGORIES}
+            value={rootCategoryId}
             onChange={(e) => handleRootCategoryChange(e.target.value)}
           >
-            <option value={ALL_CATEGORIES}>All categories</option>
+            <option value="">All categories</option>
             {rootCategories.map((cat) => (
               <option key={cat.id} value={cat.id}>
                 {withCount(cat)}
@@ -538,7 +529,7 @@ export function ProductListPage() {
             Nothing in {categoryPaths.get(activeCategoryId!) ?? 'this category'} matches “{debouncedSearch.trim()}”, but{' '}
             {elsewhere} model{elsewhere === 1 ? '' : 's'} in other categories {elsewhere === 1 ? 'does' : 'do'}.
           </span>
-          <Button size="sm" variant="outline" onClick={() => handleRootCategoryChange(ALL_CATEGORIES)}>
+          <Button size="sm" variant="outline" onClick={() => handleRootCategoryChange('')}>
             Search all categories
           </Button>
         </div>

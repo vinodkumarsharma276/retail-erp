@@ -30,17 +30,16 @@ source of truth, including for future Flutter clients.
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
   A category filter includes **every category under it at any depth** (by `path` prefix,
   2026-12-04; before, only immediate children).
-- **The stock list opens on a category, not on everything** (2026-12-04, owner request). With
-  no category in the URL it picks the first top-level category (tree order) that holds stock,
-  from `GET /products/category-counts` (units per category id, shop-scoped, optional status);
-  "All categories" is an explicit choice (`rootCategoryId=all`). The pickers show unit counts
-  ("TV (12)") rolled up through sub-categories, and the Category column shows the full path
-  ("TV › LED TV") so a sub-type no longer reads as a family of its own.
-- **A search looks through every category unless one was chosen** (2026-12-27). Before, it searched only
-  the category the list had opened on, so an invoice of Luminous batteries looked missing while its 21
-  units were in stock. In a chosen category with no match, the page says how many models match
-  elsewhere and offers **Search all categories**. After importing one invoice, **See its products** opens
-  the list on that invoice.
+- **The stock list opens on every category** (owner, 2026-12-27; from 2026-12-04 it opened on the first
+  one with stock, which was arbitrary because most top-level types share display order 0). No
+  `rootCategoryId` in the URL means all; an older link's `rootCategoryId=all` still works. The
+  pickers show unit counts ("TV (12)") rolled up through sub-categories, from
+  `GET /products/category-counts` (units per category id, shop-scoped, optional status), and the
+  Category column shows the full path ("TV › LED TV") so a sub-type no longer reads as a family of
+  its own.
+- **A search covers every category unless one is chosen** (2026-12-27). In a chosen category with no
+  match, the page says how many models match elsewhere and offers **Search all categories**. After
+  importing one invoice, **See its products** opens the list on that invoice.
 - With a category chosen, its details become columns: `GET /categories/:id/attributes
   ?includeSubcategories=true` returns the attributes of the category and everything under it,
   once per name. The first four are shown and the rest wait in the column picker (DataTable

@@ -202,9 +202,9 @@
       }
     },
     "products": {
-      "reviewedAt": "2026-12-27T15:55:55.836Z",
-      "head": "bcd0b5883de6474ea72f3c86b6d6fbafaa24ee58",
-      "docHash": "53ca82231ed75614e9b9345fc7b2a54578985f131a3e0a912b8f45787700a083",
+      "reviewedAt": "2026-12-27T17:53:42.407Z",
+      "head": "ab90d5e431faed90ff498a3f7e190019d6739880",
+      "docHash": "a5e7ca53b051e5645014c224f18e741b5a5f6c2615c5ad848fe43a9ffbc3a14d",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
         "apps/api/prisma/migrations/20260417164630_add_purchase_gst_to_sales/migration.sql": "027d9d77ebf209d786fb3075e2b5d9f87bb575a2dac632cfcea38e138733b1cf",
@@ -377,7 +377,7 @@
         "apps/web/src/lib/api-client.ts": "7f5bec60012db61d0c407c83db582a1eab838046dc8e9c5faf78cd931186df2e",
         "apps/web/src/pages/products/ProductAddPage.tsx": "09b2a7f8d3feec7641e4f2e348c8a7fa613731748375211661df1d58fb2bccf7",
         "apps/web/src/pages/products/ProductDetailPage.tsx": "3a8b7921983562ced7f3cbfbe8e77f16cc240715935cbdcf3625f922b9767d3a",
-        "apps/web/src/pages/products/ProductListPage.tsx": "8ec9f7d083b037817568edb60956714fc1b23f1be373f16e0f8b3f700bb0f974",
+        "apps/web/src/pages/products/ProductListPage.tsx": "e0e87aba8afca66d1d112ba2bedaa8f4af213bb083497a70c8a89be6366cbd44",
         "apps/web/src/routes/PermissionGuard.tsx": "f94d6484902398184c2dd1dfc4cdf0fd589dfdf3c505cc495e9ec9eb455a8d9e",
         "apps/web/src/routes/PlatformProtectedRoute.tsx": "2712cda1516e9c1ed4b9bad9b5014eade3a85b2c44e70db8d168476cefac1b54",
         "apps/web/src/routes/ProtectedRoute.tsx": "3e09f03ced52e058a259e2db4f7dbdb93490d14e4103c6c1dea61e9bff8200a7",
@@ -424,8 +424,8 @@
       }
     },
     "purchases": {
-      "reviewedAt": "2026-12-27T15:55:55.836Z",
-      "head": "bcd0b5883de6474ea72f3c86b6d6fbafaa24ee58",
+      "reviewedAt": "2026-12-27T17:53:42.407Z",
+      "head": "ab90d5e431faed90ff498a3f7e190019d6739880",
       "docHash": "84950e992b367e5e5d7245bb75b32a63f3cbcd5d518c03fc5fd48e68ab7f1f0c",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -617,7 +617,7 @@
         "apps/web/src/pages/purchases/ItemIdentifyStep.tsx": "fa9816d8907eb3d3e13e6830b0d12841f8d97b170b3bf4dab852e5352cb5c84f",
         "apps/web/src/pages/purchases/PurchaseCreatePage.tsx": "00289a32a06d32bca14ca656896d2c6e35a0a249aaad925fdffc446c2feb68bf",
         "apps/web/src/pages/purchases/PurchaseDetailPage.tsx": "ea9770f8c4c43552bf321e809007f8dfd32d0887a8833b5b32e6de8e8d9c8eb7",
-        "apps/web/src/pages/purchases/PurchaseImportPage.tsx": "d511d37c3de9ed221461d8884fbf778539d1019f0e9f1dc77c2ee1a25f47b56d",
+        "apps/web/src/pages/purchases/PurchaseImportPage.tsx": "6e323ee12197fb3407a7b2aba10af30aea5f0994065c4d7fb580d7130b6a0326",
         "apps/web/src/pages/purchases/PurchaseListPage.tsx": "fce0c4bb893d5477a1c1b0b59e74fe375bad65a65e164b543402c5aab8a2e060",
         "apps/web/src/pages/purchases/UnbilledPurchaseForm.tsx": "a6868d3ad8fe41c44f6bb32d941646cc64e2302d3f18129237c8247bccfd28ae",
         "apps/web/src/routes/PermissionGuard.tsx": "f94d6484902398184c2dd1dfc4cdf0fd589dfdf3c505cc495e9ec9eb455a8d9e",
