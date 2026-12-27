@@ -24,7 +24,8 @@ import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useDistributorsQuery, usePresetDistributor } from '../../hooks/useDistributors';
-import { useCreatePurchaseMutation } from '../../hooks/usePurchases';
+import { useCreatePurchaseMutation, useInvoiceCheck } from '../../hooks/usePurchases';
+import { duplicateFrom, RecordedInvoiceNotice } from '../../components/RecordedInvoice';
 import { CategoryCascader } from '../../components/CategoryCascader';
 import { useCanCheck } from '../../hooks/usePermission';
 import { DynamicAttributeFields } from '../../components/DynamicAttributeFields';
@@ -36,7 +37,7 @@ import { AddDistributorDialog } from '../../components/AddDistributorDialog';
 import { UnbilledPurchaseForm } from './UnbilledPurchaseForm';
 import { formatINR } from '@retailerp/shared-utils';
 import type { Distributor, DistributorListItem } from '@retailerp/shared-types';
-import { apiClient } from '../../lib/api-client';
+import { readInvoiceDate } from '../../lib/invoice-date';
 import type { InvoiceParseResult } from '../../api/ocr-api';
 
 // ---------------------------------------------------------------------------
@@ -254,8 +255,10 @@ function BilledPurchaseWizard({
   // Final confirmation dialog (shown on the Review step before actually creating)
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
 
-  // Invoice duplicate check state
-  const [invoiceCheckError, setInvoiceCheckError] = useState('');
+  // Is this bill on file already? Asked as it is typed; the server has the last word on saving.
+  const invoiceCheck = useInvoiceCheck(selectedDistributor?.id, watch('invoiceNumber') ?? '', watch('invoiceDate') ?? '');
+  const duplicate = invoiceCheck.result?.duplicate ?? null;
+  const possibleDuplicate = invoiceCheck.result?.possible ?? null;
   const [isCheckingInvoice, setIsCheckingInvoice] = useState(false);
 
   // ---------------------------------------------------------------------------
@@ -266,9 +269,9 @@ function BilledPurchaseWizard({
       case 0:
         return !!selectedDistributor;
       case 1:
-        return !invoiceCheckError && !isCheckingInvoice;
+        return !duplicate && !isCheckingInvoice;
       case 2:
-        return watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.mrp && item.purchasePrice) && serialDuplicateMap.size === 0;
+        return !duplicate && watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.mrp && item.purchasePrice) && serialDuplicateMap.size === 0;
       default:
         return false;
     }
@@ -291,25 +294,10 @@ function BilledPurchaseWizard({
         return;
       }
 
-      // Check invoice number duplicate against backend
-      const invoiceNum = watch('invoiceNumber')?.trim();
-      if (invoiceNum && selectedDistributor) {
-        setIsCheckingInvoice(true);
-        setInvoiceCheckError('');
-        try {
-          const { data: resp } = await apiClient.get('/purchases/check-invoice', {
-            params: { distributorId: selectedDistributor.id, invoiceNumber: invoiceNum },
-          });
-          if (resp?.data?.exists && resp.data.sameDistributor) {
-            setInvoiceCheckError(`Invoice number "${invoiceNum}" already exists for this distributor`);
-            setIsCheckingInvoice(false);
-            return;
-          }
-        } catch {
-          // If check fails, allow proceeding — backend will catch it at submit
-        }
-        setIsCheckingInvoice(false);
-      }
+      setIsCheckingInvoice(true);
+      const found = await invoiceCheck.now();
+      setIsCheckingInvoice(false);
+      if (found?.duplicate) return;
     }
     if (currentStep === 2) {
       const valid = await trigger('items');
@@ -389,51 +377,18 @@ function BilledPurchaseWizard({
         navigate('/purchases', { replace: true });
       },
       onError: (err) => {
-        // If the backend rejects because the invoice number was created
-        // in the meantime (e.g. another tab), close the dialog and bounce
-        // the user back to the invoice step with the error highlighted so
-        // they can fix it instead of getting stuck on a silent failure.
-        const msg = (err as any)?.response?.data?.error
-          ?? (err as any)?.response?.data?.message
-          ?? '';
-        if (typeof msg === 'string' && /invoice number/i.test(msg) && /exist/i.test(msg)) {
-          setInvoiceCheckError(msg);
+        // Recorded by someone else in the meantime: back to the invoice, where the recorded one is shown.
+        if (duplicateFrom(err)) {
           setIsConfirmOpen(false);
           setCurrentStep(1);
+          void invoiceCheck.now();
         }
       },
     });
   };
 
-  /**
-   * Final pre-submit gate fired from the confirmation dialog. We re-run
-   * the duplicate-invoice check here too because the dialog may have been
-   * sitting open for a while; if a duplicate appears we abort the submit
-   * and send the user back to step 1 with the error visible.
-   */
-  const handleConfirmSubmit = async () => {
-    if (!selectedDistributor) return;
-    const invoiceNum = methods.getValues('invoiceNumber')?.trim();
-    if (invoiceNum) {
-      try {
-        const { data: resp } = await apiClient.get('/purchases/check-invoice', {
-          params: { distributorId: selectedDistributor.id, invoiceNumber: invoiceNum },
-        });
-        if (resp?.data?.exists && resp.data.sameDistributor) {
-          setInvoiceCheckError(`Invoice number "${invoiceNum}" already exists for this distributor`);
-          setIsConfirmOpen(false);
-          setCurrentStep(1);
-          return;
-        }
-      } catch {
-        // Fall through — backend will still reject on duplicate at submit.
-      }
-    }
-    handleSubmit(onSubmit, showFieldErrors)();
-  };
-
   // Error message
-  const errorMessage = createMutation.error
+  const errorMessage = createMutation.error && !(duplicate && duplicateFrom(createMutation.error))
     ? (createMutation.error as any)?.response?.data?.error ??
       (createMutation.error as any)?.response?.data?.message ??
       'Something went wrong. Please try again.'
@@ -522,22 +477,6 @@ function BilledPurchaseWizard({
     setDistributorSearchText(distributor.companyName);
 
     const isoToday = new Date().toISOString().split('T')[0];
-    const normalizeDate = (raw: string | null | undefined): string => {
-      if (!raw) return isoToday;
-      const trimmed = raw.trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-      // dd/mm/yyyy or dd-mm-yyyy
-      const dmy = trimmed.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
-      if (dmy) {
-        const [, d, m, y] = dmy;
-        const year = y.length === 2 ? `20${y}` : y;
-        return `${year}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-      }
-      const parsed = new Date(trimmed);
-      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().split('T')[0];
-      return isoToday;
-    };
-
     const parsedItems: ProductItem[] = result.items.length > 0
       ? result.items.map((item) => {
           const imeiValues = item.dynamicAttributes?.imeiNumbers;
@@ -574,13 +513,12 @@ function BilledPurchaseWizard({
     // Reset whole form so registered + unmounted fields all hydrate consistently
     methods.reset({
       invoiceNumber: result.invoice.number || '',
-      invoiceDate: normalizeDate(result.invoice.date),
+      invoiceDate: readInvoiceDate(result.invoice.date) ?? isoToday,
       notes: result.warnings.length > 0 ? `OCR warnings: ${result.warnings.join(' ')}` : '',
       items: parsedItems,
     });
 
     setItemCategoryIds(parsedItems.map((p) => p.categoryId || undefined));
-    setInvoiceCheckError('');
     setCurrentStep(2);
     setIsScanOpen(false);
   };
@@ -591,7 +529,7 @@ function BilledPurchaseWizard({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (currentStep === STEPS.length - 1) {
-          if (!createMutation.isPending && !isConfirmOpen) {
+          if (!createMutation.isPending && !isConfirmOpen && !duplicate) {
             setIsConfirmOpen(true);
           }
         } else if (canGoNext()) {
@@ -677,6 +615,32 @@ function BilledPurchaseWizard({
       <FormProvider {...methods}>
         <form onSubmit={handleSubmit(onSubmit, showFieldErrors)}>
         {validation.dialog}
+          {currentStep > 0 && (duplicate ?? possibleDuplicate) && (
+            <RecordedInvoiceNotice
+              className="mb-4"
+              recorded={(duplicate ?? possibleDuplicate)!}
+              possible={duplicate ? undefined : possibleDuplicate!.why}
+              entered={{
+                heading: 'Being entered',
+                supplier: selectedDistributor?.companyName ?? '',
+                invoiceNumber: (watch('invoiceNumber') ?? '').trim(),
+                invoiceDate: watch('invoiceDate') ?? '',
+                ...(totalPurchasePrice > 0 && {
+                  netAmount,
+                  unitCount: totalExpandedCount,
+                  items: watchedItems.map((item, idx) => ({
+                    name: `${item.brand} ${item.modelNumber}`.trim() || 'No product yet',
+                    quantity: effectiveQty(idx),
+                    price: Number(item.purchasePrice) || 0,
+                  })),
+                }),
+              }}
+            >
+              {duplicate
+                ? 'It can’t be recorded twice. Check the invoice number and supplier, or open the recorded invoice if something on it needs correcting.'
+                : 'Compare the two before you go on. If they are different bills, you can still save this one.'}
+            </RecordedInvoiceNotice>
+          )}
           {/* Step 1: Select Distributor */}
           {currentStep === 0 && (
             <section className="rounded-lg border bg-card p-6">
@@ -792,24 +756,18 @@ function BilledPurchaseWizard({
                     type="text"
                     {...register('invoiceNumber', {
                       required: 'Invoice number is required',
-                      onChange: () => setInvoiceCheckError(''), // Clear error on change
                     })}
                     placeholder="e.g. INV-2026-001"
                     className={cn(
                       'w-full rounded-md border bg-field px-3 py-2.5 text-sm',
                       'placeholder:text-muted-foreground',
                       'focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
-                      (errors.invoiceNumber || invoiceCheckError) && 'border-destructive',
+                      (errors.invoiceNumber || duplicate) && 'border-destructive',
                     )}
                   />
                   {errors.invoiceNumber && (
                     <p className="mt-1 text-xs text-destructive">
                       {errors.invoiceNumber.message}
-                    </p>
-                  )}
-                  {invoiceCheckError && (
-                    <p className="mt-1 text-xs text-destructive">
-                      {invoiceCheckError}
                     </p>
                   )}
                 </div>
@@ -1323,7 +1281,7 @@ function BilledPurchaseWizard({
                 <button
                   type="button"
                   onClick={() => setIsConfirmOpen(true)}
-                  disabled={createMutation.isPending}
+                  disabled={createMutation.isPending || !!duplicate}
                   className={cn(
                     'flex items-center gap-2 rounded-md bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground',
                     'hover:bg-primary-hover transition-colors',
@@ -1355,13 +1313,16 @@ function BilledPurchaseWizard({
             `Distributor: ${selectedDistributor?.companyName ?? '-'}`,
             `Invoice: ${methods.getValues('invoiceNumber') || '-'}  •  Date: ${methods.getValues('invoiceDate') || '-'}`,
             `Units: ${totalExpandedCount}  •  Net: ${formatINR(netAmount)} (GST ${formatINR(gstAmount)})`,
+            ...(possibleDuplicate
+              ? ['', `Check first: invoice ${possibleDuplicate.invoiceNumber} from ${possibleDuplicate.supplier} is already recorded and may be the same bill.`]
+              : []),
             '',
             'Once created, individual units cannot be removed — only updated. Proceed?',
           ].join('\n')}
           confirmText={createMutation.isPending ? 'Creating…' : 'Create Purchase'}
           cancelText="Review again"
           loading={createMutation.isPending}
-          onConfirm={handleConfirmSubmit}
+          onConfirm={() => handleSubmit(onSubmit, showFieldErrors)()}
           onCancel={() => {
             if (!createMutation.isPending) setIsConfirmOpen(false);
           }}

@@ -20,12 +20,13 @@ import {
   useDeletePurchasesMutation,
 } from '../../hooks/usePurchases';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { duplicateFrom, RecordedInvoiceNotice } from '../../components/RecordedInvoice';
 import { Button } from '../../components/ui/button';
 import { useToast } from '../../stores/toast-store';
 import { StatusBadge } from '../../components/StatusBadge';
 import { formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { PaymentMode } from '@retailerp/shared-types';
-import type { PurchaseProduct, PurchasePayment } from '@retailerp/shared-types';
+import type { PurchaseProduct, PurchasePayment, RecordedInvoice } from '@retailerp/shared-types';
 import { usePermission } from '../../hooks/usePermission';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 
@@ -706,7 +707,7 @@ function EditPurchaseDialog({
   onClose,
   onSaved,
 }: {
-  purchase: { id: string; invoiceNumber: string; invoiceDate: string; totalAmount: number | string; gstAmount: number | string; discountAmount: number | string; netAmount: number | string; notes?: string | null };
+  purchase: { id: string; distributor?: { companyName: string }; products?: unknown[]; invoiceNumber: string; invoiceDate: string; totalAmount: number | string; gstAmount: number | string; discountAmount: number | string; netAmount: number | string; notes?: string | null };
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -718,6 +719,8 @@ function EditPurchaseDialog({
   const [discountAmount, setDiscountAmount] = useState(String(purchase.discountAmount ?? ''));
   const [notes, setNotes] = useState(purchase.notes ?? '');
   const [error, setError] = useState<string | null>(null);
+  // The bill that already has the number just given.
+  const [taken, setTaken] = useState<RecordedInvoice | null>(null);
   useEscapeKey(true, onClose);
 
   // With no figure changed the bill keeps its own net, which can include the supplier's rounding.
@@ -732,6 +735,7 @@ function EditPurchaseDialog({
   const save = (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+    setTaken(null);
     update.mutate(
       {
         id: purchase.id,
@@ -748,7 +752,9 @@ function EditPurchaseDialog({
         onSuccess: onSaved,
         onError: (err) => {
           const e = err as { response?: { data?: { error?: string; message?: string } }; message?: string };
-          setError(e?.response?.data?.error ?? e?.response?.data?.message ?? e?.message ?? 'Could not save.');
+          const existing = duplicateFrom(err);
+          if (existing) setTaken(existing);
+          else setError(e?.response?.data?.error ?? e?.response?.data?.message ?? e?.message ?? 'Could not save.');
         },
       },
     );
@@ -797,6 +803,21 @@ function EditPurchaseDialog({
         </label>
 
         {error && <p className="text-sm text-destructive">{error}</p>}
+        {taken && (
+          <RecordedInvoiceNotice
+            recorded={taken}
+            entered={{
+              heading: 'Being edited',
+              supplier: purchase.distributor?.companyName ?? '',
+              invoiceNumber: invoiceNumber.trim(),
+              invoiceDate,
+              netAmount: net,
+              unitCount: purchase.products?.length,
+            }}
+          >
+            Two bills can’t share a number, so this change was not saved.
+          </RecordedInvoiceNotice>
+        )}
 
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <Button type="button" variant="outline" onClick={onClose}>

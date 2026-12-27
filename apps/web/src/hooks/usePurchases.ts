@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { apiClient } from '../lib/api-client';
+import { useDebounce } from './useDebounce';
 import type {
   ApiResponse,
   PaginatedResponse,
@@ -14,6 +15,7 @@ import type {
   CreateImportDraftRequest,
   PendingImportInvoice,
   ImportDraftSummary,
+  InvoiceCheck,
   ClassifyItemsRequest,
   ClassifyItemsResponse,
   ForgetClassificationsRequest,
@@ -90,6 +92,42 @@ export function usePurchaseDetailQuery(id: string | undefined) {
     },
     enabled: !!id,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Is this invoice on file already?
+// ---------------------------------------------------------------------------
+async function checkInvoice(distributorId: string, invoiceNumber: string, invoiceDate: string) {
+  const { data } = await apiClient.get<ApiResponse<InvoiceCheck>>('/purchases/check-invoice', {
+    params: { distributorId, invoiceNumber, invoiceDate: invoiceDate || undefined },
+  });
+  return data.data!;
+}
+
+/**
+ * Looks an invoice up as it is typed. `now` asks at once, for a button that cannot wait for the
+ * typing to settle. A failed look-up says nothing: saving is refused by the server regardless.
+ */
+export function useInvoiceCheck(distributorId: string | undefined, invoiceNumber: string, invoiceDate: string) {
+  const queryClient = useQueryClient();
+  const typed = JSON.stringify([distributorId ?? '', invoiceNumber.trim(), invoiceDate]);
+  const settled = useDebounce(typed, 300);
+  const options = (key: string) => {
+    const [supplier, number, date] = JSON.parse(key) as [string, string, string];
+    return {
+      queryKey: ['purchases', 'invoice-check', key] as const,
+      queryFn: () => checkInvoice(supplier, number, date),
+      enabled: Boolean(supplier && number),
+      staleTime: 0,
+      retry: false,
+    };
+  };
+  const query = useQuery(options(settled));
+  const { enabled, ...current } = options(typed);
+  return {
+    result: enabled && settled === typed ? query.data : undefined,
+    now: async () => (enabled ? queryClient.fetchQuery(current).catch(() => undefined) : undefined),
+  };
 }
 
 // ---------------------------------------------------------------------------

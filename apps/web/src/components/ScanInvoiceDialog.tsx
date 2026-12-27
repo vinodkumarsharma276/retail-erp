@@ -1,14 +1,16 @@
-import { useMemo, useState, useEffect } from 'react';
-import { Camera, Check, FileImage, Loader2, Plus, X, AlertTriangle } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Camera, Check, FileImage, Loader2, Plus, X } from 'lucide-react';
 import { formatINR } from '@retailerp/shared-utils';
 import type { DistributorListItem } from '@retailerp/shared-types';
 import { cn } from '../lib/utils';
-import { apiClient } from '../lib/api-client';
+import { readInvoiceDate } from '../lib/invoice-date';
 import { useOcrStatusQuery, useScanInvoiceMutation } from '../hooks/useOcr';
 import { useCreateDistributorMutation } from '../hooks/useDistributors';
+import { useInvoiceCheck } from '../hooks/usePurchases';
 import { useToastStore } from '../stores/toast-store';
 import type { InvoiceParseResult } from '../api/ocr-api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { RecordedInvoiceNotice } from './RecordedInvoice';
 
 type Props = {
   open: boolean;
@@ -120,37 +122,13 @@ export function ScanInvoiceDialog({ open, onClose, onApply }: Props) {
   const effectiveMatch = overrideMatch ? null : matchedDistributor;
   const selectedDistributor = createdDistributor ?? effectiveMatch;
 
-  // Duplicate-invoice guard: once we know the distributor and the parsed
-  // invoice number, check whether that invoice was already recorded for
-  // this distributor. If so we warn and block applying the scan.
+  // Is the scanned bill on file already? If so it cannot be used; if it might be, the person compares.
   const invoiceNumber = result?.invoice.number?.trim() ?? '';
-  const [invoiceDuplicate, setInvoiceDuplicate] = useState(false);
+  const invoiceDate = readInvoiceDate(result?.invoice.date) ?? '';
+  const invoiceCheck = useInvoiceCheck(selectedDistributor?.id, invoiceNumber, invoiceDate);
+  const invoiceDuplicate = invoiceCheck.result?.duplicate ?? null;
+  const possibleDuplicate = invoiceCheck.result?.possible ?? null;
   const [isCheckingInvoice, setIsCheckingInvoice] = useState(false);
-
-  useEffect(() => {
-    const distributorId = selectedDistributor?.id;
-    if (!distributorId || !invoiceNumber) {
-      setInvoiceDuplicate(false);
-      setIsCheckingInvoice(false);
-      return;
-    }
-    let cancelled = false;
-    setIsCheckingInvoice(true);
-    apiClient
-      .get('/purchases/check-invoice', { params: { distributorId, invoiceNumber } })
-      .then(({ data }) => {
-        if (!cancelled) setInvoiceDuplicate(!!data?.data?.exists);
-      })
-      .catch(() => {
-        if (!cancelled) setInvoiceDuplicate(false);
-      })
-      .finally(() => {
-        if (!cancelled) setIsCheckingInvoice(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDistributor?.id, invoiceNumber]);
 
   if (!open) return null;
 
@@ -252,17 +230,28 @@ export function ScanInvoiceDialog({ open, onClose, onApply }: Props) {
                 </div>
               )}
 
-              {invoiceDuplicate && selectedDistributor && (
-                <div className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>
-                    Invoice number{' '}
-                    <span className="font-mono font-semibold">{invoiceNumber}</span>{' '}
-                    already exists for{' '}
-                    <span className="font-semibold">{selectedDistributor.companyName}</span>.
-                    This purchase appears to be a duplicate and cannot be applied.
-                  </span>
-                </div>
+              {(invoiceDuplicate ?? possibleDuplicate) && selectedDistributor && (
+                <RecordedInvoiceNotice
+                  recorded={(invoiceDuplicate ?? possibleDuplicate)!}
+                  possible={invoiceDuplicate ? undefined : possibleDuplicate!.why}
+                  entered={{
+                    heading: 'Scanned',
+                    supplier: selectedDistributor.companyName,
+                    invoiceNumber,
+                    invoiceDate,
+                    netAmount: result.invoice.totals.netAmount || undefined,
+                    unitCount: result.items.reduce((n, item) => n + (item.serialNumbers.length || item.quantity || 1), 0),
+                    items: result.items.map((item) => ({
+                      name: `${item.brand ?? ''} ${item.modelNumber ?? ''}`.trim() || 'Unnamed item',
+                      quantity: item.serialNumbers.length || item.quantity || 1,
+                      price: item.purchasePrice || 0,
+                    })),
+                  }}
+                >
+                  {invoiceDuplicate
+                    ? 'It can’t be recorded twice, so this scan can’t be used.'
+                    : 'Compare the two before you go on. If they are different bills, you can still use this scan.'}
+                </RecordedInvoiceNotice>
               )}
 
               <section className="rounded-md border p-4">
@@ -394,10 +383,16 @@ export function ScanInvoiceDialog({ open, onClose, onApply }: Props) {
         <div className="flex justify-end gap-2 border-t px-5 py-4">
           <button onClick={onClose} className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">Cancel</button>
           <button
-            disabled={!result || !selectedDistributor || invoiceDuplicate || isCheckingInvoice}
-            onClick={() => result && selectedDistributor && !invoiceDuplicate && onApply(result, selectedDistributor)}
+            disabled={!result || !selectedDistributor || !!invoiceDuplicate || isCheckingInvoice}
+            onClick={async () => {
+              if (!result || !selectedDistributor) return;
+              setIsCheckingInvoice(true);
+              const found = await invoiceCheck.now();
+              setIsCheckingInvoice(false);
+              if (!found?.duplicate) onApply(result, selectedDistributor);
+            }}
             className={cn('inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground', 'disabled:opacity-50')}
-            title={invoiceDuplicate ? 'This invoice number already exists for the distributor' : undefined}
+            title={invoiceDuplicate ? 'This invoice is already recorded' : undefined}
           >
             {isCheckingInvoice ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
             Use these details

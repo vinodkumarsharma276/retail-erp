@@ -1,4 +1,3 @@
-import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 
 /**
@@ -145,7 +144,7 @@ export const unbilledSeriesService = {
    * already on file (from an imported sheet, say) is passed over.
    */
   async take(
-    tx: Prisma.TransactionClient,
+    tx: { purchaseInvoiceSeries: { findFirst: Function; update: Function }; purchase: { count: Function } },
     tenantId: string,
     categoryId: string,
   ): Promise<string> {

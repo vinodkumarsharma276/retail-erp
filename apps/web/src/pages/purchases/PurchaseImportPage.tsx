@@ -70,6 +70,7 @@ import {
   usePurchaseImportPreviewMutation,
   useSaveClassificationsMutation,
 } from '../../hooks/usePurchases';
+import { RecordedInvoiceNotice } from '../../components/RecordedInvoice';
 import { ItemEditor, ProductDetails, SupplierPanel, type ItemPatch, type SupplierActions } from './ImportInvoiceParts';
 import { ImportSuppliersDialog, type SupplierToAdd } from './ImportSuppliersDialog';
 import {
@@ -99,7 +100,7 @@ interface SheetMeta {
   period?: string;
   sheetOwnerName?: string;
 }
-type InvoiceFilter = 'all' | 'ready' | 'problems' | 'duplicates' | 'discarded';
+type InvoiceFilter = 'all' | 'ready' | 'problems' | 'duplicates' | 'possible' | 'discarded';
 
 const PAGE_SIZE = 50;
 
@@ -598,7 +599,7 @@ export function PurchaseImportPage() {
   };
   const readyKeys = (preview?.invoices ?? [])
     .filter(
-      (i) => !i.errors.length && !i.duplicateOf && !discardedKeys.has(i.key) && sessionResults.get(i.key)?.status !== 'created',
+      (i) => !i.errors.length && !i.duplicateOf && !i.possibleDuplicate && !discardedKeys.has(i.key) && sessionResults.get(i.key)?.status !== 'created',
     )
     .map((i) => i.key);
   const doImport = () => {
@@ -692,7 +693,13 @@ export function PurchaseImportPage() {
     if (!draftId) return;
     discardInvoicesMutation.mutate(
       { id: draftId, keys, discard },
-      { onSuccess: (d) => setDiscardedKeys(new Set(d.discardedKeys)) },
+      {
+        onSuccess: (d) => {
+          setDiscardedKeys(new Set(d.discardedKeys));
+          // With one copy of a repeated bill out of the way, the other can be imported.
+          if (step === 'review') runPreview();
+        },
+      },
     );
   };
   const discardAll = () => {
@@ -1477,16 +1484,22 @@ function Review(props: {
   const aside = (inv: PurchaseImportPreviewInvoice) => props.discardedKeys.has(inv.key);
   const filtered = props.focus ? preview.invoices.filter(isFocused) : preview.invoices.filter((inv) =>
     filter === 'ready'
-      ? !inv.errors.length && !inv.duplicateOf && !aside(inv)
+      ? !inv.errors.length && !inv.duplicateOf && !inv.possibleDuplicate && !aside(inv)
       : filter === 'problems'
         ? inv.errors.length > 0 && !inv.duplicateOf && !aside(inv)
         : filter === 'duplicates'
           ? !!inv.duplicateOf
+          : filter === 'possible'
+            ? !!inv.possibleDuplicate && !aside(inv)
           : filter === 'discarded'
             ? aside(inv)
             : true,
   );
   const asideCount = preview.invoices.filter(aside).length;
+  const possibleCount = preview.invoices.filter((i) => i.possibleDuplicate && !aside(i)).length;
+  /** On file before this sheet was imported from: not the ones this very sheet brought in. */
+  const recordedBefore = preview.invoices.filter((i) => i.duplicateOf && props.sessionResults.get(i.key)?.status !== 'created');
+  const recordedDiffering = recordedBefore.filter((i) => i.duplicateOf!.differs.length > 0).length;
 
   /**
    * The panels above the list speak for what is on screen: the whole sheet,
@@ -1509,10 +1522,10 @@ function Review(props: {
       : aside(focused)
         ? { ready: false, note: 'Discarded — restore it to import it.' }
         : focused.duplicateOf
-          ? { ready: false, note: 'Already recorded in your purchases.' }
+          ? { ready: false, note: 'Already recorded in your purchases — it can’t be imported again.' }
           : focused.errors.length > 0
             ? { ready: false, note: `Fix ${focused.errors.length === 1 ? 'the problem' : `the ${focused.errors.length} problems`} shown on the invoice to import it.` }
-            : { ready: true, note: '' };
+            : { ready: true, note: focused.possibleDuplicate ? 'It may already be on file — compare it with the recorded invoice first.' : '' };
   const focusedImport = focused && focusedState && !justImported && (
     <span className="flex flex-wrap items-center gap-2">
       <Button
@@ -1658,6 +1671,30 @@ function Review(props: {
         </div>
       )}
 
+      {!props.focus && recordedBefore.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3 text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+          <span className="mr-auto min-w-0 flex-1 basis-80">
+            <span className="font-semibold">
+              {recordedBefore.length} invoice{recordedBefore.length === 1 ? ' in this sheet is' : 's in this sheet are'} already recorded
+            </span>{' '}
+            — {recordedBefore.length === 1 ? 'it' : 'they'} won’t be imported again, and nothing on file is changed.
+            {recordedDiffering > 0 && (
+              <span className="font-medium"> {recordedDiffering} {recordedDiffering === 1 ? 'differs' : 'differ'} from what is recorded.</span>
+            )}
+          </span>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setFilter('duplicates');
+              setPage(0);
+            }}
+          >
+            Show {recordedBefore.length === 1 ? 'it' : 'them'}
+          </Button>
+        </div>
+      )}
+
       {!props.focus && (
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatCard label="Invoices found" value={preview.summary.invoices} />
@@ -1768,7 +1805,7 @@ function Review(props: {
               {
                 value: 'ready',
                 label: 'Ready',
-                count: preview.invoices.filter((i) => !i.errors.length && !i.duplicateOf && !aside(i)).length,
+                count: preview.invoices.filter((i) => !i.errors.length && !i.duplicateOf && !i.possibleDuplicate && !aside(i)).length,
               },
               {
                 value: 'problems',
@@ -1776,6 +1813,7 @@ function Review(props: {
                 count: preview.invoices.filter((i) => i.errors.length > 0 && !i.duplicateOf && !aside(i)).length,
               },
               { value: 'duplicates', label: 'Already recorded', count: preview.summary.duplicates },
+              ...(possibleCount > 0 ? [{ value: 'possible' as const, label: 'Possible duplicates', count: possibleCount }] : []),
               ...(asideCount > 0 ? [{ value: 'discarded' as const, label: 'Discarded', count: asideCount }] : []),
             ]}
           />
@@ -1952,14 +1990,20 @@ function InvoiceRow({
   const imported = ctx.sessionResult?.status === 'created' ? ctx.sessionResult : null;
   const failedNow = ctx.sessionResult?.status === 'failed' ? ctx.sessionResult : null;
   const ready = !inv.errors.length && !inv.duplicateOf && !imported && !ctx.discarded;
+  // Not for a bill this very sheet brought in.
+  const recorded = imported || ctx.discarded ? null : inv.duplicateOf ?? inv.possibleDuplicate;
   const status = imported ? (
     <Badge tone="success" dot>Imported</Badge>
   ) : ctx.discarded ? (
     <Badge tone="neutral">Discarded</Badge>
   ) : inv.duplicateOf ? (
-    <Badge tone="neutral">Already recorded</Badge>
+    <Badge tone={inv.duplicateOf.differs.length ? 'warning' : 'neutral'}>
+      Already recorded{inv.duplicateOf.differs.length ? ' · differs' : ''}
+    </Badge>
   ) : inv.errors.length > 0 ? (
     <Badge tone="danger" dot>{inv.errors.length} problem{inv.errors.length === 1 ? '' : 's'}</Badge>
+  ) : inv.possibleDuplicate ? (
+    <Badge tone="warning" dot>Possible duplicate</Badge>
   ) : (
     <Badge tone="success" dot>Ready{inv.warnings.length ? ` · ${inv.warnings.length} note${inv.warnings.length === 1 ? '' : 's'}` : ''}</Badge>
   );
@@ -1971,7 +2015,9 @@ function InvoiceRow({
       ? 'border-l-muted-foreground/40'
       : inv.errors.length > 0
         ? 'border-l-destructive'
-        : 'border-l-success';
+        : inv.possibleDuplicate
+          ? 'border-l-warning'
+          : 'border-l-success';
   const purchaseId = imported?.purchaseId ?? inv.duplicateOf?.purchaseId;
   const lacking = inv.items.filter((it) => it.missingAttributes.length > 0 && it.categoryId && it.brand && it.modelNumber);
   const finding = inv.items.some((it) => ctx.findingRows.has(it.rowNumber));
@@ -2009,7 +2055,7 @@ function InvoiceRow({
         <td className="px-3 py-2">
           <span className="flex flex-wrap items-center gap-2">
             {status}
-            {ready && (
+            {ready && !inv.possibleDuplicate && (
               <Button
                 size="xs"
                 onClick={(e) => {
@@ -2059,8 +2105,35 @@ function InvoiceRow({
                 busy={ctx.busy}
               />
             )}
+            {recorded && (
+              <RecordedInvoiceNotice
+                className="mb-3"
+                recorded={recorded}
+                possible={inv.duplicateOf ? undefined : inv.possibleDuplicate!.why}
+                entered={{
+                  heading: 'On this sheet',
+                  supplier: inv.distributor.matchedName ?? inv.distributor.name,
+                  invoiceNumber: inv.invoiceNumber,
+                  invoiceDate: inv.invoiceDate,
+                  netAmount: inv.netAmount,
+                  unitCount: inv.unitCount,
+                  items: inv.items.map((it) => ({ name: `${it.brand} ${it.modelNumber}`.trim(), quantity: it.quantity, price: it.rate })),
+                }}
+              >
+                {inv.duplicateOf ? (
+                  <>
+                    It won’t be imported, and the recorded invoice is left as it is.
+                    {recorded.differs.length > 0
+                      ? ` The ${recorded.differs.map((d) => (d === 'units' ? 'number of units' : d)).join(' and ')} on this sheet ${recorded.differs.length === 1 ? 'is' : 'are'} different — if the sheet is right, correct the recorded invoice.`
+                      : ' The date, total and number of units are the same.'}
+                  </>
+                ) : (
+                  'Compare the two. If they are different bills, import this one with its own button; “Import all” leaves it out.'
+                )}
+              </RecordedInvoiceNotice>
+            )}
             {failedNow && <p className="mb-2 text-sm text-destructive">Import failed: {failedNow.message}</p>}
-            {inv.errors.length > 0 && (
+            {inv.errors.length > 0 && !inv.duplicateOf && (
               <ul className="mb-2 space-y-0.5 text-sm text-destructive">
                 {inv.errors.map((e) => <li key={e}>• {e}</li>)}
               </ul>
@@ -2194,6 +2267,7 @@ function InvoiceRow({
 
 function Done({ result, onAgain }: { result: PurchaseImportResult; onAgain: () => void }) {
   const failed = result.results.filter((r) => r.status === 'failed');
+  const skipped = result.results.filter((r) => r.status === 'skipped');
   return (
     <div className="space-y-5">
       <div className="flex items-start gap-3 rounded-lg border border-success/30 bg-success-muted px-5 py-4">
@@ -2217,6 +2291,22 @@ function Done({ result, onAgain }: { result: PurchaseImportResult; onAgain: () =
               <li key={f.key} className="px-5 py-2">
                 <span className="font-medium">{f.distributorName} · {f.invoiceNumber || '(no number)'}</span>
                 <span className="text-destructive"> — {f.message}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {skipped.length > 0 && (
+        <div className="rounded-lg border bg-card">
+          <h2 className="text-title border-b px-5 py-3">Already recorded, so left as they are</h2>
+          <ul className="divide-y text-sm">
+            {skipped.map((s) => (
+              <li key={s.key} className="flex flex-wrap items-center gap-x-3 px-5 py-2">
+                <span className="font-medium">{s.distributorName} · {s.invoiceNumber}</span>
+                <span className="text-muted-foreground">{s.message}</span>
+                {s.purchaseId && (
+                  <Link to={`/purchases/${s.purchaseId}`} className="ml-auto text-primary underline">Review existing invoice</Link>
+                )}
               </li>
             ))}
           </ul>

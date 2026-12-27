@@ -85,6 +85,8 @@ describe('taking the next number', () => {
     return {
       row,
       tx: {
+        // No purchase on file has any of these numbers.
+        purchase: { count: async () => 0 },
         purchaseInvoiceSeries: {
           findFirst: async () => row,
           update: async ({ data }: { data: { nextNumber: { increment: number } } }) => {
