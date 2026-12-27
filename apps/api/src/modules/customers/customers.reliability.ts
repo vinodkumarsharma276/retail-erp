@@ -1,6 +1,7 @@
 import { InstallmentPromiseStatus } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import type { ReliabilityMetrics } from '@retailerp/shared-types';
+import { computeDaysOverdue } from '../installments/installments.derivations.js';
 
 /**
  * Installment risk level (low / medium / high): promises and payments of the
@@ -28,7 +29,7 @@ export async function computeCustomerReliability(
     }),
     prisma.installment.findMany({
       where: { tenantId, schedule: { sale: { customerId } } },
-      select: { status: true, remainingAmount: true },
+      select: { dueDate: true, remainingAmount: true, isRescheduled: true, isClosed: true },
     }),
     prisma.installmentPayment.findMany({
       where: {
@@ -55,8 +56,10 @@ export async function computeCustomerReliability(
     0,
   );
 
+  // From the due date, not the stored status: that can be stale, and a part-paid
+  // EMI isn't overdue before it is due. Replaced and absorbed rows are owed elsewhere.
   const activeOverdueEmiCount = installments.filter(
-    (installment) => installment.status === 'overdue' || installment.status === 'partially_paid',
+    (emi) => !emi.isRescheduled && !emi.isClosed && Number(emi.remainingAmount) > 0 && computeDaysOverdue(emi.dueDate) > 0,
   ).length;
   const totalOutstanding = installments.reduce(
     (sum, installment) => sum + Number(installment.remainingAmount),

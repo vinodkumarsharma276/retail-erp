@@ -135,8 +135,10 @@ Update fields are optional; explicit null clears supported nullable fields.
 tenant installment settings (default 365 days) for promises and payments, but all customer
 installments for outstanding/current counts. Cancelled promises do not count as made; replaced
 ones count as made but not broken. Broken-EMI count sums coverage lengths, not unique EMI IDs.
-“Active overdue” currently counts stored `overdue` **or** `partially_paid` statuses, not a fresh
-due-date test. Average days late (`avgDpdAtPayment`) counts each day an EMI was paid once, so a payment
+An EMI is overdue (`activeOverdueEmiCount`) when its due date has passed and money is still owed on it, part paid
+or not, worked out from the date rather than the stored status; replaced (`isRescheduled`) and absorbed
+(`isClosed`) rows are left out.
+Average days late (`avgDpdAtPayment`) counts each day an EMI was paid once, so a payment
 split over several modes (one row each) weighs the same as a single one; part payments count too.
 High risk is ≥3 broken-covered EMIs or ≥3 active-overdue rows; medium is ≥1; otherwise low.
 
@@ -190,7 +192,7 @@ Customer responses reuse the sales public projection: a new sensitive sale field
   [registration](../../apps/api/src/app.ts),
   [field restrictions](../../apps/api/src/middleware/field-access.ts).
 - Web [hooks](../../apps/web/src/hooks/useCustomers.ts); list/form/detail links above.
-- [Customer route tests](../../apps/api/tests/integration/customers.test.ts) (CU1–CU11),
+- [Customer route tests](../../apps/api/tests/integration/customers.test.ts) (CU1–CU14),
   [customer privacy tests](../../apps/api/tests/integration/customers-privacy.test.ts) (CP1–CP8),
   [access tests](../../apps/api/tests/unit/access-rules.test.ts),
   [promise integration tests](../../apps/api/tests/integration/promises.test.ts).
@@ -199,9 +201,10 @@ Customer responses reuse the sales public projection: a new sensitive sale field
 
 2026-12-27: CP1–CP8 run the real HTTP routes with staff, collector, accountant and custom
 permission sets: restricted detail/history, list/search/register lookup, refused summaries, unchanged
-full access, cost and its GST, and percent-encoded paths. CU1–CU11 cover create and its number tidying and
+full access, cost and its GST, and percent-encoded paths. CU1–CU14 cover create and its number tidying and
 checks, clearing fields, old imperfect values, guarantor loops, editing across shops, hidden guarantors,
-list/search scope, history access and days late with a split payment.
+list/search scope, history access, days late with a split payment, which EMIs count as overdue, and every
+field saved on create and changed on edit, up to its full database length.
 Checked in a browser the same day with made-up data in a separate database: list, detail, form (clearing,
 removing a guarantor, refused values, another shop's customer), staff and no-phone views, and the sale screen's
 risk banner and inline new customer. Not covered: B2B fields in the browser, All Shops mode, mobile widths.
@@ -219,8 +222,6 @@ Runtime acceptance should check:
 ## Known gaps and next work
 
 - No delete or merge for customers (a new feature, not started), despite `customers.delete` in the catalog.
-- "Active overdue" in Installment risk counts every partly paid EMI, even one not due yet, and otherwise relies
-  on stored statuses, which can be stale when the scheduler is off.
 - Reliability and history are tenant-wide by customer ID.
 - Customer-code allocation under concurrent creates needs runtime review.
 - Two people editing the same customer at once: each save sends only its own changes, so they clash only on the same

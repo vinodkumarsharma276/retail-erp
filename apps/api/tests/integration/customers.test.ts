@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ROLE_ACCOUNTANT_PERMISSIONS, ROLE_OTHERS_PERMISSIONS } from '@retailerp/shared-types';
 import { buildApp } from '../../src/app.js';
+import { computeCustomerReliability } from '../../src/modules/customers/customers.reliability.js';
 import { apiFor } from '../helpers/api';
 import { createInstallmentSale, day, prisma, type SaleFixture } from '../helpers/fixtures';
 
@@ -176,6 +177,29 @@ describe('CU. Customers', () => {
       await pay(sale.emis[1], '2026-09-04', 'cash', 3000);
       const metrics = (await api.call('editor', 'GET', `${BASE}/${sale.customerId}/reliability`)).json().data;
       expect(metrics).toMatchObject({ avgDpdAtPayment: 6, windowDays: 365 });
+    });
+
+    it('CU12 an EMI is overdue once its due date has passed with money owed, whatever its stored status', async () => {
+      // Today is 2026-10-04.
+      const other = await createInstallmentSale({
+        emis: ['2026-06-04', '2026-07-04', '2026-08-04', '2026-09-04', '2026-10-03', '2026-10-04', '2026-11-04'].map((due) => ({ due, amount: 3000 })),
+      });
+      const [replaced, absorbed, settled, partPaidLate, staleLate, dueToday, partPaidEarly] = other.emis;
+      const set = (id: string, data: object) => prisma.installment.update({ where: { id }, data });
+      await set(replaced, { status: 'rescheduled', isRescheduled: true });
+      await set(absorbed, { status: 'overdue', isClosed: true });
+      await set(settled, { status: 'overdue', amountPaid: 3000, remainingAmount: 0 });
+      await set(partPaidLate, { status: 'partially_paid', amountPaid: 1000, remainingAmount: 2000 });
+      await set(staleLate, { status: 'upcoming' });
+      await set(dueToday, { status: 'due_today' });
+      await set(partPaidEarly, { status: 'partially_paid', amountPaid: 1000, remainingAmount: 2000 });
+
+      const risk = () => computeCustomerReliability(prisma, other.customerId, other.tenantId);
+      expect(await risk()).toMatchObject({ activeOverdueEmiCount: 2, riskBand: 'medium' });
+
+      await set(partPaidLate, { status: 'paid', amountPaid: 3000, remainingAmount: 0 });
+      await set(staleLate, { status: 'paid', amountPaid: 3000, remainingAmount: 0 });
+      expect(await risk()).toMatchObject({ activeOverdueEmiCount: 0, riskBand: 'low' });
     });
   });
 });
