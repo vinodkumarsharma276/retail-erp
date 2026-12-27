@@ -157,8 +157,8 @@ No offline plan/tenant mutations or background administrative sync are assumed.
 Plan flags feed route gates and the shared access rulebook in
 [authentication and access](authentication-and-access.md). `dynamic_forms` and
 `custom_roles` gate [Settings](settings.md) mutations while preserving their reads.
-`mobile_app` currently gates employee APIs; it is not evidence that the planned Flutter
-app already has an agreed global entitlement policy.
+`mobile_app` gates the Flutter modules and the unused employee collection permissions;
+employee profiles are on every plan (2026-12-27).
 [Notifications](notifications.md) is planned device delivery and must respect suspended
 tenants, feature removal and recipient permissions.
 

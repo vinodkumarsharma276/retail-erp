@@ -321,6 +321,7 @@
         "apps/api/src/modules/employees",
         "apps/web/src/pages/employees",
         "apps/web/src/hooks/useEmployees.ts",
+        "apps/api/tests/integration/employees.test.ts",
         "apps/mobile/app",
         "apps/mobile/src"
       ]

@@ -1,16 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { Loader2, Save, ArrowLeft, AlertCircle } from 'lucide-react';
 import { useValidationDialog, issuesFromFormErrors } from '../../components/ValidationDialog';
 import { cn } from '../../lib/utils';
 import {
+  useAvailableUsersQuery,
   useEmployeeDetailQuery,
   useCreateEmployeeMutation,
   useUpdateEmployeeMutation,
 } from '../../hooks/useEmployees';
-import { apiClient } from '../../lib/api-client';
-import type { ApiResponse, User } from '@retailerp/shared-types';
+import { usePermission } from '../../hooks/usePermission';
+import { isAllShops, useShopStore } from '../../stores/shop-store';
 
 // ---------------------------------------------------------------------------
 // Form values
@@ -19,7 +20,7 @@ interface EmployeeFormValues {
   userId: string;
   designation: string;
   dateOfJoining: string;
-  salary: number | '';
+  salary: string;
   aadhaarNumber: string;
   address: string;
   emergencyContact: string;
@@ -40,13 +41,24 @@ export function EmployeeFormPage() {
   const { id } = useParams<{ id: string }>();
   const isEditMode = !!id;
 
-  // Available users for dropdown (users that don't have employee records yet)
-  const [availableUsers, setAvailableUsers] = useState<User[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
+  // A profile belongs to one shop and can't be moved, so it is never added to a guessed one.
+  const allShops = isAllShops(useShopStore((s) => s.currentShopId));
+  const needsShop = !isEditMode && allShops;
+
+  const canListUsers = usePermission('users.list');
+  const usersQuery = useAvailableUsersQuery(!isEditMode && !needsShop && canListUsers);
+  const availableUsers = usersQuery.data ?? [];
+  const loadingUsers = usersQuery.isLoading;
 
   // Load existing employee in edit mode
   const { data: existingEmployee, isLoading: isLoadingEmployee } =
     useEmployeeDetailQuery(id);
+
+  // Salary and Aadhaar are left out of the save unless this form really loaded
+  // them, so a blank box can never wipe a value the person was not shown.
+  const mayViewPrivate = usePermission('employees.view_private');
+  const showPrivate =
+    mayViewPrivate && (!isEditMode || (!!existingEmployee && 'salary' in existingEmployee));
 
   // Mutations
   const createMutation = useCreateEmployeeMutation();
@@ -67,30 +79,6 @@ export function EmployeeFormPage() {
   const showFieldErrors = (formErrors: Record<string, unknown>) =>
     validation.show(issuesFromFormErrors(formErrors));
 
-  // Fetch available users for the dropdown
-  useEffect(() => {
-    let cancelled = false;
-    const fetchUsers = async () => {
-      setLoadingUsers(true);
-      try {
-        // Fetch all shop users. The API may filter to users without employee records,
-        // or we show all users and let backend handle the check.
-        const { data } = await apiClient.get<ApiResponse<User[]>>('/users');
-        if (!cancelled && data.data) {
-          setAvailableUsers(data.data);
-        }
-      } catch {
-        // Silently fail — user can retry or the dropdown will be empty
-      } finally {
-        if (!cancelled) setLoadingUsers(false);
-      }
-    };
-    fetchUsers();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   // Pre-fill form when editing
   useEffect(() => {
     if (existingEmployee && isEditMode) {
@@ -109,15 +97,18 @@ export function EmployeeFormPage() {
   }, [existingEmployee, isEditMode, reset]);
 
   const onSubmit = (formData: EmployeeFormValues) => {
+    // null clears the field; leaving a key out keeps what is saved.
     const payload: Record<string, unknown> = {
-      userId: formData.userId,
-      designation: formData.designation.trim() || undefined,
-      dateOfJoining: formData.dateOfJoining || undefined,
-      salary: formData.salary ? Number(formData.salary) : undefined,
-      aadhaarNumber: formData.aadhaarNumber.trim() || undefined,
-      address: formData.address.trim() || undefined,
-      emergencyContact: formData.emergencyContact.trim() || undefined,
+      designation: formData.designation.trim() || null,
+      dateOfJoining: formData.dateOfJoining || null,
+      address: formData.address.trim() || null,
+      emergencyContact: formData.emergencyContact.trim() || null,
     };
+    if (showPrivate) {
+      const salary = String(formData.salary).trim();
+      payload.salary = salary === '' ? null : Number(salary);
+      payload.aadhaarNumber = formData.aadhaarNumber.trim() || null;
+    }
 
     if (isEditMode && id) {
       updateMutation.mutate(
@@ -129,7 +120,7 @@ export function EmployeeFormPage() {
         },
       );
     } else {
-      createMutation.mutate(payload, {
+      createMutation.mutate({ ...payload, userId: formData.userId }, {
         onSuccess: () => {
           navigate('/employees', { replace: true });
         },
@@ -150,6 +141,31 @@ export function EmployeeFormPage() {
     return (
       <div className="flex items-center justify-center py-20">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (needsShop || (isEditMode && !existingEmployee)) {
+    return (
+      <div className="max-w-5xl">
+        <h1 className="text-display mb-6">{isEditMode ? 'Edit Employee' : 'Add Employee'}</h1>
+        <div className="flex items-start gap-2 rounded-lg border bg-card p-6 text-sm">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          <div>
+            <p>
+              {needsShop
+                ? 'Pick one shop in the header first. An employee belongs to a single shop.'
+                : 'This employee could not be opened. They may belong to another shop: pick that shop in the header, or go back to the list.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/employees')}
+              className="mt-3 rounded-md border px-4 py-2 font-medium hover:bg-muted transition-colors"
+            >
+              Back to employees
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -210,6 +226,17 @@ export function EmployeeFormPage() {
                   ))}
                 </select>
               )}
+              {!isEditMode && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {!canListUsers
+                    ? 'You need the "See user list" permission to pick an account. Ask the owner.'
+                    : usersQuery.isError
+                      ? 'The accounts could not be loaded. Reload the page to try again.'
+                      : usersQuery.isSuccess && availableUsers.length === 0
+                        ? 'Every active account already has a profile. Add a new account in Settings first.'
+                        : 'Active accounts without a profile. If someone is missing, look for them under Deactivated in the employee list.'}
+                </p>
+              )}
               {errors.userId && (
                 <p className="mt-1 text-xs text-destructive">
                   {errors.userId.message}
@@ -264,6 +291,7 @@ export function EmployeeFormPage() {
             </div>
 
             {/* Salary */}
+            {showPrivate && (
             <div>
               <label
                 htmlFor="salary"
@@ -274,7 +302,7 @@ export function EmployeeFormPage() {
               <input
                 id="salary"
                 type="number"
-                step="1"
+                step="0.01"
                 {...register('salary', {
                   min: { value: 0, message: 'Salary must be positive' },
                 })}
@@ -292,8 +320,10 @@ export function EmployeeFormPage() {
                 </p>
               )}
             </div>
+            )}
 
             {/* Aadhaar Number */}
+            {showPrivate && (
             <div>
               <label
                 htmlFor="aadhaarNumber"
@@ -324,6 +354,7 @@ export function EmployeeFormPage() {
                 </p>
               )}
             </div>
+            )}
 
             {/* Emergency Contact */}
             <div>

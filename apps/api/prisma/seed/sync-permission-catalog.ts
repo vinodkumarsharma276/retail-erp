@@ -22,12 +22,14 @@ import { PERMISSION_GROUPS } from '@retailerp/shared-types';
  *
  * Customer Searching (2026-11): everyone but the field employee can search and
  * add entries; accountant also edits and exports; import and delete are owner/admin.
+ *
+ * `employees.view_private` (2026-12): salary and Aadhaar, owner/admin.
  */
 const CUSTOMER_SEARCH_BASE = ['nav.customer_search', 'customer_search.list', 'customer_search.detail', 'customer_search.create'];
 const CUSTOMER_SEARCH_ALL = [...CUSTOMER_SEARCH_BASE, 'customer_search.edit', 'customer_search.delete', 'customer_search.import', 'customer_search.export'];
 
 const NEW_DEFAULTS: Record<string, string[]> = {
-  owner: ['bank.manage_feeds', 'installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', ...CUSTOMER_SEARCH_ALL],
+  owner: ['bank.manage_feeds', 'installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', 'employees.view_private', ...CUSTOMER_SEARCH_ALL],
   admin: [
     'bank.manage_feeds',
     'roles.list',
@@ -35,6 +37,7 @@ const NEW_DEFAULTS: Record<string, string[]> = {
     'purchases.create_unbilled',
     'distributors.delete',
     'distributors.merge',
+    'employees.view_private',
     ...CUSTOMER_SEARCH_ALL,
   ],
   accountant: [

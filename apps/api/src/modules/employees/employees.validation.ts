@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** The most the salary column holds. */
+const MAX_SALARY = 99_999_999.99;
+
 export const createEmployeeSchema = z.object({
   userId: z.string().uuid('User ID must be a valid UUID'),
   designation: z.string().max(100).nullable().optional(),
@@ -8,7 +11,7 @@ export const createEmployeeSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
     .nullable()
     .optional(),
-  salary: z.number().min(0, 'Salary must be non-negative').nullable().optional(),
+  salary: z.number().min(0, 'Salary must be non-negative').max(MAX_SALARY, 'Salary is too large').nullable().optional(),
   aadhaarNumber: z
     .string()
     .max(12)
@@ -30,7 +33,7 @@ export const updateEmployeeSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
     .nullable()
     .optional(),
-  salary: z.number().min(0, 'Salary must be non-negative').nullable().optional(),
+  salary: z.number().min(0, 'Salary must be non-negative').max(MAX_SALARY, 'Salary is too large').nullable().optional(),
   aadhaarNumber: z
     .string()
     .max(12)

@@ -9,12 +9,13 @@ export interface Employee {
   id: string;
   userId: string;
   shopId: string;
-  designation?: string;
-  dateOfJoining?: string;
-  salary?: number;
-  aadhaarNumber?: string;
-  address?: string;
-  emergencyContact?: string;
+  designation?: string | null;
+  dateOfJoining?: string | null;
+  /** Decimal string. Absent, like `aadhaarNumber`, without `employees.view_private`. */
+  salary?: string | null;
+  aadhaarNumber?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -35,12 +36,23 @@ export interface Employee {
   };
 }
 
+/** An active login without an employee profile. */
+export interface AvailableUser {
+  id: string;
+  username: string;
+  fullName: string;
+  role: string;
+}
+
+export type EmployeeStatusFilter = 'active' | 'inactive' | 'all';
+
 // ---------------------------------------------------------------------------
 // Query keys
 // ---------------------------------------------------------------------------
 const keys = {
   employees: (filters: EmployeeFilters) => ['employees', filters] as const,
   employeeDetail: (id: string) => ['employees', id] as const,
+  availableUsers: ['employees', 'available-users'] as const,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,6 +62,7 @@ export interface EmployeeFilters {
   page?: number;
   pageSize?: number;
   search?: string;
+  status?: EmployeeStatusFilter;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,6 +76,7 @@ export function useEmployeesQuery(filters: EmployeeFilters) {
       if (filters.page) params.set('page', String(filters.page));
       if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
       if (filters.search) params.set('search', filters.search);
+      if (filters.status) params.set('status', filters.status);
 
       const { data } = await apiClient.get<PaginatedResponse<Employee>>(
         `/employees?${params.toString()}`,
@@ -86,6 +100,22 @@ export function useEmployeeDetailQuery(id: string | undefined) {
       return data.data!;
     },
     enabled: !!id,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Logins that can be given a profile
+// ---------------------------------------------------------------------------
+export function useAvailableUsersQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: keys.availableUsers,
+    queryFn: async () => {
+      const { data } = await apiClient.get<ApiResponse<AvailableUser[]>>('/employees/available-users');
+      return data.data ?? [];
+    },
+    enabled,
+    // Logins are added in Settings, so always look again when the form opens.
+    staleTime: 0,
   });
 }
 

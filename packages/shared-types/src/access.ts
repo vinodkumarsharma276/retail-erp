@@ -36,7 +36,6 @@ const MODULE_FEATURE: Record<string, string> = {
   transfers: FeatureKey.TRANSFERS,
   expenses: FeatureKey.EXPENSES,
   bank: FeatureKey.BANK_RECONCILIATION,
-  employees: FeatureKey.MOBILE_APP,
   customer_search: FeatureKey.CUSTOMER_SEARCH,
 };
 
@@ -52,8 +51,11 @@ const KEY_FEATURE: Record<string, string> = {
   'nav.transfers': FeatureKey.TRANSFERS,
   'nav.expenses': FeatureKey.EXPENSES,
   'nav.bank': FeatureKey.BANK_RECONCILIATION,
-  'nav.employees': FeatureKey.MOBILE_APP,
   'nav.customer_search': FeatureKey.CUSTOMER_SEARCH,
+  // Employee profiles are used on the web, so only field collection needs the mobile app.
+  'employees.view_collection_history': FeatureKey.MOBILE_APP,
+  'employees.assign_collection_route': FeatureKey.MOBILE_APP,
+  'employees.view_location': FeatureKey.MOBILE_APP,
   'shop.switch': FeatureKey.MULTI_SHOP,
   'shop.view_all': FeatureKey.ALL_SHOPS_VIEW,
   'shops.view_all': FeatureKey.ALL_SHOPS_VIEW,
