@@ -287,7 +287,7 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       errors.push(
         lookAlikes.length > 0
           ? `Supplier "${distributorName}" is not on file — link it to ${lookAlikes.map((l) => `"${l.name}"`).join(' or ')}, or add it as a new distributor.`
-          : `Supplier "${distributorName}" is not on file — add it as a new distributor first.`,
+          : `Supplier "${distributorName}" is not on file — link it to one that is, or add it as a new distributor.`,
       );
     }
     if (lines.some((l) => clean(l.distributorGst)) && !gst) {
@@ -829,9 +829,9 @@ export const purchaseImportService = {
   },
 
   /** Past import runs, newest first, for the imports history. */
-  async listBatches(ctx: { tenantId: string; shopId?: string | null }, limit = 20) {
+  async listBatches(ctx: { tenantId: string; shopIds: string[] }, limit = 20) {
     const batches = await prisma.purchaseImportBatch.findMany({
-      where: { tenantId: ctx.tenantId, ...(ctx.shopId ? { shopId: ctx.shopId } : {}) },
+      where: { tenantId: ctx.tenantId, shopId: { in: ctx.shopIds } },
       orderBy: { createdAt: 'desc' },
       take: Math.min(Math.max(limit, 1), 100),
       include: {

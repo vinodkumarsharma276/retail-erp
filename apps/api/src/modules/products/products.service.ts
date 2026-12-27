@@ -424,6 +424,7 @@ export const productsService = {
     return products;
   },
 
+  /** One unit. Its history has a permission of its own, so it is only given by `getHistory`. */
   async getById(id: string) {
     const product = await prisma.product.findUnique({
       where: { id },
@@ -444,14 +445,6 @@ export const productsService = {
         },
         creator: {
           select: { id: true, username: true, fullName: true },
-        },
-        auditTrail: {
-          orderBy: { createdAt: 'desc' },
-          include: {
-            performer: {
-              select: { id: true, username: true, fullName: true },
-            },
-          },
         },
       },
     });

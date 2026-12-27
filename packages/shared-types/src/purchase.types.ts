@@ -185,6 +185,13 @@ export interface RecordPurchasePaymentRequest {
   notes?: string;
 }
 
+export interface RecordPurchasePaymentResult {
+  /** What went on this bill; null when it owed nothing any more. */
+  payment: PurchasePayment | null;
+  /** Money beyond what the bill owed, kept as the shop's advance to the supplier. */
+  advanceAmount: number;
+}
+
 export interface DistributorProduct {
   id: string;
   brand: string;
