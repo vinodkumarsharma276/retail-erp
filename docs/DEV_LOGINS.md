@@ -106,9 +106,8 @@ Shop codes: **SE** Star Electronics · **SM** Star Mobiles (both in Lucknow)
 ## Employees (installment collectors — mobile app only)
 
 The web app turns these accounts away with "Please use the mobile app".
-Star's plan doesn't include the mobile app, which hides employee management
-for Star's managers — but these collector logins still work against the API
-for installment collection.
+Star's plan doesn't include the mobile app, but these collector logins still work
+against the API for installment collection.
 
 | Username | Name | Shop | Password |
 |---|---|---|---|
