@@ -45,6 +45,8 @@ tested or runtime-certified. The shared API remains the source of truth.
 - Endpoint permissions respectively: `dashboard.summary_cards`, `dashboard.sales_chart`,
   `dashboard.top_products`, `dashboard.yoy_comparison`, `dashboard.overdue_table`,
   `dashboard.view_profit`. These are effective permissions, not hard-coded role eligibility.
+- Someone limited to assigned installment accounts sees only those in the overdue table and in the
+  summary's overdue and today's-collection figures ([Installment](installment.md#access-tenancy-and-shop-scope)).
 - `dashboard.overdue_table` requires `installments.list`; sanitized-only sales viewers lose
   that permission. `dashboard.view_profit` requires `sales.view_real`.
 - Every route authenticates and runs `shopScope`. Services honor active `shopId` or the

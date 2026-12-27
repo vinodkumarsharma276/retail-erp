@@ -68,6 +68,12 @@ over client controls, comments, legacy role descriptions and planned mobile beha
 - Sanitized-sale viewers (`sales.view_sanitized` without `sales.view_real`) lose installment
   and related sensitive routes/permissions through the shared rulebook. Field employees
   without sales access are not automatically treated as sanitized-sale viewers.
+- **Collectors:** installment access (`installments.list` or `.detail`) without
+  `installments.view_all_accounts` shows only the accounts assigned to that person, in every list, by
+  ID and wherever else installment data appears (`seesOnlyAssignedAccounts` in
+  [access.ts](../../packages/shared-types/src/access.ts), 2026-12-27). The permission decides, not the
+  role name; give it to any new role that should see the whole shop
+  ([Installment](installment.md#access-tenancy-and-shop-scope)).
 
 ## Access, tenancy, and shop scope
 
@@ -107,7 +113,7 @@ tenant's `Role` rows; tenants can then edit them in [Settings](settings.md):
 | `admin` | Everything except role/permission management (keeps `roles.list`), impersonation, `sales.view_sanitized`, sale edit/delete/history/approve, `users.edit_permissions`, `distributors.clear_payments`. |
 | `accountant` | Finance and operations lists/detail/create/edit across products, distributors, purchases, customers, Customer Searching (no import), real sales, installments, expenses, bank and reports; `shop.switch`; no dashboard or role management. |
 | `others` | Sanitized sales only, basic products/customers, Customer Searching list/detail/create. |
-| `employee` | Mobile-only (`isMobileOnly`) installment collection plus customer detail/phone. |
+| `employee` | Mobile-only (`isMobileOnly`) installment collection on accounts assigned to them, plus customer detail/phone. |
 
 Tenant `vn` (Vinod Electronics) has real staff accounts, provisioned 2026-11-14 in the **local**
 database only and all active. To avoid committing personal data, names, phone numbers and
@@ -346,6 +352,12 @@ The legacy `users.role` label still travels in the JWT and `/auth/me`; the Flutt
 only to choose which modules to list (display, not access). Do not use it for authorization.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (collectors, the owner's decision): new permission `installments.view_all_accounts`. Migration
+`20261227170100_view_all_accounts_permission` gives it to every role that could open installments
+except `employee` and `collector`, so nobody else loses access. It needs no prerequisite on purpose:
+dropping it would hide the shop's accounts from someone who has only the list or only the detail.
+`installments.assign_to_employee` now needs it.
 
 2026-12-27 (sessions): signing out, or changing or resetting a password, now ends access at once
 instead of leaving issued tokens usable for up to an hour. Before this the web's sign-out was also

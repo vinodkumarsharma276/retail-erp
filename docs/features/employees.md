@@ -38,11 +38,11 @@ notes are from the 2026-11-10 source review and were not run.
 - **Salary and Aadhaar** are read and written only with `employees.view_private`. A save that
   contains either field without it is refused (403), even to clear it, so someone who was never
   shown the value cannot wipe it.
-- **Nothing in the code creates collection assignments**; installments only filter by them and a
-  sale deletion removes them. A user on the legacy `employee` role therefore gets empty dated
-  collection lists unless rows were added by hand.
+- Collection work is assigned on **Installments → Assign Collectors**, not here
+  ([Installment](installment.md) owns it). A person needs the shop and a role that can record
+  installment payments; an employee profile is not required.
 - `EmployeeCollectionAssignment.employeeId` is a **User ID**, used by installment queries,
-  not the personnel `Employee.id`. Collection filters match active assignments.
+  not the personnel `Employee.id`. One active collector per account.
 - Collection payments store the acting user as collector. Merely creating a personnel profile
   does not assign that user schedules or grant installment permissions.
 
@@ -70,15 +70,11 @@ notes are from the 2026-11-10 source review and were not run.
 - [Field filter](../../apps/api/src/middleware/field-access.ts) removes `salary` and
   `aadhaarNumber` from every employee response without `employees.view_private`. The customer
   Aadhaar permission is separate and does not apply here.
-- Collection date/today/range endpoints require `installments.tab.todays_scheduled` and feature
-  `installments`. For JWT role exactly `employee`, controllers override requested `employeeId`
-  with the current **user ID**, limiting those lists to active assignments in scoped shops.
-  This legacy role-specific data filter exists even though route authorization is permission-based.
+- Without `installments.view_all_accounts` a person sees and acts on only the accounts assigned to
+  them, everywhere installment data appears. Neither the `employee` role nor `vn`'s Collector role
+  has it. Role names are not used. See [Installment](installment.md#access-tenancy-and-shop-scope).
 - Other installment capabilities use their own permissions: `installments.list`, `.detail`,
   `.record_payment`, `.payment_timeline`, `.tab.all_overdue`, `.tab.search`, etc.
-  **Do not generalize assignment filtering:** call-list/overdue/search/detail/payment handlers
-  are not all filtered by employee assignment, and ID-based payment does not compare the
-  target schedule shop to `shopFilter`. See [Installment](installment.md).
 - Collectors without sales access can retain installment permissions; the rulebook removes
   installment access from sanitized sales viewers, not indiscriminately from everyone lacking
   `sales.view_real`.
@@ -91,11 +87,10 @@ notes are from the 2026-11-10 source review and were not run.
 3. Search profiles by name, username, designation or phone; edit or clear details.
 4. Deactivate someone from their row (with a confirmation). Set Status to Deactivated to find and
    reactivate them. Switch off the login separately in Settings.
-5. Collector signs in to the legacy collection app, opens assigned dated collections and records
-   permitted payments. Assignment data must already exist; there is no assignment endpoint in
-   this router.
-6. Investigate missing collection work by checking tenant/shop, effective installment permissions,
-   active assignments and **user-ID** linkage rather than profile ID.
+5. Someone in charge gives the collector accounts on Installments → Assign Collectors; the collector
+   signs in and sees only those.
+6. Investigate missing collection work by checking the shop, whether the login is switched on, the
+   effective installment permissions and the account's collector (a **user**, not a profile).
 
 ## API contracts and data
 
@@ -113,7 +108,8 @@ Prefix `/api/v1/employees`; success/error envelopes, paginated list, 201 on crea
 joining date `YYYY-MM-DD` regex, salary nonnegative, Aadhaar exactly 12 digits when provided,
 emergency contact ≤15; salary at most 99,999,999.99 (the column's limit); date regex alone does
 not establish a real calendar date. Salary is returned as a Decimal string.
-No assignment, location, collection-history, attendance or payroll endpoints are present here.
+No assignment, location, collection-history, attendance or payroll endpoints are present here;
+assignment is under `/api/v1/installments/assignments`.
 
 ## Web behavior
 
@@ -157,8 +153,8 @@ location capture and background sync remain open; catalog permissions are not de
   three still depend on the `mobile_app` plan switch.
 - A migration grants `employees.view_private` to existing Owner and Admin roles; other roles need it
   given in Settings to see salary and Aadhaar.
-- All-role Flutter planning must not perpetuate role-name authorization assumptions or falsely
-  promise every collection endpoint enforces assignment ownership.
+- All-role Flutter planning must not perpetuate role-name authorization assumptions; the API already
+  limits collectors to their own accounts.
 
 ## Code and source references
 
@@ -188,24 +184,21 @@ Acceptance cases:
 - All Shops lists every assigned shop and no other.
 - Profile deactivation does not accidentally appear to disable login; role changes do not
   incorrectly imply profile reassignment.
-- Employee-role dated collections ignore caller-supplied other employee ID, match active
-  user-ID assignments and stay within permitted shops.
-- Independently verify detail/payment/call-list assignment and target-shop enforcement rather
-  than extrapolating from date-list behavior.
+- Collectors see only assigned accounts in every list and by ID; covered by
+  [installment-collectors.test.ts](../../apps/api/tests/integration/installment-collectors.test.ts).
 - Legacy partial-payment promise omission and `/users` lookup failure are visible recovery cases.
 
 ## Known gaps and next work
 
-- No screen or API assigns collection work to collectors. This is a new feature that needs the
-  owner's choice: every collector sees the whole shop (how tenant `vn`'s custom Collector role works
-  today, since the assignment filter applies only to the legacy `employee` role), or work is
-  assigned per person.
-- Collection assignment filtering is endpoint-specific, not a complete authorization boundary.
+- Collection routes, maps and collection history per person do not exist.
 - Creating a profile does not check that the account can access the profile's shop.
 - The table's export covers the page on screen, not every page.
 - No attendance, payroll or location tracking; Flutter has no Employees screen.
 
 ## Decisions and review checkpoint
+
+2026-12-27: the owner chose per-person collection work ("Only accounts assign to them"); built in
+[Installment](installment.md#decisions-and-review-checkpoint).
 
 2026-12-27 (the owner asked for every reported gap to be fixed; these choices were made without
 asking and can be changed):

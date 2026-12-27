@@ -223,7 +223,8 @@ Runtime acceptance should check:
 ## Known gaps and next work
 
 - No delete or merge for customers (a new feature, not started), despite `customers.delete` in the catalog.
-- Reliability and history are tenant-wide by customer ID.
+- Reliability and history are tenant-wide by customer ID, except for a collector: they cover only the
+  accounts assigned to them, and return 404 when none of the customer's accounts is.
 - Customer-code allocation under concurrent creates needs runtime review.
 - Two people editing the same customer at once: each save sends only its own changes, so they clash only on the same
   field, where the later save wins.

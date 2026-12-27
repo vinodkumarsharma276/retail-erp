@@ -159,6 +159,10 @@ those gaps are not approval to reproduce unsafe behavior in Flutter or expand ac
   `apps/api/src/modules/installments/installments.{engine,allocator,derivations}.ts`.
   [docs/features/installment.md](docs/features/installment.md) is the current feature reference;
   [docs/legacy/installment-redistribution.md](docs/legacy/installment-redistribution.md) preserves the old model.
+- **Collectors see only their own accounts**: installment access without
+  `installments.view_all_accounts` is limited to accounts assigned to that person (one collector per
+  account; Installments → Assign Collectors). Any code reading installment data must go through
+  `installments.access.ts` (`accountScope`, `accountsInView`, `assignedTo`).
 - **Ledger number** on every sale mirrors the physical office register (e.g. `VE001`).
 - **Customer Searching** (`modules/customer-search`, feature `customer_search`) is the account
   register moved off a Google Sheet: one entry per item bought, with an **Account Number**
