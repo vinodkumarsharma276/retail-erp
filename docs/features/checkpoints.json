@@ -202,8 +202,8 @@
       }
     },
     "products": {
-      "reviewedAt": "2026-12-27T13:09:08.557Z",
-      "head": "4b5352e0248444c695d885448abfef5e77aa05fa",
+      "reviewedAt": "2026-12-27T13:11:33.165Z",
+      "head": "a317008e3d0e17e89415bdbf5518b6de0511b2dc",
       "docHash": "7c0baef27866e98aa652cca424c56506d52d9946490eefc71ea6a914b9140026",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -253,6 +253,7 @@
         "apps/api/prisma/migrations/20261227170100_view_all_accounts_permission/migration.sql": "1c8af8546bd6ff814bf6ee721d63690af4fee6ddae9c1c3d5abcd18c83eb7989",
         "apps/api/prisma/schema.prisma": "ca11628bb4233b271c2eb44b257fc19b8e4c7d9b90668bd851a50d1916af7072",
         "apps/api/prisma/seed/build-brand-catalog.ts": "a146c00027cacce0939c5096e9e4735e39893a4977b833850664dab6f0eeaf1c",
+        "apps/api/prisma/seed/categories.seed.ts": "e95e33746f4fd98bcb875107312fa297f3e5d806848c91641f5d3f5930dbc550",
         "apps/api/prisma/seed/category-attributes.ts": "3fa70a273c451b70ff4c92ce5d3e703da839ef7354b7c2e41d0f0504fb943c01",
         "apps/api/prisma/seed/check-category-synonyms.ts": "78c2e22282c8295a368c328303a6b552fb118a8ac668e61baf3d7a6a87f928f8",
         "apps/api/prisma/seed/merge-duplicate-categories.ts": "f2b99831b553bc864c66986767b9ca675410bcec711357f5b8b8ce1c4df91022",
