@@ -42,6 +42,11 @@ export const createSaleSchema = z.object({
   notes: z.string().nullable().optional(),
 });
 
+export const updateSaleSchema = createSaleSchema.extend({
+  /** The sale's `updatedAt` the editor started from; a sale changed since is refused (409). */
+  expectedUpdatedAt: z.string().datetime({ offset: true }),
+});
+
 export const saleListQuerySchema = z.object({
   page: z.string().optional(),
   pageSize: z.string().optional(),

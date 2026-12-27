@@ -1,6 +1,7 @@
 import { prisma } from '../../config/database.js';
 import { getSaleForRestrictedViewer, listSalesForRestrictedViewer } from './sales.public-view.js';
 import { Prisma } from '@prisma/client';
+import { tenantContext } from '../../config/tenant-context.js';
 import { nextSaleNumber } from '../../utils/id-generator.js';
 import { calculateEMI, formatINR } from '@retailerp/shared-utils';
 
@@ -10,6 +11,55 @@ export class SaleError extends Error {
     super(message);
   }
 }
+
+export interface SaleInput {
+  productId: string;
+  customerId: string;
+  ledgerNumber: string;
+  saleDate?: string;
+  saleType: 'full_payment' | 'partial_with_promise' | 'self_finance' | 'company_finance';
+  sellingPrice: number;
+  discountAmount?: number;
+  gstRate?: number;
+  downPayment?: number;
+  paymentMode: string;
+  paymentBreakdown?: Array<{mode: string; amount: number}> | null;
+  promiseDate?: string | null;
+  interestRate?: number | null;
+  /** Late penalty in ₹ per day per sale (not per EMI). Null/omitted = shop default. */
+  penaltyPerDay?: number | null;
+  fileCharge?: number | null;
+  numInstallments?: number | null;
+  guarantorId?: string | null;
+  financeCompanyId?: string | null;
+  financedAmount?: number | null;
+  expectedPaymentDate?: string | null;
+  notes?: string | null;
+}
+
+type Tx = Prisma.TransactionClient;
+
+// Raw SQL is not limited to the tenant for us; outside a tenant (scripts) nothing else is either.
+const inTenant = () => {
+  const tenantId = tenantContext.currentTenantId();
+  return tenantId ? Prisma.sql`AND tenant_id = ${tenantId}` : Prisma.empty;
+};
+
+/**
+ * Take turns on a sale until the transaction ends. Its figures are read, worked
+ * out and written back, so two people at the same moment would each start from
+ * the same ones and the second would overwrite the first: read them only after this.
+ */
+const lockSale = (tx: Tx, saleId: string) =>
+  tx.$queryRaw`SELECT id FROM sale_records WHERE id = ${saleId} ${inTenant()} FOR NO KEY UPDATE`;
+
+/**
+ * The same for a sale's EMI account, which an edit may replace. Always before
+ * `lockSale`: recording an EMI payment takes the account first and the sale after,
+ * and the other order would leave the two waiting for each other.
+ */
+const lockEmiAccount = (tx: Tx, saleId: string) =>
+  tx.$queryRaw`SELECT id FROM installment_schedules WHERE sale_id = ${saleId} ${inTenant()} FOR UPDATE`;
 
 type PaymentSplit = { mode: string; amount: number };
 
@@ -58,30 +108,7 @@ export const salesService = {
    * Create a sale of any of the 4 types in one transaction, with its EMI
    * schedule and sanitized cash copy when it is self-finance.
    */
-  async create(shopId: string, data: {
-    productId: string;
-    customerId: string;
-    ledgerNumber: string;
-    saleDate?: string;
-    saleType: 'full_payment' | 'partial_with_promise' | 'self_finance' | 'company_finance';
-    sellingPrice: number;
-    discountAmount?: number;
-    gstRate?: number;
-    downPayment?: number;
-    paymentMode: string;
-    paymentBreakdown?: Array<{mode: string; amount: number}> | null;
-    promiseDate?: string | null;
-    interestRate?: number | null;
-    /** Late penalty in ₹ per day per sale (not per EMI). Null/omitted = shop default. */
-    penaltyPerDay?: number | null;
-    fileCharge?: number | null;
-    numInstallments?: number | null;
-    guarantorId?: string | null;
-    financeCompanyId?: string | null;
-    financedAmount?: number | null;
-    expectedPaymentDate?: string | null;
-    notes?: string | null;
-  }, userId: string, options?: { autoApprove?: boolean }) {
+  async create(shopId: string, data: SaleInput, userId: string, options?: { autoApprove?: boolean }) {
     // 1. Validate product exists, is in_stock, belongs to this shop
     const product = await prisma.product.findUnique({
       where: { id: data.productId },
@@ -447,213 +474,208 @@ export const salesService = {
    * doesn't touch is kept: the EMI schedule is rebuilt only when the terms
    * behind it change (refused once anything has been collected on it), and a
    * finance company's receipt is reset only when what it owes changes.
+   *
+   * `expectedUpdatedAt` is the version of the sale the editor started from. An
+   * edit sends every figure, so one based on an older version would put back
+   * what has been collected since; it is refused instead.
    */
-  async update(saleId: string, data: {
-    productId: string;
-    customerId: string;
-    ledgerNumber: string;
-    saleDate?: string;
-    saleType: 'full_payment' | 'partial_with_promise' | 'self_finance' | 'company_finance';
-    sellingPrice: number;
-    discountAmount?: number;
-    gstRate?: number;
-    downPayment?: number;
-    paymentMode: string;
-    paymentBreakdown?: Array<{mode: string; amount: number}> | null;
-    promiseDate?: string | null;
-    interestRate?: number | null;
-    /** Late penalty in ₹ per day per sale (not per EMI). Null/omitted = shop default. */
-    penaltyPerDay?: number | null;
-    fileCharge?: number | null;
-    numInstallments?: number | null;
-    guarantorId?: string | null;
-    financeCompanyId?: string | null;
-    financedAmount?: number | null;
-    expectedPaymentDate?: string | null;
-    notes?: string | null;
-  }, userId: string) {
-    // Load existing sale
-    const existing = await prisma.saleRecord.findUnique({
-      where: { id: saleId },
-      include: {
-        product: { include: { purchase: { select: { invoiceDate: true } } } },
-        installmentSchedule: { include: { installments: { select: { id: true } } } },
-      },
-    });
-    if (!existing) {
-      throw new SaleError('Sale not found', 404);
-    }
-    if (existing.productId !== data.productId) {
-      throw new SaleError('Product cannot be changed when editing a sale');
-    }
-    const saleTypeChanged = existing.saleType !== data.saleType;
-
-    assertPaymentTerms(
-      { saleType: data.saleType, sellingPrice: data.sellingPrice, downPayment: data.downPayment ?? 0, splits: data.paymentBreakdown ?? [] },
-      {
-        saleType: existing.saleType,
-        sellingPrice: Number(existing.sellingPrice),
-        downPayment: Number(existing.downPayment),
-        splits: (existing.paymentBreakdown as PaymentSplit[] | null) ?? [],
-      },
-    );
-
-    // Validate customer exists
-    const customer = await prisma.customer.findUnique({ where: { id: data.customerId } });
-    if (!customer) {
-      throw new SaleError('Customer not found', 404);
-    }
-
-    // Validate guarantor / finance company by saleType
-    if (data.saleType === 'self_finance') {
-      if (!data.guarantorId) throw new SaleError('Guarantor is required for self-finance sales');
-      const g = await prisma.customer.findUnique({ where: { id: data.guarantorId } });
-      if (!g) throw new SaleError('Guarantor not found', 404);
-      if (!data.numInstallments || data.numInstallments < 1) {
-        throw new SaleError('Number of installments is required for self-finance sales');
-      }
-      if (data.interestRate === undefined || data.interestRate === null) {
-        throw new SaleError('Interest rate is required for self-finance sales');
-      }
-    }
-    if (data.saleType === 'company_finance') {
-      if (!data.financeCompanyId) throw new SaleError('Finance company is required for company-finance sales');
-      const fc = await prisma.financeCompany.findUnique({ where: { id: data.financeCompanyId } });
-      if (!fc) throw new SaleError('Finance company not found', 404);
-    }
-
-    // Validate sale date
-    const saleDate = data.saleDate ? new Date(data.saleDate) : existing.saleDate;
-    const today = new Date();
-    today.setHours(23, 59, 59, 999);
-    if (saleDate.getTime() > today.getTime()) {
-      throw new SaleError('Sale date cannot be in the future');
-    }
-    if (existing.product.purchase?.invoiceDate) {
-      const invoiceDate = new Date(existing.product.purchase.invoiceDate);
-      invoiceDate.setHours(0, 0, 0, 0);
-      const saleDay = new Date(saleDate);
-      saleDay.setHours(0, 0, 0, 0);
-      if (saleDay.getTime() < invoiceDate.getTime()) {
-        throw new SaleError(
-          `Sale date cannot be before the product's purchase invoice date (${invoiceDate.toISOString().slice(0, 10)})`,
-        );
-      }
-    }
-
-    // Recalculate financials
-    const sellingPrice = data.sellingPrice;
-    const discountAmount = data.discountAmount ?? 0;
-    const gstRate = data.gstRate ?? 0;
-    const downPayment = data.downPayment ?? 0;
-    const fileCharge = data.fileCharge ?? 0;
-    const interestRate = data.interestRate ?? 0;
-    const numInstallments = data.numInstallments ?? 0;
-
-    const gstAmount = gstRate > 0 ? Math.round(sellingPrice * gstRate / (100 + gstRate)) : 0;
-    const netAmount = sellingPrice - gstAmount;
-    const totalAmount = sellingPrice;
-
-    const purchasePrice = Number(existing.product.purchasePrice);
-    const purchaseGstAmount = gstRate > 0 ? Math.round(purchasePrice * gstRate / (100 + gstRate)) : 0;
-
-    let totalFinancedAmount: number | null = null;
-    let emiAmount: number | null = null;
-    let emiResult: ReturnType<typeof calculateEMI> | null = null;
-    let effectiveMonthlyRate: number | null = null;
-
-    if (data.saleType === 'self_finance') {
-      emiResult = calculateEMI({
-        sellingPrice,
-        downPayment,
-        interestRate,
-        fileCharge,
-        numInstallments,
-        startDate: saleDate,
-      });
-      totalFinancedAmount = emiResult.totalPayable;
-      emiAmount = emiResult.emiAmount;
-      const principal = sellingPrice - downPayment;
-      if (principal > 0 && numInstallments > 0) {
-        effectiveMonthlyRate =
-          Math.round(
-            (interestRate + (fileCharge / principal / numInstallments) * 100) * 1000,
-          ) / 1000;
-      } else {
-        effectiveMonthlyRate = interestRate;
-      }
-    }
-
-    let pendingAmount = 0;
-    if (data.saleType === 'partial_with_promise') {
-      pendingAmount = totalAmount - downPayment;
-    }
-
-    const financedAmount = data.saleType === 'company_finance'
-      ? (data.financedAmount ?? totalAmount - downPayment)
-      : null;
-    const expectedPaymentDate = data.saleType === 'company_finance'
-      ? (data.expectedPaymentDate ? new Date(data.expectedPaymentDate) : (() => { const d = new Date(); d.setDate(d.getDate() + 1); return d; })())
-      : null;
-
-    /*
-     * Rebuild the EMI schedule ONLY when the terms that produce it change.
-     *
-     * The old code tore down and rebuilt the schedule on every edit — which
-     * deleted every payment already collected. Fixing a ledger number, or
-     * changing the late-penalty rate, silently wiped the customer's history.
-     */
-    const existingDay = existing.saleDate.toISOString().slice(0, 10);
-    const scheduleTermsChanged =
-      existing.saleType !== data.saleType ||
-      (data.saleType === 'self_finance' &&
-        (!sameMoney(existing.sellingPrice, sellingPrice) ||
-          !sameMoney(existing.downPayment, downPayment) ||
-          !sameMoney(existing.interestRate, interestRate) ||
-          !sameMoney(existing.fileCharge, fileCharge) ||
-          existing.numInstallments !== numInstallments ||
-          (data.saleDate !== undefined && data.saleDate.slice(0, 10) !== existingDay)));
-
-    const rebuildSchedule = !existing.installmentSchedule || scheduleTermsChanged;
-
-    // The finance company still owes the same money, so what it has paid stands.
-    const sameReceivable =
-      existing.saleType === 'company_finance' &&
-      data.saleType === 'company_finance' &&
-      existing.financeCompanyId === data.financeCompanyId &&
-      sameMoney(existing.financedAmount, financedAmount);
-
-    let completedAt: Date | null;
-    if (data.saleType === 'full_payment' || (data.saleType === 'partial_with_promise' && pendingAmount <= 0)) {
-      completedAt = existing.completedAt ?? new Date();
-    } else if (data.saleType === 'company_finance') {
-      completedAt = sameReceivable ? existing.completedAt : null;
-    } else {
-      completedAt = rebuildSchedule ? null : existing.completedAt;
-    }
-
-    // Once money has moved on the account, its terms are fixed. The edit may
-    // still change details (ledger number, notes, penalty rate…) — just not
-    // anything that would regenerate the EMIs.
-    if (existing.installmentSchedule && scheduleTermsChanged) {
-      const scheduleId = existing.installmentSchedule.id;
-      const installmentIds = existing.installmentSchedule.installments.map((i) => i.id);
-      const [payments, penalties, deductions, promises] = await Promise.all([
-        prisma.installmentPayment.count({ where: { installmentId: { in: installmentIds } } }),
-        prisma.installmentInterestApplication.count({ where: { scheduleId } }),
-        prisma.installmentRebate.count({ where: { scheduleId } }),
-        prisma.installmentPromise.count({ where: { scheduleId } }),
-      ]);
-      if (payments + penalties + deductions + promises > 0) {
-        throw new SaleError(
-          'This sale already has installment activity (payments, penalties or promises). ' +
-            'Its price, down payment, date and EMI terms can no longer be changed. ' +
-            'Ledger number, notes, guarantor and the late-penalty rate can still be edited.',
-        );
-      }
-    }
-
+  async update(
+    saleId: string,
+    data: SaleInput & { expectedUpdatedAt: string },
+    userId: string,
+    mayRecord: (saleType: SaleInput['saleType']) => boolean,
+  ) {
     await prisma.$transaction(async (tx) => {
+      await lockEmiAccount(tx, saleId);
+      await lockSale(tx, saleId);
+
+      // Load existing sale
+      const existing = await tx.saleRecord.findUnique({
+        where: { id: saleId },
+        include: {
+          product: { include: { purchase: { select: { invoiceDate: true } } } },
+          installmentSchedule: { include: { installments: { select: { id: true } } } },
+        },
+      });
+      if (!existing) {
+        throw new SaleError('Sale not found', 404);
+      }
+      if (existing.updatedAt.getTime() !== new Date(data.expectedUpdatedAt).getTime()) {
+        throw new SaleError('Someone changed this sale after you opened it. Reload the page to see the latest figures, then make your change again.', 409);
+      }
+      if (existing.productId !== data.productId) {
+        throw new SaleError('Product cannot be changed when editing a sale');
+      }
+      const saleTypeChanged = existing.saleType !== data.saleType;
+      if (saleTypeChanged && !mayRecord(data.saleType)) {
+        throw new SaleError(`You can't record a ${data.saleType.replace(/_/g, ' ')} sale.`, 403);
+      }
+
+      assertPaymentTerms(
+        { saleType: data.saleType, sellingPrice: data.sellingPrice, downPayment: data.downPayment ?? 0, splits: data.paymentBreakdown ?? [] },
+        {
+          saleType: existing.saleType,
+          sellingPrice: Number(existing.sellingPrice),
+          downPayment: Number(existing.downPayment),
+          splits: (existing.paymentBreakdown as PaymentSplit[] | null) ?? [],
+        },
+      );
+
+      // Validate customer exists
+      const customer = await tx.customer.findUnique({ where: { id: data.customerId } });
+      if (!customer) {
+        throw new SaleError('Customer not found', 404);
+      }
+
+      // Validate guarantor / finance company by saleType
+      if (data.saleType === 'self_finance') {
+        if (!data.guarantorId) throw new SaleError('Guarantor is required for self-finance sales');
+        const g = await tx.customer.findUnique({ where: { id: data.guarantorId } });
+        if (!g) throw new SaleError('Guarantor not found', 404);
+        if (!data.numInstallments || data.numInstallments < 1) {
+          throw new SaleError('Number of installments is required for self-finance sales');
+        }
+        if (data.interestRate === undefined || data.interestRate === null) {
+          throw new SaleError('Interest rate is required for self-finance sales');
+        }
+      }
+      if (data.saleType === 'company_finance') {
+        if (!data.financeCompanyId) throw new SaleError('Finance company is required for company-finance sales');
+        const fc = await tx.financeCompany.findUnique({ where: { id: data.financeCompanyId } });
+        if (!fc) throw new SaleError('Finance company not found', 404);
+      }
+
+      // Validate sale date
+      const saleDate = data.saleDate ? new Date(data.saleDate) : existing.saleDate;
+      const today = new Date();
+      today.setHours(23, 59, 59, 999);
+      if (saleDate.getTime() > today.getTime()) {
+        throw new SaleError('Sale date cannot be in the future');
+      }
+      if (existing.product.purchase?.invoiceDate) {
+        const invoiceDate = new Date(existing.product.purchase.invoiceDate);
+        invoiceDate.setHours(0, 0, 0, 0);
+        const saleDay = new Date(saleDate);
+        saleDay.setHours(0, 0, 0, 0);
+        if (saleDay.getTime() < invoiceDate.getTime()) {
+          throw new SaleError(
+            `Sale date cannot be before the product's purchase invoice date (${invoiceDate.toISOString().slice(0, 10)})`,
+          );
+        }
+      }
+
+      // Recalculate financials
+      const sellingPrice = data.sellingPrice;
+      const discountAmount = data.discountAmount ?? 0;
+      const gstRate = data.gstRate ?? 0;
+      const downPayment = data.downPayment ?? 0;
+      const fileCharge = data.fileCharge ?? 0;
+      const interestRate = data.interestRate ?? 0;
+      const numInstallments = data.numInstallments ?? 0;
+
+      const gstAmount = gstRate > 0 ? Math.round(sellingPrice * gstRate / (100 + gstRate)) : 0;
+      const netAmount = sellingPrice - gstAmount;
+      const totalAmount = sellingPrice;
+
+      const purchasePrice = Number(existing.product.purchasePrice);
+      const purchaseGstAmount = gstRate > 0 ? Math.round(purchasePrice * gstRate / (100 + gstRate)) : 0;
+
+      let totalFinancedAmount: number | null = null;
+      let emiAmount: number | null = null;
+      let emiResult: ReturnType<typeof calculateEMI> | null = null;
+      let effectiveMonthlyRate: number | null = null;
+
+      if (data.saleType === 'self_finance') {
+        emiResult = calculateEMI({
+          sellingPrice,
+          downPayment,
+          interestRate,
+          fileCharge,
+          numInstallments,
+          startDate: saleDate,
+        });
+        totalFinancedAmount = emiResult.totalPayable;
+        emiAmount = emiResult.emiAmount;
+        const principal = sellingPrice - downPayment;
+        if (principal > 0 && numInstallments > 0) {
+          effectiveMonthlyRate =
+            Math.round(
+              (interestRate + (fileCharge / principal / numInstallments) * 100) * 1000,
+            ) / 1000;
+        } else {
+          effectiveMonthlyRate = interestRate;
+        }
+      }
+
+      let pendingAmount = 0;
+      if (data.saleType === 'partial_with_promise') {
+        pendingAmount = totalAmount - downPayment;
+      }
+
+      const financedAmount = data.saleType === 'company_finance'
+        ? (data.financedAmount ?? totalAmount - downPayment)
+        : null;
+      const expectedPaymentDate = data.saleType === 'company_finance'
+        ? (data.expectedPaymentDate ? new Date(data.expectedPaymentDate) : (() => { const d = new Date(); d.setDate(d.getDate() + 1); return d; })())
+        : null;
+
+      /*
+       * Rebuild the EMI schedule ONLY when the terms that produce it change.
+       *
+       * The old code tore down and rebuilt the schedule on every edit — which
+       * deleted every payment already collected. Fixing a ledger number, or
+       * changing the late-penalty rate, silently wiped the customer's history.
+       */
+      const existingDay = existing.saleDate.toISOString().slice(0, 10);
+      const scheduleTermsChanged =
+        existing.saleType !== data.saleType ||
+        (data.saleType === 'self_finance' &&
+          (!sameMoney(existing.sellingPrice, sellingPrice) ||
+            !sameMoney(existing.downPayment, downPayment) ||
+            !sameMoney(existing.interestRate, interestRate) ||
+            !sameMoney(existing.fileCharge, fileCharge) ||
+            existing.numInstallments !== numInstallments ||
+            (data.saleDate !== undefined && data.saleDate.slice(0, 10) !== existingDay)));
+
+      const rebuildSchedule = !existing.installmentSchedule || scheduleTermsChanged;
+
+      // The finance company still owes the same money, so what it has paid stands.
+      const sameReceivable =
+        existing.saleType === 'company_finance' &&
+        data.saleType === 'company_finance' &&
+        existing.financeCompanyId === data.financeCompanyId &&
+        sameMoney(existing.financedAmount, financedAmount);
+
+      let completedAt: Date | null;
+      if (data.saleType === 'full_payment' || (data.saleType === 'partial_with_promise' && pendingAmount <= 0)) {
+        completedAt = existing.completedAt ?? new Date();
+      } else if (data.saleType === 'company_finance') {
+        completedAt = sameReceivable ? existing.completedAt : null;
+      } else {
+        completedAt = rebuildSchedule ? null : existing.completedAt;
+      }
+
+      // Once money has moved on the account, its terms are fixed. The edit may
+      // still change details (ledger number, notes, penalty rate…) — just not
+      // anything that would regenerate the EMIs.
+      if (existing.installmentSchedule && scheduleTermsChanged) {
+        const scheduleId = existing.installmentSchedule.id;
+        const installmentIds = existing.installmentSchedule.installments.map((i) => i.id);
+        const [payments, penalties, deductions, promises] = await Promise.all([
+          tx.installmentPayment.count({ where: { installmentId: { in: installmentIds } } }),
+          tx.installmentInterestApplication.count({ where: { scheduleId } }),
+          tx.installmentRebate.count({ where: { scheduleId } }),
+          tx.installmentPromise.count({ where: { scheduleId } }),
+        ]);
+        if (payments + penalties + deductions + promises > 0) {
+          throw new SaleError(
+            'This sale already has installment activity (payments, penalties or promises). ' +
+              'Its price, down payment, date and EMI terms can no longer be changed. ' +
+              'Ledger number, notes, guarantor and the late-penalty rate can still be edited.',
+          );
+        }
+      }
+
       // Snapshot of pre-edit values for audit log
       const beforeValues = {
         ledgerNumber: existing.ledgerNumber,
@@ -680,12 +702,6 @@ export const salesService = {
       //    (per the guard above) only when nothing has been collected on it.
       if (existing.installmentSchedule && rebuildSchedule) {
         const scheduleId = existing.installmentSchedule.id;
-        const installmentIds = existing.installmentSchedule.installments.map((i) => i.id);
-        if (installmentIds.length > 0) {
-          await tx.installmentPayment.deleteMany({
-            where: { installmentId: { in: installmentIds } },
-          });
-        }
         await tx.installmentRollLog.deleteMany({ where: { scheduleId } });
         await tx.employeeCollectionAssignment.deleteMany({ where: { scheduleId } });
         await tx.installment.deleteMany({ where: { scheduleId } });
@@ -1283,52 +1299,56 @@ export const salesService = {
     financePaymentReceivedDate?: string | null;
     financeReferenceNumber?: string | null;
   }) {
-    const sale = await prisma.saleRecord.findUnique({
-      where: { id: saleId },
-    });
-    if (!sale) {
-      throw new SaleError('Sale not found', 404);
-    }
-    if (sale.saleType !== 'company_finance') {
-      throw new SaleError('Finance payment can only be recorded for company-finance sales');
-    }
+    return prisma.$transaction(async (tx) => {
+      await lockSale(tx, saleId);
+      const sale = await tx.saleRecord.findUnique({
+        where: { id: saleId },
+      });
+      if (!sale) {
+        throw new SaleError('Sale not found', 404);
+      }
+      if (sale.saleType !== 'company_finance') {
+        throw new SaleError('Finance payment can only be recorded for company-finance sales');
+      }
+      if (sale.financePaymentStatus === 'received' && data.financePaymentStatus === 'received') {
+        throw new SaleError('This payment is already recorded as received. Reload the page to see it.', 409);
+      }
 
-    const updated = await prisma.saleRecord.update({
-      where: { id: saleId },
-      data: {
-        financePaymentStatus: data.financePaymentStatus as any,
-        financePaymentReceivedDate: data.financePaymentReceivedDate
-          ? new Date(data.financePaymentReceivedDate)
-          : null,
-        financeReferenceNumber: data.financeReferenceNumber ?? null,
-        // Auto-complete the sale when the finance company pays.
-        completedAt:
-          data.financePaymentStatus === 'received'
-            ? (sale.completedAt ?? new Date())
+      return tx.saleRecord.update({
+        where: { id: saleId },
+        data: {
+          financePaymentStatus: data.financePaymentStatus as any,
+          financePaymentReceivedDate: data.financePaymentReceivedDate
+            ? new Date(data.financePaymentReceivedDate)
             : null,
-      },
-      include: {
-        product: {
-          select: {
-            id: true,
-            brand: true,
-            modelNumber: true,
-            serialNumber: true,
+          financeReferenceNumber: data.financeReferenceNumber ?? null,
+          // Auto-complete the sale when the finance company pays.
+          completedAt:
+            data.financePaymentStatus === 'received'
+              ? (sale.completedAt ?? new Date())
+              : null,
+        },
+        include: {
+          product: {
+            select: {
+              id: true,
+              brand: true,
+              modelNumber: true,
+              serialNumber: true,
+            },
+          },
+          customer: {
+            select: { id: true, name: true, phone: true, customerCode: true },
+          },
+          financeCompany: {
+            select: { id: true, name: true, code: true },
+          },
+          shop: {
+            select: { id: true, name: true, code: true },
           },
         },
-        customer: {
-          select: { id: true, name: true, phone: true, customerCode: true },
-        },
-        financeCompany: {
-          select: { id: true, name: true, code: true },
-        },
-        shop: {
-          select: { id: true, name: true, code: true },
-        },
-      },
+      });
     });
-
-    return updated;
   },
 
   /**
@@ -1341,34 +1361,35 @@ export const salesService = {
     paymentBreakdown?: Array<{mode: string; amount: number}> | null;
     notes?: string | null;
   }) {
-    const sale = await prisma.saleRecord.findUnique({ where: { id: saleId } });
-    if (!sale) throw new SaleError('Sale not found', 404);
-    if (sale.saleType === 'self_finance') {
-      throw new SaleError('This sale is paid in EMIs. Record the payment on its installment account.');
-    }
-    if (Number(sale.pendingAmount) <= 0) throw new SaleError('No pending amount for this sale');
-    if (data.amount > Number(sale.pendingAmount)) throw new SaleError('Payment amount exceeds pending amount');
-    assertSplitsAddUp(data.paymentBreakdown ?? [], data.amount);
+    return prisma.$transaction(async (tx) => {
+      await lockSale(tx, saleId);
+      const sale = await tx.saleRecord.findUnique({ where: { id: saleId } });
+      if (!sale) throw new SaleError('Sale not found', 404);
+      if (sale.saleType === 'self_finance') {
+        throw new SaleError('This sale is paid in EMIs. Record the payment on its installment account.');
+      }
+      if (Number(sale.pendingAmount) <= 0) throw new SaleError('No pending amount for this sale');
+      if (data.amount > Number(sale.pendingAmount)) throw new SaleError('Payment amount exceeds pending amount');
+      assertSplitsAddUp(data.paymentBreakdown ?? [], data.amount);
 
-    const newPending = Number(sale.pendingAmount) - data.amount;
-    const newDownPayment = Number(sale.downPayment) + data.amount;
+      const newPending = Number(sale.pendingAmount) - data.amount;
+      const newDownPayment = Number(sale.downPayment) + data.amount;
 
-    // Append payment info to notes for audit trail
-    const paymentNote = `Payment received: ₹${data.amount} via ${data.paymentMode}${data.notes ? ' - ' + data.notes : ''} on ${new Date().toISOString().split('T')[0]}`;
-    const updatedNotes = sale.notes ? `${sale.notes}\n${paymentNote}` : paymentNote;
+      // Append payment info to notes for audit trail
+      const paymentNote = `Payment received: ₹${data.amount} via ${data.paymentMode}${data.notes ? ' - ' + data.notes : ''} on ${new Date().toISOString().split('T')[0]}`;
+      const updatedNotes = sale.notes ? `${sale.notes}\n${paymentNote}` : paymentNote;
 
-    const updated = await prisma.saleRecord.update({
-      where: { id: saleId },
-      data: {
-        pendingAmount: newPending,
-        downPayment: newDownPayment,
-        notes: updatedNotes,
-        // Sale auto-completes when all pending money is collected.
-        completedAt: newPending <= 0 ? (sale.completedAt ?? new Date()) : null,
-      },
+      return tx.saleRecord.update({
+        where: { id: saleId },
+        data: {
+          pendingAmount: newPending,
+          downPayment: newDownPayment,
+          notes: updatedNotes,
+          // Sale auto-completes when all pending money is collected.
+          completedAt: newPending <= 0 ? (sale.completedAt ?? new Date()) : null,
+        },
+      });
     });
-
-    return updated;
   },
 
   async listFinanceCompanies() {
@@ -1396,17 +1417,20 @@ export const salesService = {
    * Idempotent — already-approved sales are returned unchanged.
    */
   async approveSale(saleId: string, approverId: string) {
-    const sale = await prisma.saleRecord.findUnique({ where: { id: saleId } });
-    if (!sale) throw new SaleError('Sale not found', 404);
-    if (sale.approvalStatus === 'approved') return sale;
+    return prisma.$transaction(async (tx) => {
+      await lockSale(tx, saleId);
+      const sale = await tx.saleRecord.findUnique({ where: { id: saleId } });
+      if (!sale) throw new SaleError('Sale not found', 404);
+      if (sale.approvalStatus === 'approved') return sale;
 
-    return prisma.saleRecord.update({
-      where: { id: saleId },
-      data: {
-        approvalStatus: 'approved' as any,
-        approvedById: approverId,
-        approvedAt: new Date(),
-      },
+      return tx.saleRecord.update({
+        where: { id: saleId },
+        data: {
+          approvalStatus: 'approved' as any,
+          approvedById: approverId,
+          approvedAt: new Date(),
+        },
+      });
     });
   },
 };

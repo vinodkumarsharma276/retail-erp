@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { SaleError, salesService } from './sales.service.js';
+import { SaleError, salesService, type SaleInput } from './sales.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { getCurrentUserPermissions } from '../../middleware/permissions.js';
@@ -85,28 +85,7 @@ export const salesController = {
 
   async create(
     request: FastifyRequest<{
-      Body: {
-        productId: string;
-        customerId: string;
-        ledgerNumber: string;
-        saleDate?: string;
-        saleType: 'full_payment' | 'partial_with_promise' | 'self_finance' | 'company_finance';
-        sellingPrice: number;
-        discountAmount?: number;
-        gstRate?: number;
-        downPayment?: number;
-        paymentMode: string;
-        paymentBreakdown?: Array<{mode: string; amount: number}> | null;
-        promiseDate?: string | null;
-        interestRate?: number | null;
-        fileCharge?: number | null;
-        numInstallments?: number | null;
-        guarantorId?: string | null;
-        financeCompanyId?: string | null;
-        financedAmount?: number | null;
-        expectedPaymentDate?: string | null;
-        notes?: string | null;
-      };
+      Body: SaleInput;
     }>,
     reply: FastifyReply,
   ) {
@@ -152,34 +131,14 @@ export const salesController = {
   async update(
     request: FastifyRequest<{
       Params: { id: string };
-      Body: {
-        productId: string;
-        customerId: string;
-        ledgerNumber: string;
-        saleDate?: string;
-        saleType: 'full_payment' | 'partial_with_promise' | 'self_finance' | 'company_finance';
-        sellingPrice: number;
-        discountAmount?: number;
-        gstRate?: number;
-        downPayment?: number;
-        paymentMode: string;
-        paymentBreakdown?: Array<{mode: string; amount: number}> | null;
-        promiseDate?: string | null;
-        interestRate?: number | null;
-        fileCharge?: number | null;
-        numInstallments?: number | null;
-        guarantorId?: string | null;
-        financeCompanyId?: string | null;
-        financedAmount?: number | null;
-        expectedPaymentDate?: string | null;
-        notes?: string | null;
-      };
+      Body: SaleInput & { expectedUpdatedAt: string };
     }>,
     reply: FastifyReply,
   ) {
     try {
       const userId = request.currentUser!.userId;
-      const sale = await salesService.update(request.params.id, request.body, userId);
+      const perms = await getCurrentUserPermissions(request);
+      const sale = await salesService.update(request.params.id, request.body, userId, (type) => perms.includes(SALE_TYPE_PERMISSION[type]));
       return sendSuccess(reply, sale);
     } catch (error) {
       return sendFailure(reply, error, 'Failed to update sale');
