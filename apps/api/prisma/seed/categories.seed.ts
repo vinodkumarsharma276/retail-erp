@@ -35,7 +35,6 @@ const HSN_CODES: Record<string, string> = {
   'dining-table': '9403',
   'wardrobe': '9403',
   // Small appliances
-  'small-appliances': '8509',
   'mixer-grinder': '8509',
   'water-purifier': '8421',
   'iron': '8516',
@@ -94,13 +93,9 @@ export async function seedCategories(prisma: PrismaClient, tenantId: string): Pr
         { name: 'Wardrobe', slug: 'wardrobe' },
       ],
     },
-    {
-      name: 'Small Appliances', slug: 'small-appliances', icon: 'zap', children: [
-        { name: 'Mixer Grinder', slug: 'mixer-grinder' },
-        { name: 'Water Purifier', slug: 'water-purifier' },
-        { name: 'Iron', slug: 'iron' },
-      ],
-    },
+    { name: 'Mixer Grinder', slug: 'mixer-grinder', icon: 'zap', children: [] },
+    { name: 'Water Purifier', slug: 'water-purifier', icon: 'zap', children: [] },
+    { name: 'Iron', slug: 'iron', icon: 'zap', children: [] },
     {
       name: 'Battery', slug: 'battery', icon: 'battery', children: [
         { name: 'Inverter Battery', slug: 'inverter-battery' },
@@ -113,8 +108,10 @@ export async function seedCategories(prisma: PrismaClient, tenantId: string): Pr
   for (let i = 0; i < tree.length; i++) {
     const parent = tree[i];
     // Root categories have null parentId — can't use composite unique upsert
+    // A type without sub-types may still sit under a family in an older database; don't add it twice.
+    const isLeaf = parent.children.length === 0;
     let parentCat = await prisma.productCategory.findFirst({
-      where: { tenantId, slug: parent.slug, parentId: null },
+      where: { tenantId, slug: parent.slug, ...(isLeaf ? {} : { parentId: null }) },
     });
     if (!parentCat) {
       parentCat = await prisma.productCategory.create({
@@ -125,7 +122,7 @@ export async function seedCategories(prisma: PrismaClient, tenantId: string): Pr
           level: 0,
           path: parent.slug,
           displayOrder: i,
-          isLeaf: false,
+          isLeaf,
           icon: parent.icon,
           hsnCode: HSN_CODES[parent.slug] ?? null,
         },

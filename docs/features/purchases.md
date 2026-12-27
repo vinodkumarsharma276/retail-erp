@@ -245,8 +245,8 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   pointing at an inactive or deleted category is worked out again against today's categories
   (and the new answer replaces it); a person's stored choice is kept but shows "The category
   chosen earlier has been switched off — choose another". Found when six Oct-25 answers filed
-  under "Small Appliances" (switched off 11 Nov by `flatten-small-appliances.ts`, which did not
-  check purchase-import answers) came back with no category although Hair Dryer and Trimmer
+  under "Small Appliances" (switched off 11 Nov by `flatten-small-appliances.ts`, which since
+  2026-12-27 also checks purchase-import answers) came back with no category although Hair Dryer and Trimmer
   now exist. Stored low-confidence guesses (≤ 0.75) now also show "Please check" on the Identify
   step, not only fresh ones. In the review's "Choose a category" panel, a line with no product
   type is listed by the sheet's item name, and the category chosen there is applied (it used to

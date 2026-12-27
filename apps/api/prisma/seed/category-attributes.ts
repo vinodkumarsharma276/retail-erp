@@ -56,7 +56,7 @@ const ATTRIBUTES: Record<string, AttrSpec[]> = {
     { name: 'wattage', label: 'Power (W)', type: 'number' },
     { name: 'bldc', label: 'BLDC motor', type: 'checkbox' },
   ],
-  'Small Appliances > Iron': [
+  Iron: [
     { name: 'iron_type', label: 'Type', type: 'select', options: ['Dry', 'Steam'] },
     { name: 'wattage', label: 'Power (W)', type: 'number' },
     { name: 'soleplate', label: 'Soleplate', type: 'select', options: ['Non-stick', 'Teflon', 'Ceramic', 'Stainless Steel'] },
@@ -66,7 +66,7 @@ const ATTRIBUTES: Record<string, AttrSpec[]> = {
     { name: 'doors', label: 'Doors', type: 'select', options: ['1', '2', '3', '4'] },
     { name: 'with_locker', label: 'Has a locker', type: 'checkbox' },
   ],
-  'Small Appliances > Mixer Grinder': [
+  'Mixer Grinder': [
     { name: 'wattage', label: 'Power (W)', type: 'number' },
     { name: 'jars', label: 'Jars', type: 'select', options: ['1', '2', '3', '4', '5'] },
   ],
@@ -91,7 +91,7 @@ const ATTRIBUTES: Record<string, AttrSpec[]> = {
     { name: 'tank_litres', label: 'Tank (Litres)', type: 'number' },
     { name: 'with_remote', label: 'Remote control', type: 'checkbox' },
   ],
-  'Small Appliances > Water Purifier': [
+  'Water Purifier': [
     { name: 'purification', label: 'Purification', type: 'multi_select', options: ['RO', 'UV', 'UF', 'Copper', 'Alkaline', 'Mineraliser', 'TDS Controller'] },
     { name: 'storage_litres', label: 'Storage (Litres)', type: 'number' },
   ],

@@ -328,15 +328,10 @@ refusing sale/transfer; purchase-date filters excluding unlinked stock.
   2026-12-27): Scissors holds 24 units in stock, and Security Kit, Dinner Set and Handbag are the
   types of 14 lines on invoices waiting under review. Only Information Technology Software looks
   free to remove, awaiting an owner decision.
-- **`Small Appliances`: decided, but not what the data shows.** On 2026-11-11 the owner decided its
-  types belong at the top level, and `flatten-small-appliances.ts` moves them and switches the
-  family off. On 2026-12-27 the main tenant's development database has the family active, with Iron
-  (519 units), Mixer Grinder (345) and Water Purifier (4) under it and one unit filed on the family
-  itself; `category-attributes.ts` (2026-12-06) also names the types under it. How it came back is
-  not established. Nothing was moved; the owner needs to confirm which shape stands.
-  The taxonomy is mixed depth meanwhile — some types two levels down, others one.
-  The alternative put to the owner was departments that match how the shop reports (Kitchen,
-  Cooling, Laundry, Audio, Computing, Power). Nothing was changed pending that answer.
+- **`Small Appliances` is still on, nearly empty.** Its three types are top-level (see Decisions).
+  One unit (an LG microwave oven) and ten saved import answers (hair dryers, trimmers, a kettle…)
+  are filed on it directly, because no better type exists. Once those types are added and the unit
+  re-filed, running `flatten-small-appliances.ts` again switches it off.
 - The specification fields for thin categories (Earbuds, Microphone, Water Jug, Home Theatre —
   two or three stored item names each) are domain judgement rather than evidence from stock,
   and the option lists are standard Indian sizes rather than this shop's. No attribute is
@@ -363,4 +358,9 @@ Induction/Infrared, Water Dispenser over Water Cooler, Furniture › Wardrobe ov
 Deep Freezer belongs under Refrigerator. Synonyms are recognised so the merge does not have to
 be repeated after each import. Specification fields were taken from the shop's own supplier
 wording rather than from generic product knowledge, and left optional. Removing non-product
-categories and the shape of `Small Appliances` are still open (see Known gaps for what each holds).
+categories is still open (see Known gaps for what each holds).
+
+2026-12-27 (owner, confirming 2026-11-11): Iron, Mixer Grinder and Water Purifier are top-level
+types. The November move had never been applied to the main tenant's development database; it was
+applied on 2026-12-27 (868 units kept their type and details). The starter data now creates the three
+at the top level, and leaves an older database's copies where they are.

@@ -1,9 +1,9 @@
 /**
- * One-off (owner decision 2026-11-11): small appliances are top-level product
+ * One-off (owner decision 2026-11-11, confirmed 2026-12-27): small appliances are top-level product
  * types. Moves the children of "Small Appliances" (Iron, Mixer Grinder, Water
  * Purifier) to the top level, then switches "Small Appliances" off when
- * nothing is left in it — no active sub-types, products, register entries or
- * saved import decisions. Products keep their type; only its place changes.
+ * nothing is left in it — no active sub-types, products, register entries, or
+ * saved answers from either import. Products keep their type; only its place changes.
  * Safe to re-run.
  *
  * Run via (in apps/api), for one tenant:
@@ -46,17 +46,19 @@ async function main() {
         topLevel.push({ id: child.id, name: child.name, slug: child.slug });
         console.log(`${slug}: moved ${child.name} to the top level`);
       }
-      const [activeChildren, products, entries, mappings] = await Promise.all([
+      const [activeChildren, products, entries, mappings, answers] = await Promise.all([
         tx.productCategory.count({ where: { parentId: group.id, isActive: true } }),
         tx.product.count({ where: { categoryId: group.id } }),
         tx.customerSearchEntry.count({ where: { categoryId: group.id } }),
         tx.customerSearchProductMapping.count({ where: { categoryId: group.id } }),
+        tx.importItemClassification.count({ where: { categoryId: group.id } }),
       ]);
-      if (activeChildren + products + entries + mappings === 0) {
+      if (activeChildren === 0) await tx.productCategory.update({ where: { id: group.id }, data: { isLeaf: true } });
+      if (activeChildren + products + entries + mappings + answers === 0) {
         await tx.productCategory.update({ where: { id: group.id }, data: { isActive: false } });
         console.log(`${slug}: switched "Small Appliances" off (nothing left in it)`);
       } else {
-        console.log(`${slug}: kept "Small Appliances" — ${activeChildren} sub-types, ${products} products, ${entries} entries, ${mappings} import decisions still use it`);
+        console.log(`${slug}: kept "Small Appliances" — ${activeChildren} sub-types, ${products} products, ${entries} entries, ${mappings} register import decisions, ${answers} purchase import answers still use it`);
       }
     });
   });
