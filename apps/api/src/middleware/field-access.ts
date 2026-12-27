@@ -24,14 +24,14 @@ const RULES: FieldRule[] = [
   { prefix: '/api/v1/customers', permission: 'customers.view_aadhaar', fields: ['aadhaarNumber'] },
   { prefix: '/api/v1/customers', permission: 'customers.view_phone', fields: ['phone', 'altPhone'] },
   { prefix: '/api/v1/customers', permission: 'customers.view_guarantor_chain', fields: ['guarantor', 'guarantorId', 'guaranteedCustomers', 'isGuarantor'] },
-  // Sales inside a customer. The GST paid gives the cost away: cost = GST × (100 + rate) / rate.
+  // The GST paid gives the cost away: cost = GST × (100 + rate) / rate.
   { prefix: '/api/v1/customers', permission: 'sales.section.purchase_price', fields: ['purchasePrice', 'purchaseGstAmount'] },
   { prefix: '/api/v1/customer-search', permission: 'customers.view_guarantor_chain', fields: ['isGuarantor'] },
   { prefix: '/api/v1/customer-search', permission: 'customers.view_phone', fields: ['mobile', 'altMobile', 'coMobile', 'coAltMobile', 'phone', 'rawValues'] },
   { prefix: '/api/v1/distributors', permission: 'distributors.view_bank_details', fields: ['bankName', 'bankAccountNumber', 'bankIfsc', 'bankBranch'] },
   { prefix: '/api/v1/distributors', permission: 'distributors.view_gst', fields: ['gstNumber', 'panNumber'] },
   { prefix: '/api/v1/distributors', permission: 'distributors.view_credit_limit', fields: ['creditLimit'] },
-  { prefix: '/api/v1/sales', permission: 'sales.section.purchase_price', fields: ['purchasePrice'] },
+  { prefix: '/api/v1/sales', permission: 'sales.section.purchase_price', fields: ['purchasePrice', 'purchaseGstAmount'] },
   { prefix: '/api/v1/sales', permission: 'sales.section.profit', fields: ['profit', 'profitAmount', 'profitPct', 'margin'] },
   { prefix: '/api/v1/installments', permission: 'installments.view_interest_rate', fields: ['interestRate', 'effectiveRate'] },
   { prefix: '/api/v1/transfers', permission: 'transfers.view_transfer_price', fields: ['transferPrice'] },

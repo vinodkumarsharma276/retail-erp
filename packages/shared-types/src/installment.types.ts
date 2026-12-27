@@ -53,6 +53,8 @@ export interface EMICalculationInput {
   interestRate: number;
   fileCharge: number;
   numInstallments: number;
+  /** The sale date; the first EMI falls one month later. */
+  startDate: string | Date;
 }
 
 export interface EMICalculationResult {
@@ -60,6 +62,7 @@ export interface EMICalculationResult {
   totalInterest: number;
   fileCharge: number;
   totalPayable: number;
+  /** The regular EMI. The last one in `schedule` differs when the total doesn't divide evenly. */
   emiAmount: number;
   schedule: { installmentNumber: number; dueDate: string; amount: number }[];
 }

@@ -18,7 +18,7 @@ export const createSaleSchema = z.object({
   paymentBreakdown: z.array(z.object({
     mode: z.enum(['cash', 'credit_card', 'debit_card', 'upi', 'bank_transfer', 'cheque']),
     amount: z.number().min(0),
-  })).max(3).optional(),
+  })).max(3).nullable().optional(),
   // Partial with promise
   promiseDate: z.string().nullable().optional(),
   // Self finance
@@ -73,6 +73,6 @@ export const recordPendingPaymentSchema = z.object({
   paymentBreakdown: z.array(z.object({
     mode: z.enum(['cash', 'credit_card', 'debit_card', 'upi', 'bank_transfer', 'cheque']),
     amount: z.number().min(0),
-  })).max(3).optional(),
+  })).max(3).nullable().optional(),
   notes: z.string().nullable().optional(),
 });

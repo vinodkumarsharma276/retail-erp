@@ -7,7 +7,7 @@
  * product after the received-at timestamp.
  */
 import { PrismaClient } from '@prisma/client';
-import { generateSaleNumber } from '../../src/utils/id-generator';
+import { nextSaleNumber } from '../../src/utils/id-generator';
 
 const prisma = new PrismaClient();
 
@@ -111,17 +111,8 @@ async function main() {
         userId,
       );
 
-      const lastSale = await tx.saleRecord.findFirst({
-        where: { saleNumber: { startsWith: `SALE-${t.fromShop.code.toUpperCase()}-` } },
-        orderBy: { saleNumber: 'desc' },
-        select: { saleNumber: true },
-      });
       const saleDate = t.receivedAt ?? new Date();
-      const saleNumber = generateSaleNumber(
-        t.fromShop.code.toUpperCase(),
-        saleDate,
-        lastSale?.saleNumber ?? undefined,
-      );
+      const saleNumber = await nextSaleNumber(tx, t.fromShop.code, saleDate);
       const promiseDate = new Date(saleDate);
       promiseDate.setDate(promiseDate.getDate() + 30);
       const ledgerNumber = t.invoiceNumber ?? `TRF-${t.id.slice(0, 8)}`;
