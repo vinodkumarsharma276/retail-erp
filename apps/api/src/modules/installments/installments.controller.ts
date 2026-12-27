@@ -5,11 +5,15 @@ import {
   applyInterest,
   buildPaymentPreview,
   correctPayment,
+  getSettlementQuote,
+  movePayment,
+  recordFinalSettlement,
   recordPayment as recordPatternBPayment,
   revertPayment as revertPatternBPayment,
   rollbackInterest,
 } from './installments.engine.js';
 import { installmentsService } from './installments.service.js';
+import { limitedToOwnCollections } from './installments.access.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 
@@ -96,11 +100,8 @@ export const installmentsController = {
       const { shopId, shopIds, allShops } = request.shopFilter!;
       const { employeeId } = request.query;
 
-      // For employees, auto-filter to their own assignments
-      const effectiveEmployeeId =
-        request.currentUser!.role === 'employee'
-          ? request.currentUser!.userId
-          : employeeId;
+      const { userId } = request.currentUser!;
+      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
 
       const today = new Date().toISOString().split('T')[0];
       const result = await installmentsService.getCollectionsForDate(
@@ -134,11 +135,8 @@ export const installmentsController = {
         return sendError(reply, 'Date must be in YYYY-MM-DD format', 400);
       }
 
-      // For employees, auto-filter to their own assignments
-      const effectiveEmployeeId =
-        request.currentUser!.role === 'employee'
-          ? request.currentUser!.userId
-          : employeeId;
+      const { userId } = request.currentUser!;
+      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
 
       const result = await installmentsService.getCollectionsForDate(
         { shopId, shopIds: allShops ? shopIds : undefined },
@@ -169,11 +167,8 @@ export const installmentsController = {
       const dateTo = request.query.dateTo || today;
       const employeeId = request.query.employeeId;
 
-      // For employees, auto-filter to their own assignments
-      const effectiveEmployeeId =
-        request.currentUser!.role === 'employee'
-          ? request.currentUser!.userId
-          : employeeId;
+      const { userId } = request.currentUser!;
+      const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
 
       const result = await installmentsService.getCollectionsForDateRange(
         { shopId, shopIds: allShops ? shopIds : undefined },
@@ -430,99 +425,6 @@ export const installmentsController = {
     }
   },
 
-  async reschedule(
-    request: FastifyRequest<{
-      Params: { installmentId: string };
-      Body: {
-        newDate: string;
-        notes?: string;
-      };
-    }>,
-    reply: FastifyReply,
-  ) {
-    try {
-      const result = await installmentsService.reschedule(
-        request.params.installmentId,
-        request.body,
-        request.currentUser?.userId ?? null,
-      );
-      return sendSuccess(reply, result, 201);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to reschedule installment';
-      if (message === 'Installment not found') {
-        return sendError(reply, message, 404);
-      }
-      if (
-        message === 'Cannot reschedule a paid installment' ||
-        message === 'Installment has already been rescheduled'
-      ) {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
-    }
-  },
-
-  /**
-   * Preview whether a reschedule on the given installment can be safely
-   * undone, and what the consequence will be. Used by the UI to decide if
-   * the Undo button should be shown / enabled and what dialog text to
-   * display.
-   */
-  async previewUndoReschedule(
-    request: FastifyRequest<{ Params: { installmentId: string } }>,
-    reply: FastifyReply,
-  ) {
-    try {
-      const result = await installmentsService.previewUndoReschedule(
-        request.params.installmentId,
-      );
-      return sendSuccess(reply, result);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to preview undo';
-      return sendError(reply, message, 500);
-    }
-  },
-
-  /**
-   * Undo a reschedule. The installmentId is either:
-   *   • the reschedule-created sub-row (#N.k), or
-   *   • the source primary row whose remainder was redistributed.
-   * See `installmentsService.undoReschedule` for the full algorithm.
-   */
-  async undoReschedule(
-    request: FastifyRequest<{
-      Params: { installmentId: string };
-      Body: { reason: string };
-    }>,
-    reply: FastifyReply,
-  ) {
-    try {
-      const result = await installmentsService.undoReschedule(
-        request.params.installmentId,
-        request.body.reason,
-        request.currentUser?.userId ?? null,
-      );
-      return sendSuccess(reply, result);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to undo reschedule';
-      if (message === 'Installment not found') {
-        return sendError(reply, message, 404);
-      }
-      if (
-        message.startsWith('Cannot undo:') ||
-        message === 'No reschedule found to undo.' ||
-        message === 'Source installment not found' ||
-        message === 'Source installment not found.' ||
-        message === 'Source primary installment not found' ||
-        message === 'Latest redistribute event does not target this installment.' ||
-        message === 'Redistribution log has no targets.'
-      ) {
-        return sendError(reply, message, 400);
-      }
-      return sendError(reply, message, 500);
-    }
-  },
-
   async getRollLog(
     request: FastifyRequest<{ Params: { scheduleId: string } }>,
     reply: FastifyReply,
@@ -536,30 +438,11 @@ export const installmentsController = {
     }
   },
 
-  async runRollover(
-    request: FastifyRequest<{ Querystring: { date?: string; scheduleId?: string } }>,
-    reply: FastifyReply,
-  ) {
-    try {
-      const dateStr = request.query.date ?? new Date().toISOString().split('T')[0];
-      const result = await installmentsService.runRollover({
-        date: dateStr,
-        scheduleId: request.query.scheduleId,
-      });
-      return sendSuccess(reply, result);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to run rollover';
-      return sendError(reply, message, 500);
-    }
-  },
-
   async revertPayment(
     request: FastifyRequest<{
       Params: { paymentId: string };
       Body: {
         reason: string;
-        applyInterest?: { amount: number; notes?: string };
-        cascade?: boolean;
       };
     }>,
     reply: FastifyReply,
@@ -577,7 +460,7 @@ export const installmentsController = {
       if (message === 'Payment not found') {
         return sendError(reply, message, 404);
       }
-      if (message.startsWith('Cannot revert:')) {
+      if (message.endsWith('payment first.')) {
         return sendError(reply, message, 400);
       }
       return sendError(reply, message, 500);
@@ -589,8 +472,7 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const quote = await installmentsService.getSettlementQuote(request.params.scheduleId);
-      if (!quote) return sendError(reply, 'Schedule not found', 404);
+      const quote = await getSettlementQuote(prisma, request.params.scheduleId, { tenantId: request.tenant!.id });
       return sendSuccess(reply, quote);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to compute quote';
@@ -612,11 +494,12 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const result = await installmentsService.recordFinalSettlement(
-        request.params.scheduleId,
-        request.body,
-        request.currentUser?.userId ?? '',
-      );
+      const { paymentMode, paymentDate, ...rest } = request.body;
+      const result = await recordFinalSettlement(prisma, request.params.scheduleId, {
+        ...rest,
+        paymentMode: paymentMode as PaymentMode,
+        paymentDate: paymentDate ? new Date(paymentDate) : undefined,
+      }, { tenantId: request.tenant!.id, actorUserId: request.currentUser!.userId });
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to record settlement';
@@ -691,16 +574,11 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const result = await installmentsService.movePayment(
-        request.params.paymentId,
-        request.body.targetInstallmentId,
-        request.body.reason,
-        request.currentUser?.userId ?? '',
-        {
-          paymentDate: request.body.paymentDate,
-          applyInterestOnTarget: request.body.applyInterestOnTarget,
-        },
-      );
+      const { paymentDate, ...rest } = request.body;
+      const result = await movePayment(prisma, request.params.paymentId, {
+        ...rest,
+        paymentDate: paymentDate ? new Date(paymentDate) : undefined,
+      }, { tenantId: request.tenant!.id, actorUserId: request.currentUser!.userId });
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to move payment';

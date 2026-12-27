@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { shopScope } from '../../middleware/shop-scope.js';
 import { validate } from '../../middleware/validate.js';
 import { requirePermission } from '../../middleware/permissions.js';
+import { accountInView, chargeInView, emiInView, paymentInView } from './installments.access.js';
 import {
   recordPaymentSchema,
   finalSettlementSchema,
@@ -12,28 +13,10 @@ import {
   movePaymentSchema,
   correctPaymentSchema,
   penaltyPerDaySchema,
+  revertPaymentSchema,
 } from './installments.validation.js';
 
 export async function installmentRoutes(app: FastifyInstance) {
-  // Admin + Accountant with shop scope
-  const adminAccountantShopScoped = [
-    authenticate,
-    shopScope,
-  ];
-
-  // Admin + Accountant + Employee with shop scope (for collections and payments)
-  const collectionRoles = [
-    authenticate,
-    shopScope,
-  ];
-
-  // Admin + Accountant only (no shop scope needed for detail views by ID)
-
-  // Admin + Accountant + Employee (for schedule detail by ID)
-  const adminAccountantEmployee = [
-    authenticate,
-  ];
-
   // List schedules (admin, accountant — shop-scoped)
   app.get('/', { preHandler: [authenticate, shopScope, requirePermission('installments.list')] }, installmentsController.listSchedules as any);
 
@@ -60,61 +43,63 @@ export async function installmentRoutes(app: FastifyInstance) {
   app.get('/search', { preHandler: [authenticate, shopScope, requirePermission('installments.tab.search')] }, installmentsController.searchSchedules as any);
 
   // Get schedule detail (admin, accountant, employee)
-  app.get('/:scheduleId', { preHandler: [authenticate, requirePermission('installments.detail')] }, installmentsController.getScheduleDetail as any);
+  app.get('/:scheduleId', { preHandler: [authenticate, shopScope, requirePermission('installments.detail'), accountInView] }, installmentsController.getScheduleDetail as any);
 
   // Get timeline (admin, accountant)
-  app.get('/:scheduleId/timeline', { preHandler: [authenticate, requirePermission('installments.payment_timeline')] }, installmentsController.getTimeline as any);
+  app.get('/:scheduleId/timeline', { preHandler: [authenticate, shopScope, requirePermission('installments.payment_timeline'), accountInView] }, installmentsController.getTimeline as any);
 
   // What the collector may charge (late penalty) or give (early-payment
   // deduction) before recording a payment. Read-only.
   app.get(
     '/:installmentId/payment-preview',
-    { preHandler: [authenticate, shopScope, requirePermission('installments.record_payment')] },
+    { preHandler: [authenticate, shopScope, requirePermission('installments.record_payment'), emiInView] },
     installmentsController.getPaymentPreview as any,
   );
 
   // Change the ₹/day late-penalty rate on an existing sale.
   app.patch(
     '/schedules/:scheduleId/penalty-per-day',
-    { preHandler: [authenticate, shopScope, requirePermission('installments.interest.apply'), validate(penaltyPerDaySchema)] },
+    { preHandler: [authenticate, shopScope, requirePermission('installments.interest.apply'), accountInView, validate(penaltyPerDaySchema)] },
     installmentsController.updatePenaltyPerDay as any,
   );
 
   // Record payment (admin, accountant, employee — the main action)
   app.post('/:installmentId/pay', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.record_payment'), validate(recordPaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.record_payment'), emiInView, validate(recordPaymentSchema)],
   }, installmentsController.recordPayment as any);
 
   // Roll log (audit trail for a schedule — admin, accountant, employee)
-  app.get('/:scheduleId/roll-log', { preHandler: [authenticate, requirePermission('installments.payment_timeline')] }, installmentsController.getRollLog as any);
+  app.get('/:scheduleId/roll-log', { preHandler: [authenticate, shopScope, requirePermission('installments.payment_timeline'), accountInView] }, installmentsController.getRollLog as any);
 
   // Revert a payment (admin only)
   app.post('/payments/:paymentId/revert', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment')],
+    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(revertPaymentSchema)],
   }, installmentsController.revertPayment as any);
 
   // Move a mis-recorded payment to the correct installment (admin, accountant)
   app.post('/payments/:paymentId/move', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), validate(movePaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(movePaymentSchema)],
   }, installmentsController.movePayment as any);
 
   // Correct a payment recorded with the wrong (higher) amount (admin, accountant)
   app.post('/payments/:paymentId/correct', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), validate(correctPaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(correctPaymentSchema)],
   }, installmentsController.correctPayment as any);
 
   // ---- Final settlement (early closure) ----------------------------------
   app.get(
     '/schedules/:scheduleId/settlement-quote',
-    { preHandler: [...adminAccountantEmployee, requirePermission('installments.detail')] },
+    { preHandler: [authenticate, shopScope, requirePermission('installments.detail'), accountInView] },
     installmentsController.getSettlementQuote as any,
   );
   app.post(
     '/schedules/:scheduleId/final-settlement',
     {
       preHandler: [
-        ...collectionRoles,
+        authenticate,
+        shopScope,
         requirePermission('installments.final_settlement'),
+        accountInView,
         validate(finalSettlementSchema),
       ],
     },
@@ -124,15 +109,17 @@ export async function installmentRoutes(app: FastifyInstance) {
   // ---- Overdue interest accrual + apply / rollback -----------------------
   app.get(
     '/schedules/:scheduleId/interest-accrual',
-    { preHandler: [...adminAccountantEmployee, requirePermission('installments.detail')] },
+    { preHandler: [authenticate, shopScope, requirePermission('installments.detail'), accountInView] },
     installmentsController.getInterestAccrual as any,
   );
   app.post(
     '/:installmentId/apply-interest',
     {
       preHandler: [
-        ...collectionRoles,
+        authenticate,
+        shopScope,
         requirePermission('installments.interest.apply'),
+        emiInView,
         validate(applyInterestSchema),
       ],
     },
@@ -142,8 +129,10 @@ export async function installmentRoutes(app: FastifyInstance) {
     '/interest-applications/:applicationId/rollback',
     {
       preHandler: [
-        ...adminAccountantShopScoped,
+        authenticate,
+        shopScope,
         requirePermission('installments.interest.rollback'),
+        chargeInView,
         validate(rollbackInterestSchema),
       ],
     },
