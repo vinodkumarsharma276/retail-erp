@@ -88,10 +88,11 @@ As of 2026-12-27. The [feature index](features/README.md) is authoritative per f
 - **Owner to confirm** (chosen by the coordinator on 2026-12-27): a moved payment's extra goes to the
   oldest unpaid EMI; a customer who promised a later date leaves Today's Calls until then (ADR-0001
   amendment pending); the first EMI falls one month after the sale and the last absorbs rounding.
-- **Owner to decide**: how collectors get work (no assigning screen exists, so the built-in Employee
-  role sees no scheduled collections); whether `Small Appliances` stays a family; deleting the empty
-  Information Technology Software category.
-- 89 purchase invoices from the Home Appliances sheet wait in review because 143 lines name no brand.
+- **Owner to decide**: deleting the empty Information Technology Software category; a type for the LG
+  microwave oven still filed on `Small Appliances`, which is on only because of it and ten saved
+  import answers.
+- 89 purchase invoices from the Home Appliances sheet wait in review because 143 lines name no brand; the
+  owner is filling the brands in himself.
 - Default employee roles do not get Customer Searching; mobile audience is not a permission grant.
   (Tenant `vn` uses a custom **Collector** role with Customer Searching instead — see
   [settings](features/settings.md); shared defaults unchanged.)
@@ -233,6 +234,8 @@ Dates are when the change landed in a commit (or the edit date for uncommitted w
 
 | Date | Decision |
 |---|---|
+| 2026-12-27 | (Owner) A collector sees and acts on only the installment accounts assigned to them. The permission `installments.view_all_accounts` decides, never the role name; a new custom role with installment access is limited until it is given. Any query on installment data must honour `accountsInView` / `assignedTo`. |
+| 2026-12-27 | (Owner) Iron, Mixer Grinder and Water Purifier are top-level product types. |
 | 2026-12-27 | A record addressed by ID is reachable only from its own shop or All Shops (`requireInView`), and adding one needs a single shop. Customers are the exception: found and opened across shops, edited only by someone who has the customer's shop. |
 | 2026-12-27 | An EMI sale's `pendingAmount` is always 0; its balance is on its EMIs and `completedAt` says whether it is paid. Money for it is recorded only on the installment account. |
 | 2026-12-27 | A sign-in is a session: signing out, a password change or a reset ends its access tokens at once. Current role and permissions decide, never the old role label. A non-Owner can hand out only shops they have. |
