@@ -5,6 +5,10 @@ import { computeCustomerReliability } from './customers.reliability.js';
 import { mergeInstallmentSettings } from '../installments/installments.derivations.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+import { getCurrentUserPermissions } from '../../middleware/permissions.js';
+
+const isRestrictedViewer = async (request: FastifyRequest) =>
+  !(await getCurrentUserPermissions(request)).includes('sales.view_real');
 
 export const customersController = {
   async list(
@@ -68,7 +72,7 @@ export const customersController = {
     reply: FastifyReply,
   ) {
     try {
-      const customer = await customersService.getById(request.params.id);
+      const customer = await customersService.getById(request.params.id, await isRestrictedViewer(request));
       if (!customer) {
         return sendError(reply, 'Customer not found', 404);
       }
@@ -181,7 +185,7 @@ export const customersController = {
     reply: FastifyReply,
   ) {
     try {
-      const sales = await customersService.getSales(request.params.id);
+      const sales = await customersService.getSales(request.params.id, await isRestrictedViewer(request));
       if (sales === null) {
         return sendError(reply, 'Customer not found', 404);
       }

@@ -2,6 +2,7 @@ import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { accountSearchText } from '@retailerp/shared-utils';
 import { generateCustomerCode, lastCustomerCode } from '../../utils/id-generator.js';
+import { toPublicSales } from '../sales/sales.public-view.js';
 
 export const customersService = {
   /**
@@ -90,7 +91,8 @@ export const customersService = {
     return customers;
   },
 
-  async getById(id: string) {
+  /** `restrictedViewer`: no `sales.view_real`, so self-finance sales show as cash sales. */
+  async getById(id: string, restrictedViewer: boolean) {
     const customer = await prisma.customer.findUnique({
       where: { id },
       include: {
@@ -117,7 +119,8 @@ export const customersService = {
       },
     });
 
-    return customer;
+    if (!customer || !restrictedViewer) return customer;
+    return { ...customer, saleRecords: await toPublicSales(customer.saleRecords) };
   },
 
   async create(shopId: string, data: {
@@ -261,7 +264,7 @@ export const customersService = {
     return updated;
   },
 
-  async getSales(customerId: string) {
+  async getSales(customerId: string, restrictedViewer: boolean) {
     const customer = await prisma.customer.findUnique({
       where: { id: customerId },
     });
@@ -299,7 +302,7 @@ export const customersService = {
       orderBy: { saleDate: 'desc' },
     });
 
-    return sales;
+    return restrictedViewer ? toPublicSales(sales) : sales;
   },
 
   /**

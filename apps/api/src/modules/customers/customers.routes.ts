@@ -1,10 +1,24 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { customersController } from './customers.controller.js';
 import { authenticate } from '../../middleware/auth.js';
-import { requirePermission, requireAnyPermission } from '../../middleware/permissions.js';
+import { getCurrentUserPermissions, requirePermission, requireAnyPermission } from '../../middleware/permissions.js';
 import { shopScope } from '../../middleware/shop-scope.js';
 import { validate } from '../../middleware/validate.js';
+import { sendError } from '../../utils/response.js';
 import { createCustomerSchema, updateCustomerSchema } from './customers.validation.js';
+
+/**
+ * An installment summary gives away which "cash" sales are really EMI sales,
+ * so it is refused to anyone who sees sales only in the restricted view.
+ * Collectors, who have installment access and no sales access, keep it.
+ */
+async function refuseRestrictedSalesViewer(request: FastifyRequest, reply: FastifyReply) {
+  const perms = await getCurrentUserPermissions(request);
+  const seesSales = ['sales.list', 'sales.detail', 'sales.view_sanitized'].some((key) => perms.includes(key));
+  if (seesSales && !perms.includes('sales.view_real')) {
+    return sendError(reply, 'Missing permission: sales.view_real', 403);
+  }
+}
 
 export async function customerRoutes(app: FastifyInstance) {
 
@@ -15,7 +29,7 @@ export async function customerRoutes(app: FastifyInstance) {
   app.get('/search', { preHandler: [authenticate, requireAnyPermission('customers.list', 'customers.detail')] }, customersController.search as any);
 
   // Tenant-scoped installment reliability metrics.
-  app.get('/:id/reliability', { preHandler: [authenticate, requirePermission('installments.detail')] }, customersController.getReliability as any);
+  app.get('/:id/reliability', { preHandler: [authenticate, requirePermission('installments.detail'), refuseRestrictedSalesViewer] }, customersController.getReliability as any);
 
   // Create customer (admin, accountant, others — shop-scoped)
   app.post('/', {
@@ -33,11 +47,10 @@ export async function customerRoutes(app: FastifyInstance) {
   // Get customer's sales (admin, accountant only)
   app.get('/:id/sales', { preHandler: [authenticate, requirePermission('customers.view_purchase_history')] }, customersController.getSales as any);
 
-  // Installment reliability summary — any authenticated user can read to support
-  // the Sale-create banner when selecting an existing customer.
+  // Lifetime installment summary.
   app.get(
     '/:id/installment-history',
-    { preHandler: [authenticate, requireAnyPermission('installments.list', 'sales.create_self_finance')] },
+    { preHandler: [authenticate, requireAnyPermission('installments.list', 'sales.create_self_finance'), refuseRestrictedSalesViewer] },
     customersController.getInstallmentHistory as any,
   );
 }
