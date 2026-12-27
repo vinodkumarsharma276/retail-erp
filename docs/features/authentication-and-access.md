@@ -54,6 +54,10 @@ over client controls, comments, legacy role descriptions and planned mobile beha
   from `roleId` only and only while that role is active (`Role.isActive`); the legacy
   `users.role` label grants nothing. System roles cannot be switched off.
   Owner is a seeded permission template, not an unconditional route-check bypass.
+- Owner accounts and Owner-level permissions are protected on top of the permission checks: only an
+  Owner manages Owners, nobody else hands out an Owner-level permission they do not hold, and one
+  active Owner always remains ([settings rules](settings.md#business-rules-and-invariants),
+  [owner-protection.ts](../../apps/api/src/modules/roles/owner-protection.ts), 2026-12-27).
 - Sanitized-sale viewers (`sales.view_sanitized` without `sales.view_real`) lose installment
   and related sensitive routes/permissions through the shared rulebook. Field employees
   without sales access are not automatically treated as sanitized-sale viewers.
@@ -337,11 +341,18 @@ Still open, in suggested order:
 5. Login lockout and the permission caches are in memory, per process; fine for one API
    instance, revisit before running several.
 6. No MFA, account recovery or session-management (list/end my sessions) UI.
+7. Someone with `users.assign_to_shops` (Admins by default) can give themselves any shop in the
+   tenant. Owner accounts are protected; shop access is not limited to the caller's own shops.
+8. Moving an Owner to a custom role keeps their legacy `users.role` label `owner`. It grants no
+   permissions, but shop details and the platform console's owner reset still go by that label.
 
 The legacy `users.role` label still travels in the JWT and `/auth/me`; the Flutter shell uses it
 only to choose which modules to list (display, not access). Do not use it for authorization.
 
 ## Decisions and review checkpoint
+
+2026-12-27: Owner accounts protected from Admins on every user and role route; details and choices in
+[settings](settings.md#decisions-and-review-checkpoint).
 
 2026-11-15 (access review with the real `vn` accounts, owner-approved fixes):
 

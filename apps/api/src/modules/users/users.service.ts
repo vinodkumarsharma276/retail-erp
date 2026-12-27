@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import type { Prisma } from '@prisma/client';
 import { prisma, tenantStamped } from '../../config/database.js';
 import { tenantContext } from '../../config/tenant-context.js';
+import { loadStanding, removingAnOwner, requireAssignable, requireManageable } from '../roles/owner-protection.js';
 
 const SALT_ROUNDS = 10;
 
@@ -94,7 +95,7 @@ export const usersService = {
     return user;
   },
 
-  async create(data: {
+  async create(actorId: string, data: {
     username: string;
     password: string;
     fullName: string;
@@ -120,10 +121,14 @@ export const usersService = {
       throw new Error('No tenant in context');
     }
     // Grants come from the tenant's role row; the legacy enum alone grants nothing.
-    const role = await prisma.role.findFirst({ where: { code: data.role }, select: { id: true } });
+    const role = await prisma.role.findFirst({
+      where: { code: data.role },
+      select: { id: true, code: true, rolePermissions: { select: { permission: { select: { key: true } } } } },
+    });
     if (!role) {
       throw new Error(`Role ${data.role} not found`);
     }
+    requireAssignable(await loadStanding(actorId), role, role.rolePermissions.map((rp) => rp.permission.key));
 
     const user = await prisma.user.create({
       data: {
@@ -169,6 +174,7 @@ export const usersService = {
   },
 
   async update(
+    actorId: string,
     id: string,
     data: {
       fullName?: string;
@@ -182,8 +188,9 @@ export const usersService = {
     if (!existing) {
       return null;
     }
+    const { target } = await requireManageable(actorId, id);
 
-    const updated = await prisma.user.update({
+    const save = (db: Prisma.TransactionClient) => db.user.update({
       where: { id },
       data: {
         fullName: data.fullName,
@@ -214,6 +221,9 @@ export const usersService = {
       },
     });
 
+    const updated =
+      data.isActive === false && target.isOwner && target.isActive ? await removingAnOwner(id, save) : await save(prisma);
+
     if (data.isActive === false) {
       await prisma.refreshToken.updateMany({
         where: { userId: id, revokedAt: null },
@@ -224,13 +234,14 @@ export const usersService = {
     return updated;
   },
 
-  async softDelete(id: string) {
+  async softDelete(actorId: string, id: string) {
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) {
       return null;
     }
+    const { target } = await requireManageable(actorId, id);
 
-    const updated = await prisma.user.update({
+    const switchOff = (db: Prisma.TransactionClient) => db.user.update({
       where: { id },
       data: { isActive: false },
       select: {
@@ -241,6 +252,8 @@ export const usersService = {
       },
     });
 
+    const updated = target.isOwner && target.isActive ? await removingAnOwner(id, switchOff) : await switchOff(prisma);
+
     // Revoke all refresh tokens when user is deactivated
     await prisma.refreshToken.updateMany({
       where: { userId: id, revokedAt: null },
@@ -250,11 +263,12 @@ export const usersService = {
     return updated;
   },
 
-  async assignShops(userId: string, shopIds: string[]) {
+  async assignShops(actorId: string, userId: string, shopIds: string[]) {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (!existing) {
       return null;
     }
+    await requireManageable(actorId, userId);
 
     // Remove all existing shop assignments
     await prisma.userShop.deleteMany({

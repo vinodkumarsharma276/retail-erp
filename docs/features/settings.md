@@ -52,6 +52,16 @@ authority; a visible control or permission-catalog entry is not proof of API sup
   Cloning copies grants into a new non-system role. Saving role permissions replaces the set.
   Per-user overrides replace all grants/denies; omitted keys revert to inheritance.
   A key in both arrays is rejected; unknown catalog keys are ignored.
+- **Owner accounts** (2026-12-27): only an Owner can make someone an Owner or change an Owner's
+  account, by any route here (role, password reset, details, on/off, shops, exceptions), and only
+  an Owner can change the Owner role. Others are refused with 403. The last active Owner cannot be
+  given another role or switched off (409), even by an Owner.
+- **Owner-level permissions** (what the default Admin is deliberately not given:
+  `OWNER_LEVEL_PERMISSIONS` in [permissions.ts](../../packages/shared-types/src/permissions.ts)) can be
+  handed out only by an Owner or by someone who already holds that permission. This covers assigning
+  or cloning a role, adding to a role, switching a role back on, creating a user, allowing an
+  exception and lifting a block. Resetting the password of someone who holds one the caller lacks is
+  refused too. Keeping what a role or person already has is always allowed.
 - Password reset accepts an override of at least eight characters or generates a password,
   returns the new plaintext once in the response and revokes refresh tokens. User
   deactivation (`DELETE /users/:id` or `PUT /users/:id` with `isActive: false`) also revokes
@@ -118,11 +128,11 @@ Controllers generally return `{ success, data }`; `/users` list is paginated.
 | `/categories` POST; `/categories/:id` PUT / DELETE | `categories.create` / `categories.edit` / `categories.delete`. |
 | `/categories/:id/attributes` GET / POST | Authentication only / `categories.edit_attributes`. |
 | `/categories/:id/attributes/:attrId` PUT / DELETE | `categories.edit_attributes`. |
-| `/roles/permissions/catalog` GET | Either `roles.list` or `users.list`; grouped catalog. |
-| `/roles` GET / POST; `/roles/:id` GET / PUT / DELETE | `roles.list` / `roles.create`; then `roles.list` / `roles.edit_permissions` / `roles.delete`. |
-| `/roles/:id/permissions` PUT; `/roles/:id/clone` POST | `roles.edit_permissions`, `{ permissions }`; `roles.create`, `{ code, name }`. |
-| `/roles/users` GET | `users.list`; includes role, shops, active/mobile state, last login and known-seed-password indicator. |
-| `/roles/users/:userId/role` PUT | `users.change_role`; `{ roleId: UUID or null }`. |
+| `/roles/permissions/catalog` GET | Either `roles.list` or `users.list`; grouped catalog, each permission with `canGrant` for this caller. |
+| `/roles` GET / POST; `/roles/:id` GET / PUT / DELETE | `roles.list` / `roles.create`; then `roles.list` / `roles.edit_permissions` / `roles.delete`. The list adds `access { edit, handOut }` for this caller. |
+| `/roles/:id/permissions` PUT; `/roles/:id/clone` POST | `roles.edit_permissions`, `{ permissions }` (400 when the list is missing; it used to mean every permission); `roles.create`, `{ code, name }`. |
+| `/roles/users` GET | `users.list`; includes role, shops, active/mobile state, last login, `access { manage, changeRole, resetPassword }` for this caller, and the known seed password only when the caller could reset it. |
+| `/roles/users/:userId/role` PUT | `users.change_role`; `{ roleId: UUID or null }` (400 when left out). |
 | `/roles/users/:userId/reset-password` POST | `users.reset_password`; optional `{ password }` (8+ characters); returns `{ newPassword }`. |
 | `/roles/users/:userId/permissions` GET / PUT | `users.edit_permissions`; baseline/grants/denies/raw effective set; PUT `{ grants, denies }`. |
 | `/users` GET / POST; `/users/:id` GET / PUT / DELETE | `users.list` / `users.create`; then `users.list` / `users.edit` / `users.deactivate`. DELETE deactivates; PUT `isActive: false` also ends sessions; PUT refuses `role`. |
@@ -136,7 +146,7 @@ letters/digits/underscores (100), labels 200. Category slugs use lowercase hyphe
 segments; HSN length is at most eight. Attribute names use lowercase underscores.
 JSON options/rules/dependencies are permissive `z.any()`, not deeply schema-certified.
 
-User creation takes username (3–100), password (minimum six), name, optional email,
+User creation takes username (3–100), password (minimum eight), name, optional email,
 phone, legacy role (`admin`, `accountant`, `others`, `employee`), mobile-only flag and
 nonempty shop IDs; it does not accept `owner` or directly bind `roleId`.
 Shop update supports name, GST/PAN, address/city/state/pincode, phone/email,
@@ -154,8 +164,10 @@ the top level.
 
 Roles has search, group expansion, granted-only filtering and unsaved draft state.
 Users has role selectors, shop-access and override dialogs and password reveal/reset
-dialogs. Known default-password reveal is hidden unless the viewer can reset passwords;
-the `/roles/users` service itself calculates and returns the indicator under `users.list`.
+dialogs. The API sends the known default password only to someone who could reset it.
+Controls the API would refuse are disabled from its `access` / `canGrant` answers, with the reason
+as a tooltip: Owner rows and the Owner role for non-Owners, the role of the only active Owner,
+roles that carry Owner-level permissions, and those permissions in the role and exception editors.
 Neither arbitrary password hashes nor arbitrary current passwords are returned.
 
 Some panels use a broad “any write permission” fieldset, so individual actions can remain
@@ -198,6 +210,8 @@ Personal notification preferences are not delivery setup; see [notifications](no
   [service](../../apps/api/src/modules/categories/categories.service.ts),
   [validation](../../apps/api/src/modules/categories/categories.validation.ts);
   [lookups](../../apps/api/src/modules/lookup/lookup.routes.ts).
+- Owner protection (roles and users): [owner-protection.ts](../../apps/api/src/modules/roles/owner-protection.ts),
+  [tests](../../apps/api/tests/integration/owner-protection.test.ts).
 - Roles: [routes](../../apps/api/src/modules/roles/roles.routes.ts),
   [controller](../../apps/api/src/modules/roles/roles.controller.ts),
   [service](../../apps/api/src/modules/roles/roles.service.ts).
@@ -214,7 +228,12 @@ Personal notification preferences are not delivery setup; see [notifications](no
 
 ## Verification and acceptance
 
-Source inspection only; no runtime, test suite, install or application change performed.
+2026-12-27 (Owner protection): `owner-protection.test.ts` OP1–OP8 (7 of 8 failed before the fix;
+OP3, ordinary Admin work, passed before and after); full API suite 507 tests passed; `npx turbo
+typecheck` clean. Roles & Users was driven in a browser against a private seeded database as an
+Admin, an Admin trusted with roles and exceptions, and the only active Owner.
+
+The rest of this document is source inspection only.
 Existing related tests: [category normalization unit tests](../../apps/api/tests/unit/category-duplicates.test.ts),
 [category integration tests](../../apps/api/tests/integration/category-duplicates.test.ts),
 [access rules](../../apps/api/tests/unit/access-rules.test.ts) and
@@ -250,6 +269,19 @@ Capacity enforcement, shop creation, a full user lifecycle UI and fine-grained b
 are not supplied by these Settings tabs.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (Owner accounts; the owner approved the fix and left the details to us): before this, an
+Admin could give themselves the Owner role or reset an Owner's password, because the routes checked
+only `users.change_role` / `users.reset_password`. Choices made, safest first:
+
+- "Owner" is whoever holds the `owner` role now, read from the database in one helper, never the
+  token or the legacy `users.role` label.
+- The rule is about Owner-level permissions, not every permission the caller lacks, so an Admin can
+  still assign any default role. If an Owner adds such a permission to, say, Accountant, an Admin
+  without it can no longer assign Accountant or reset those people's passwords.
+- An Owner may change or demote another Owner, but one active Owner always remains; the Owner role's
+  row is locked so two Owners removing each other at once cannot leave none.
+- Scripts and the platform console are not covered: they are run by the operator.
 
 2026-11-15 ([authentication and access](authentication-and-access.md#decisions-and-review-checkpoint)):
 switched-off roles grant nothing and system roles cannot be switched off; role updates accept

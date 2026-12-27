@@ -2,6 +2,22 @@ import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { invalidatePermissionCache, loadPermissionsForRole } from '../../middleware/permissions.js';
 import { PERMISSION_GROUPS } from '@retailerp/shared-types';
+import {
+  AccountRuleError,
+  canAssignRole,
+  canHandOut,
+  canManage,
+  canSetPassword,
+  countActiveOwners,
+  isOwnerRole,
+  loadStanding,
+  removingAnOwner,
+  requireAssignable,
+  requireHandOut,
+  requireManageable,
+  standingOf,
+  standingSelect,
+} from './owner-protection.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 
@@ -34,12 +50,22 @@ function generatePassword(): string {
   return `${a}-${b}-${n}`;
 }
 
+const withKeys = { rolePermissions: { select: { permission: { select: { key: true } } } } } as const;
+const keysOf = (role: { rolePermissions: { permission: { key: string } }[] }) =>
+  role.rolePermissions.map((rp) => rp.permission.key);
+
 export const rolesService = {
-  async listGroups() {
-    return PERMISSION_GROUPS;
+  /** The permission catalog, marking what this person may give to others. */
+  async listGroups(actorId: string) {
+    const actor = await loadStanding(actorId);
+    return PERMISSION_GROUPS.map((g) => ({
+      ...g,
+      permissions: g.permissions.map((p) => ({ ...p, canGrant: canHandOut(actor, [p.key]) })),
+    }));
   },
 
-  async listRoles() {
+  async listRoles(actorId: string) {
+    const actor = await loadStanding(actorId);
     const roles = await prisma.role.findMany({
       orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
       include: {
@@ -55,7 +81,8 @@ export const rolesService = {
       isSystem: r.isSystem,
       isActive: r.isActive,
       userCount: r._count.users,
-      permissions: r.rolePermissions.map((rp) => rp.permission.key),
+      permissions: keysOf(r),
+      access: { edit: actor.isOwner || !isOwnerRole(r), handOut: canAssignRole(actor, r, keysOf(r)) },
     }));
   },
 
@@ -89,9 +116,13 @@ export const rolesService = {
     });
   },
 
-  async updateRole(id: string, input: { name?: string; description?: string; isActive?: boolean }) {
-    const role = await prisma.role.findUnique({ where: { id } });
+  async updateRole(actorId: string, id: string, input: { name?: string; description?: string; isActive?: boolean }) {
+    const role = await prisma.role.findUnique({ where: { id }, include: withKeys });
     if (!role) throw new Error('Role not found');
+    const actor = await loadStanding(actorId);
+    if (isOwnerRole(role) && !actor.isOwner) throw new AccountRuleError('Only an Owner can change the Owner role');
+    // Switching a role back on gives its permissions to everyone who holds it.
+    if (input.isActive && !role.isActive) requireHandOut(actor, keysOf(role));
     // Switching a system role off would lock its holders out (Owner included).
     if (role.isSystem && input.isActive === false) throw new Error('System roles cannot be switched off');
     const updated = await prisma.role.update({
@@ -114,11 +145,17 @@ export const rolesService = {
     invalidatePermissionCache({ roleId: id });
   },
 
-  async setRolePermissions(roleId: string, permissionKeys: string[]) {
+  async setRolePermissions(actorId: string, roleId: string, permissionKeys: string[]) {
+    const role = await prisma.role.findUnique({ where: { id: roleId }, include: withKeys });
+    if (!role) throw new AccountRuleError('Role not found', 404);
+    const actor = await loadStanding(actorId);
+    if (isOwnerRole(role) && !actor.isOwner) throw new AccountRuleError('Only an Owner can change the Owner role');
     const perms = await prisma.permission.findMany({
       where: { key: { in: permissionKeys } },
       select: { id: true, key: true },
     });
+    const had = new Set(keysOf(role));
+    requireHandOut(actor, perms.map((p) => p.key).filter((k) => !had.has(k)));
 
     await prisma.$transaction([
       prisma.rolePermission.deleteMany({ where: { roleId } }),
@@ -131,12 +168,13 @@ export const rolesService = {
     return perms.map((p) => p.key);
   },
 
-  async cloneRole(sourceRoleId: string, newCode: string, newName: string) {
+  async cloneRole(actorId: string, sourceRoleId: string, newCode: string, newName: string) {
     const source = await prisma.role.findUnique({
       where: { id: sourceRoleId },
-      include: { rolePermissions: true },
+      include: { rolePermissions: { include: { permission: { select: { key: true } } } } },
     });
-    if (!source) throw new Error('Source role not found');
+    if (!source) throw new AccountRuleError('Source role not found', 404);
+    requireHandOut(await loadStanding(actorId), keysOf(source));
 
     return prisma.$transaction(async (tx) => {
       const newRole = await tx.role.create({
@@ -161,10 +199,13 @@ export const rolesService = {
     });
   },
 
-  async listUsers() {
+  /** `canResetPasswords`: the caller holds `users.reset_password`. */
+  async listUsers(actorId: string, canResetPasswords: boolean) {
+    const [actor, activeOwners] = await Promise.all([loadStanding(actorId), countActiveOwners(prisma)]);
     const users = await prisma.user.findMany({
       orderBy: [{ role: 'asc' }, { username: 'asc' }],
       select: {
+        ...standingSelect,
         id: true,
         username: true,
         passwordHash: true,
@@ -173,10 +214,9 @@ export const rolesService = {
         phone: true,
         role: true,
         roleId: true,
-        isActive: true,
         isMobileOnly: true,
         lastLoginAt: true,
-        customRole: { select: { id: true, code: true, name: true } },
+        customRole: { select: { ...standingSelect.customRole.select, id: true, name: true } },
         userShops: {
           orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
           select: {
@@ -187,42 +227,62 @@ export const rolesService = {
       },
     });
 
-    // Detect users still on the seeded default password so the Owner can see it.
+    // Someone still on the seeded default password is pointed out, but only to
+    // a person who could set that password anyway: it is a way into the account.
     return Promise.all(
       users.map(async (u) => {
-        const stillDefault = await isSeedDefaultPassword(u.passwordHash);
-        const { passwordHash, ...rest } = u;
+        const { passwordHash, permissionOverrides: _overrides, customRole, ...rest } = u;
+        const target = standingOf(u);
+        const manage = canManage(actor, target);
+        const resetPassword = canSetPassword(actor, target);
+        const showPassword = canResetPasswords && resetPassword && (await isSeedDefaultPassword(passwordHash));
         return {
           ...rest,
-          knownPassword: stillDefault ? SEED_DEFAULT_PASSWORD : null,
+          customRole: customRole && { id: customRole.id, code: customRole.code, name: customRole.name },
+          knownPassword: showPassword ? SEED_DEFAULT_PASSWORD : null,
+          access: {
+            manage,
+            changeRole: manage && !(target.isOwner && target.isActive && activeOwners === 1),
+            resetPassword,
+          },
         };
       }),
     );
   },
 
-  async assignUserRole(userId: string, roleId: string | null) {
+  async assignUserRole(actorId: string, userId: string, roleId: string | null) {
+    const { actor, target } = await requireManageable(actorId, userId);
+    let staysOwner = false;
     let legacyRole: 'owner' | 'admin' | 'accountant' | 'others' | 'employee' | undefined;
     if (roleId) {
-      const role = await prisma.role.findUnique({ where: { id: roleId } });
+      const role = await prisma.role.findUnique({ where: { id: roleId }, include: withKeys });
       if (!role) throw new Error('Role not found');
+      requireAssignable(actor, role, keysOf(role));
+      staysOwner = isOwnerRole(role);
       // Mirror the legacy enum when the assigned role is one of the system roles.
       if (['owner', 'admin', 'accountant', 'others', 'employee'].includes(role.code)) {
         legacyRole = role.code as typeof legacyRole;
       }
     }
-    const updated = await prisma.user.update({
+    const save = (db: Prisma.TransactionClient) => db.user.update({
       where: { id: userId },
       data: {
         roleId,
         ...(legacyRole ? { role: legacyRole } : {}),
       },
     });
+    const updated =
+      target.isOwner && target.isActive && !staysOwner ? await removingAnOwner(userId, save) : await save(prisma);
     // The user's effective permissions just changed — drop their cached set.
     invalidatePermissionCache({ userId });
     return updated;
   },
 
-  async resetPassword(userId: string, newPasswordOverride?: string) {
+  async resetPassword(actorId: string, userId: string, newPasswordOverride?: string) {
+    const { actor, target } = await requireManageable(actorId, userId);
+    if (!canSetPassword(actor, target)) {
+      throw new AccountRuleError('Only an Owner can reset this password: the account has access you do not have');
+    }
     if (newPasswordOverride !== undefined && newPasswordOverride.length < 8) {
       throw new Error('Password must be at least 8 characters');
     }
@@ -302,10 +362,18 @@ export const rolesService = {
     denies: string[],
     actorId: string,
   ) {
+    const { actor, target } = await requireManageable(actorId, userId);
     const conflict = grants.find((k) => denies.includes(k));
     if (conflict) {
       throw new Error(`Permission '${conflict}' cannot be both granted and denied`);
     }
+
+    // Lifting a block gives access just as allowing something does, so compare
+    // what they would end up with against what they have now.
+    requireHandOut(
+      actor,
+      new Set([...target.ownerLevelFromRole, ...grants].filter((k) => !denies.includes(k) && !target.ownerLevel.has(k))),
+    );
 
     // Resolve keys → ids; ignore unknown keys (catalog can drift between
     // releases). The unique constraint is (userId, permissionId) so we

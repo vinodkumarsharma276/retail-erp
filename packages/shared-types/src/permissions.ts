@@ -294,6 +294,9 @@ export const ALL_PERMISSION_KEYS: string[] = ALL_PERMISSIONS.map((p) => p.key);
 // change at runtime via the Settings UI.
 // ---------------------------------------------------------------------------
 
+/** The role that owns the business. Only its holders can manage other Owners. */
+export const OWNER_ROLE_CODE = 'owner';
+
 export const ROLE_OWNER_PERMISSIONS = ALL_PERMISSION_KEYS;
 
 export const ROLE_ADMIN_PERMISSIONS: string[] = ALL_PERMISSION_KEYS.filter((k) => {
@@ -317,6 +320,15 @@ export const ROLE_ADMIN_PERMISSIONS: string[] = ALL_PERMISSION_KEYS.filter((k) =
   if (k === 'distributors.clear_payments') return false;
   return true;
 });
+
+/**
+ * What the default Admin is deliberately not given. Only an Owner, or someone
+ * who already holds the permission, can hand one of these out.
+ * `sales.view_sanitized` is left out because it narrows what a user sees.
+ */
+export const OWNER_LEVEL_PERMISSIONS: string[] = ALL_PERMISSION_KEYS.filter(
+  (k) => k !== 'sales.view_sanitized' && !ROLE_ADMIN_PERMISSIONS.includes(k),
+);
 
 export const ROLE_ACCOUNTANT_PERMISSIONS: string[] = [
   // Navigation
