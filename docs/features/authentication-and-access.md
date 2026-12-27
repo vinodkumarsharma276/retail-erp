@@ -41,12 +41,19 @@ over client controls, comments, legacy role descriptions and planned mobile beha
   differs from the resolved tenant gets 403. Platform authentication symmetrically requires
   `scope: 'platform'` and a platform user ID. Both kinds share one signing secret, so these
   claim checks are what keeps them apart.
-- Every authenticated tenant request re-reads the user's `isActive` flag (one primary-key
-  lookup); a switched-off user gets 401 at once, whatever the access token's expiry.
+- Every authenticated tenant request re-reads the user (one lookup): a switched-off user gets 401
+  at once, whatever the access token's expiry, and the role label and mobile-only flag come from
+  the row, not the token.
+- **Sessions** (2026-12-27): each sign-in has a `session_id`, kept on its refresh tokens across
+  rotations and named in its access tokens as `sid`. A token whose session has no live refresh
+  token gets 401, so anything that revokes refresh tokens (sign-out, password change or reset,
+  switching off, scripts) also ends the access tokens already issued. Rotation swaps the tokens in
+  one transaction, so requests under way are not cut off. Tokens issued before this have no `sid`
+  and run out within an hour. Platform sessions work the same way.
 - Refresh credentials are opaque UUIDs, SHA-256 hashed in storage, valid for seven days,
-  tenant-bound, and rotated by revoking the old credential before storing a replacement.
-  A switched-off user's refresh credentials never refresh. Logout revokes the submitted
-  refresh token. Password change/reset and every in-app deactivation (`DELETE /users/:id`,
+  tenant-bound, and rotated by revoking the old credential and storing a replacement together.
+  A switched-off user's refresh credentials never refresh. Logout ends the session named by the
+  access token, and the submitted refresh token if any. Password change/reset and every in-app deactivation (`DELETE /users/:id`,
   `PUT /users/:id` with `isActive: false`, `--deactivate-unlisted`) revoke refresh credentials;
   reactivating does not revive them, so the person signs in again.
 - Usable access is `(role grants ∪ user grants) − user denies`, then disabled-feature
@@ -177,9 +184,9 @@ Prefix `/api/v1/auth`; normal responses use `{ success: true, data }`, errors
 | GET `/me` | Authentication; current DB user, assigned shops, tenant, feature snapshot, usable permissions and preferences. |
 | GET `/preferences` | Authentication; current user's preferences JSON or `{}`. |
 | PUT `/preferences` | Authentication; shallow-merges the submitted object into existing preferences; no strict preference-key/value schema here. |
-| POST `/logout` | Authentication plus nonempty `refreshToken`; revokes that refresh credential. |
-| PUT `/change-password` | Authentication; current password nonempty, new password 8–200 characters and different from the current one. Wrong current password returns 400. Revokes all refresh tokens. |
-| POST `/switch-shop` | Authentication and UUID `shopId`; controller additionally checks usable `shop.switch` and tenant membership; returns replacement access token and shop. |
+| POST `/logout` | Authentication; optional `refreshToken`. Ends this session at once. |
+| PUT `/change-password` | Authentication; current password nonempty, new password 8–200 characters and different from the current one. Wrong current password returns 400. Ends every session, this one included. |
+| POST `/switch-shop` | Authentication and UUID `shopId`; controller additionally checks usable `shop.switch` and an assignment to that active shop; returns replacement access token and shop. |
 
 Role grants and user overrides use `Role`, `Permission`, `RolePermission`, `UserPermission`;
 membership uses `UserShop`. The role enum remains for legacy behavior but `roleId` drives
@@ -329,27 +336,27 @@ role edits, the four-character reset minimum.
 
 Still open, in suggested order:
 
-1. Password change/reset and logout end refresh sessions but not already-issued access tokens
-   (valid up to one hour). Only deactivation is immediate. A per-user "tokens issued before"
-   timestamp would close this if needed.
-2. `POST /auth/switch-shop` checks the assignment but not that the shop is active; shop-scoped
-   routes still refuse an inactive shop, so no data leaks, but the token is minted.
-3. `PUT /users/:id/assign-shops` does not validate that each shop belongs to the tenant and is
-   active, and replaces assignments without one transaction ([settings](settings.md)).
-4. Platform authentication does not re-read `PlatformUser.isActive` per request
-   ([platform administration](platform-administration.md)).
-5. Login lockout and the permission caches are in memory, per process; fine for one API
+1. Login lockout and the permission caches are in memory, per process; fine for one API
    instance, revisit before running several.
-6. No MFA, account recovery or session-management (list/end my sessions) UI.
-7. Someone with `users.assign_to_shops` (Admins by default) can give themselves any shop in the
-   tenant. Owner accounts are protected; shop access is not limited to the caller's own shops.
-8. Moving an Owner to a custom role keeps their legacy `users.role` label `owner`. It grants no
-   permissions, but shop details and the platform console's owner reset still go by that label.
+2. No MFA, account recovery or session-management (list/end my sessions) UI.
+3. A newly onboarded business's owner gets no role row, so has no permissions until one is
+   assigned ([platform administration](platform-administration.md#known-gaps-and-next-work)).
+4. People moved to a custom role before 2026-12-27 keep their old `users.role` label until their
+   role is next changed. Settings, shops, bank feeds and the platform reset no longer read it.
 
 The legacy `users.role` label still travels in the JWT and `/auth/me`; the Flutter shell uses it
 only to choose which modules to list (display, not access). Do not use it for authorization.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (sessions): signing out, or changing or resetting a password, now ends access at once
+instead of leaving issued tokens usable for up to an hour. Before this the web's sign-out was also
+refused (400, no refresh token sent), so it never ended the session. An inactive shop is no longer
+offered by `/auth/me` or given a token. Migration `20261227160000_track_sign_in_sessions` adds a
+nullable column to both refresh-token tables; nobody is signed out by it. Covered by A12–A14 in
+[accounts-and-login.test.ts](../../apps/api/tests/integration/accounts-and-login.test.ts) and OP15–OP16
+in [owner-protection.test.ts](../../apps/api/tests/integration/owner-protection.test.ts).
+Users, shops and old role names: [settings](settings.md#decisions-and-review-checkpoint).
 
 2026-12-27: Owner accounts protected from Admins on every user and role route; details and choices in
 [settings](settings.md#decisions-and-review-checkpoint).

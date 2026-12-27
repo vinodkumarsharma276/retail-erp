@@ -25,8 +25,8 @@ and successful create responses do not prove a new tenant can perform authorized
   separate from tenant `User` / `RefreshToken`. Login checks active platform user and bcrypt.
   JWTs carry `scope: 'platform'`; platform middleware explicitly rejects tenant tokens.
 - Refresh credentials are UUIDs stored as SHA-256 hashes, expire after seven days and rotate.
-  Access JWT expiry follows the controller/configured JWT settings; logout revokes the
-  refresh credential, not an issued access JWT.
+  Access JWT expiry follows the controller/configured JWT settings; logout ends the whole
+  session, issued access JWTs included.
 - Tenant onboarding resolves a plan and checks slug uniqueness, then transactionally
   creates tenant, owner, optional initial shop/primary assignment and platform audit row.
   Trial expiry supplied means status `trial`, otherwise `active`.
@@ -46,8 +46,10 @@ and successful create responses do not prove a new tenant can perform authorized
 - New plans seed every known feature disabled. Plan prices are nonnegative numeric inputs
   persisted as monetary fields; changing a price is not charging, invoicing or payment
   collection.
-- Owner reset selects the oldest active user with legacy role `owner`, hashes a generated
-  temporary password, revokes that user's refresh tokens, audits the action and returns
+- Owner reset selects the oldest active user who holds the Owner role now; only when there is
+  none, the oldest one labelled `owner` who was never given a role row (how onboarding leaves
+  a new owner). It hashes a generated
+  temporary password, ends that user's sessions, audits the action and returns
   `{ username, temporaryPassword }`. No forced-first-login change flow is established.
 
 ## Access, tenancy, and shop scope
@@ -218,8 +220,8 @@ Capacity limits, trial-expiry automation, billing/payment collection, DNS/custom
 activation, platform-user management, granular platform authorization and an audit viewer
 are not supplied by these routes.
 
-Refresh and per-request platform middleware do not reload active-account state on every
-request; do not claim instant platform-user deactivation or full session revocation.
+Since 2026-12-27 a switched-off platform admin is refused on the next request and cannot
+refresh, and signing out ends that session's access token at once.
 Tenant/plan audit writes outside onboarding are not all part of the same transaction as
 their business mutation. Error recovery and audit atomicity require runtime verification.
 

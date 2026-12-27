@@ -19,8 +19,8 @@ and the other way round.
 
 | Tenant | Local address | Live address (when hosted) | Plan | Shops | Users |
 |---|---|---|---|---|---|
-| **Vinod Electronics** | http://localhost:5180 (or http://vn.localhost:5180) | vn.retailerp.com | Enterprise — every module | 4 | 19 real staff (no test logins) |
-| **Star Electronics** | http://star.localhost:5180 | star.retailerp.com | Standard — no Bank Statements, OCR, mobile app, push notifications, sale approvals or year-on-year reports | 2 | 9 |
+| **Vinod Electronics** | http://localhost:5180 (or http://vn.localhost:5180) | vn.retailerpai.com | Enterprise — every module | 4 | 19 real staff (no test logins) |
+| **Star Electronics** | http://star.localhost:5180 | star.retailerpai.com | Standard — no Bank Statements, OCR, mobile app, push notifications, sale approvals or year-on-year reports | 2 | 9 |
 
 If the database is re-seeded, passwords go back to the seed default
 `RetailERP@2026`. To set every account still on a seed default password to `1234` again
