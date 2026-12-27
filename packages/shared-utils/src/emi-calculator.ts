@@ -12,11 +12,12 @@ import type { EMICalculationInput, EMICalculationResult } from '@retailerp/share
 export function calculateEMI(input: EMICalculationInput): EMICalculationResult {
   const { sellingPrice, downPayment, interestRate, fileCharge, numInstallments, startDate } = input;
 
-  const principal = round2(sellingPrice - downPayment);
-  const totalInterest = round2(principal * (interestRate / 100) * numInstallments);
-  const totalPayable = round2(principal + totalInterest + fileCharge);
+  const toPaise = (value: number) => Math.round(value * 100) / 100;
+  const principal = toPaise(sellingPrice - downPayment);
+  const totalInterest = toPaise(principal * (interestRate / 100) * numInstallments);
+  const totalPayable = toPaise(principal + totalInterest + fileCharge);
 
-  const lastFor = (emi: number) => round2(totalPayable - emi * (numInstallments - 1));
+  const lastFor = (emi: number) => toPaise(totalPayable - emi * (numInstallments - 1));
   let emiAmount = Math.round(totalPayable / numInstallments);
   // A few rupees over many months: rounding up would leave nothing for the last EMI.
   if (lastFor(emiAmount) <= 0) emiAmount = Math.floor((totalPayable / numInstallments) * 100) / 100;
