@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { formatINR } from '@retailerp/shared-utils';
 import { applySupplierAdvances, lockBill, lockSuppliers } from '../distributors/supplier-advances.js';
 import { catalogService } from '../catalog/catalog.service.js';
+import { missingRequiredAttribute } from '../products/required-attributes.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -334,13 +335,9 @@ export const purchasesService = {
     // Validate dynamic attributes for each item
     for (const item of data.items) {
       const category = categoryMap.get(item.categoryId)!;
-      const dynamicAttributes = item.dynamicAttributes ?? {};
-      const requiredAttrs = category.attributes.filter((a) => a.isRequired);
-      for (const attr of requiredAttrs) {
-        const value = dynamicAttributes[attr.attributeName];
-        if (value === undefined || value === null || value === '') {
-          throw new Error(`Required attribute "${attr.attributeLabel}" is missing for item "${item.brand} ${item.modelNumber}"`);
-        }
+      const missing = missingRequiredAttribute(category.attributes, item.dynamicAttributes);
+      if (missing) {
+        throw new Error(`Required attribute "${missing}" is missing for item "${item.brand} ${item.modelNumber}"`);
       }
     }
 
@@ -560,12 +557,9 @@ export const purchasesService = {
 
     for (const item of data.items) {
       const category = categoryMap.get(item.categoryId)!;
-      const dynamicAttributes = item.dynamicAttributes ?? {};
-      for (const attr of category.attributes.filter((a) => a.isRequired)) {
-        const value = dynamicAttributes[attr.attributeName];
-        if (value === undefined || value === null || value === '') {
-          throw new Error(`Required attribute "${attr.attributeLabel}" is missing for item "${item.brand} ${item.modelNumber}"`);
-        }
+      const missing = missingRequiredAttribute(category.attributes, item.dynamicAttributes);
+      if (missing) {
+        throw new Error(`Required attribute "${missing}" is missing for item "${item.brand} ${item.modelNumber}"`);
       }
     }
 

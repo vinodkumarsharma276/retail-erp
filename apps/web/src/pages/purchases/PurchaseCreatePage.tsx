@@ -268,7 +268,7 @@ function BilledPurchaseWizard({
       case 1:
         return !invoiceCheckError && !isCheckingInvoice;
       case 2:
-        return watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.purchasePrice) && serialDuplicateMap.size === 0;
+        return watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.mrp && item.purchasePrice) && serialDuplicateMap.size === 0;
       default:
         return false;
     }
@@ -998,14 +998,16 @@ function BilledPurchaseWizard({
                     </Field>
 
                     {/* Pricing — grouped so the money fields read as a set. */}
-                    <Field label="MRP" span={2}>
+                    <Field label="MRP" required span={2} error={errors.items?.[index]?.mrp?.message}>
                       <Input
                         type="number"
                         step="0.01"
                         {...register(`items.${index}.mrp`, {
-                          min: { value: 0, message: 'Must be positive' },
+                          required: 'MRP is required',
+                          min: { value: 0.01, message: 'Must be more than 0' },
                         })}
                         placeholder="0.00"
+                        aria-invalid={!!errors.items?.[index]?.mrp || undefined}
                       />
                     </Field>
 

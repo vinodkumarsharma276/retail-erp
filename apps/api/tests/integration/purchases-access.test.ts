@@ -247,6 +247,30 @@ describe('T. A bill\'s goods value agrees with its units', () => {
   });
 });
 
+describe('R. What a product type insists on', () => {
+  it('R1 takes the brand from its own field, and still asks for the other required details', async () => {
+    const w = await world();
+    const s = await w.supplier(w.shopA, 'Alpha Traders');
+    await prisma.categoryAttribute.createMany({
+      data: ['brand', 'screen_size'].map((attributeName) => ({
+        tenantId: w.tenantId, categoryId: w.category, attributeName, attributeLabel: attributeName, attributeType: 'text' as const, isRequired: true,
+      })),
+    });
+    await w.call('PUT', '/purchases/unbilled-series', w.shopA, { categoryId: w.category, prefix: 'FAN', startNumber: 1 });
+    const saves = async (dynamicAttributes: object) => {
+      const item = { categoryId: w.category, brand: 'Testbrand', modelNumber: 'TB-7', mrp: 500, purchasePrice: 400, dynamicAttributes };
+      const header = { distributorId: s, invoiceDate: '2026-09-10', items: [item] };
+      return [
+        await w.call('POST', '/purchases', w.shopA, { ...header, invoiceNumber: 'R-1', totalAmount: 400 }),
+        await w.call('POST', '/purchases/unbilled', w.shopA, { ...header, seriesCategoryId: w.category }),
+        await w.call('POST', '/products', w.shopA, item),
+      ].map((r) => r.statusCode);
+    };
+    expect(await saves({})).toEqual([400, 400, 400]);
+    expect(await saves({ screen_size: '43' })).toEqual([201, 201, 201]);
+  });
+});
+
 describe('U. Goods bought without a bill follow their own permission', () => {
   it('U1 each kind of sheet needs the permission for that kind', async () => {
     const w = await world();
