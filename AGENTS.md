@@ -134,9 +134,10 @@ npm run docs:test                             # context-checker regression tests
 These are intended policies. Source-reviewed feature docs list observed implementation gaps;
 those gaps are not approval to reproduce unsafe behavior in Flutter or expand access.
 
-- **Dual sale recording**: every sale writes `sale_records` (real) and `sale_records_sanitized`
-  (shown as a cash full-payment) in one transaction. Users without `sales.view_real` see only the
-  sanitized copy and **must never see installment, interest or finance data** — they lose every
+- **Dual sale recording**: a **self-finance** sale writes `sale_records` (real) and
+  `sale_records_sanitized` (the same sale as a cash full-payment) in one transaction; every other
+  sale type has the one real record. Users without `sales.view_real` see self-finance sales only as
+  that cash copy and **must never see installment or interest data** — they lose every
   installment permission. Decided server-side.
 - **Sale types**: `full_payment`, `partial_with_promise`, `self_finance` (in-house EMIs, guarantor),
   `company_finance` (Bajaj Finance / HDB / Home Credit). Up to 3 payment modes per sale (`paymentBreakdown`).
