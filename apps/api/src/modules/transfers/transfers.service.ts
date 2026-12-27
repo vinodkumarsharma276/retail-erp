@@ -121,12 +121,9 @@ export const transfersService = {
   /**
    * List transfers with pagination and filters.
    *
-   * Shop-scoped: when `shopId` is provided (always, in practice — injected
-   * from `request.shopFilter`) only transfers where the active shop is
-   * either the source OR the destination are returned. This matches the
-   * mental model of viewing one shop at a time — you see what's leaving
-   * the shop and what's coming into it. Owners/admins can switch shops
-   * via the header dropdown to see another shop's transfer book.
+   * Shop-scoped: `shopIds` are the shops in view (one, or every accessible
+   * shop in All Shops); only transfers leaving or coming into one of them
+   * are returned.
    *
    * Explicit `fromShopId` / `toShopId` filters (from the query string) are
    * applied on top of the shop scope as additional narrowing, e.g. if the
@@ -137,7 +134,7 @@ export const transfersService = {
     take: number;
     page: number;
     pageSize: number;
-    shopId?: string;
+    shopIds?: string[];
     fromShopId?: string;
     toShopId?: string;
     status?: string;
@@ -146,10 +143,10 @@ export const transfersService = {
   }) {
     const where: Prisma.InterShopTransferWhereInput = {};
 
-    if (filters.shopId) {
+    if (filters.shopIds) {
       where.OR = [
-        { fromShopId: filters.shopId },
-        { toShopId: filters.shopId },
+        { fromShopId: { in: filters.shopIds } },
+        { toShopId: { in: filters.shopIds } },
       ];
     }
 
@@ -643,13 +640,13 @@ export const transfersService = {
   },
 
   /**
-   * Get incoming transfers for a specific shop — pending receipts.
-   * Returns transfers where toShopId matches and status is 'initiated' or 'in_transit'.
+   * Get incoming transfers for the shops in view — pending receipts.
+   * Returns transfers going to one of them where status is 'initiated' or 'in_transit'.
    */
-  async getIncoming(shopId: string) {
+  async getIncoming(shopIds: string[]) {
     const transfers = await prisma.interShopTransfer.findMany({
       where: {
-        toShopId: shopId,
+        toShopId: { in: shopIds },
         status: { in: ['initiated', 'in_transit'] },
       },
       include: {

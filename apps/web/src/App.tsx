@@ -68,7 +68,7 @@ function App() {
   if (isPlatformAdminHost()) {
     return <PlatformApp />;
   }
-  // The bare apex (`retailerp.com`) is the public landing page.
+  // The bare apex (`retailerpai.com`) is the public landing page.
   if (isMarketingHost()) {
     return (
       <Suspense fallback={null}>

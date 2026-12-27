@@ -68,7 +68,7 @@ const FORCE_MARKETING =
   String(import.meta.env.VITE_FORCE_MARKETING ?? '').toLowerCase() === 'true';
 
 /**
- * True on the bare apex (`retailerp.com`, `www.retailerp.com`): the
+ * True on the bare apex (`retailerpai.com`, `www.retailerpai.com`): the
  * public landing page lives there, tenants on `<slug>.<apex>`.
  */
 export function isMarketingHost(): boolean {

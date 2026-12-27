@@ -102,11 +102,11 @@ export function ExpenseFormPage() {
     const payload: Record<string, unknown> = {
       expenseDate: formData.expenseDate,
       category: formData.category,
-      vendorName: formData.vendorName.trim() || undefined,
-      description: formData.description.trim() || undefined,
+      vendorName: formData.vendorName.trim() || null,
+      description: formData.description.trim() || null,
       amount: Number(formData.amount),
       gstAmount: formData.gstAmount ? Number(formData.gstAmount) : 0,
-      invoiceNumber: formData.invoiceNumber.trim() || undefined,
+      invoiceNumber: formData.invoiceNumber.trim() || null,
       isGstClaimable: formData.isGstClaimable,
     };
 

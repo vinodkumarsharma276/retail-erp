@@ -2,6 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { transfersService } from './transfers.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 
 export const transfersController = {
   async list(
@@ -21,17 +22,15 @@ export const transfersController = {
     try {
       const { page, pageSize, skip, take } = parsePagination(request.query);
       const { fromShopId, toShopId, status, dateFrom, dateTo } = request.query;
-      // Shop-scope: list only transfers involving the currently active shop
-      // (either as source or destination). The shopScope middleware has
-      // already validated that the user has access to this shop.
-      const shopId = request.shopFilter!.shopId;
+      // Only transfers leaving or coming into a shop in view.
+      const shopIds = shopsInView(request.shopFilter!);
 
       const { transfers, totalItems } = await transfersService.list({
         page,
         pageSize,
         skip,
         take,
-        shopId,
+        shopIds,
         fromShopId,
         toShopId,
         status,
@@ -146,8 +145,7 @@ export const transfersController = {
     reply: FastifyReply,
   ) {
     try {
-      const shopId = request.shopFilter!.shopId;
-      const transfers = await transfersService.getIncoming(shopId);
+      const transfers = await transfersService.getIncoming(shopsInView(request.shopFilter!));
       return sendSuccess(reply, transfers);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch incoming transfers';

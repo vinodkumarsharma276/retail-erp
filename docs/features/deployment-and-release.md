@@ -222,7 +222,9 @@ Static Vite/React SPA + PWA on Cloudflare Pages. `_redirects` serves `index.html
 routes; `_headers` sets security headers, `no-cache` for `index.html`/service worker (so releases
 reach users) and immutable caching for hashed assets. The service worker precaches the app shell
 only; API calls (cross-origin) are never cached. `admin.` mounts the platform console from the
-same build ([host.ts](../../apps/web/src/lib/host.ts)).
+same build ([host.ts](../../apps/web/src/lib/host.ts)). The bare domain (`retailerpai.com`, `www.`) shows
+the public [landing page](../../apps/web/src/pages/marketing/MarketingPage.tsx); in development it is at
+`/welcome`.
 
 ## Mobile behavior and differences
 

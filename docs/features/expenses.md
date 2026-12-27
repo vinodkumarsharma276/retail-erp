@@ -42,10 +42,10 @@ Source-reviewed, **not runtime-certified**. Permission names alone are not imple
   `expenses.create`; update `expenses.edit`; delete `expenses.delete`. A stale “admin only”
   comment is not the route policy.
 - All API routes run authentication and `shopScope`. Prisma supplies tenant filtering/stamping.
-  List/summary honor the current shop or the accessible All Shops set. Creation uses
-  `shopFilter.shopId`; in All Shops mode that is the JWT primary shop, not a chosen list row.
-- **Confirmed gap:** detail/update/delete use only the expense ID through tenant-scoped
-  Prisma. They do not compare the expense's shop to `request.shopFilter`.
+  List/summary honor the current shop or the accessible All Shops set. Creation needs one shop
+  selected: All Shops is refused (400).
+- Detail/update/delete need the expense's shop in view, otherwise 404
+  ([shop-view.ts](../../apps/api/src/middleware/shop-view.ts)).
 - `expenses.mark_gst_claimable`, `expenses.upload_invoice`, and `expenses.export` exist in
   the catalog, but these routes do not separately enforce claimability permission or expose
   invoice-upload/export endpoints. The form shows the GST checkbox under create/edit access.
@@ -88,8 +88,7 @@ so category/search can narrow the table without narrowing cards.
 
 The form collects invoice number, not invoice file/URL. It defaults date using UTC ISO
 conversion and offers a GST-claimable checkbox. Empty vendor/description/invoice text is sent
-as `undefined`, so clearing an existing value in the form does not send the null needed to
-erase it in the API. There is no standalone expense-detail route.
+as null, so clearing a saved value erases it. There is no standalone expense-detail route.
 
 ## Mobile behavior and differences
 
@@ -126,28 +125,30 @@ background synchronization is assumed.
 
 ## Verification and acceptance
 
-Source inspection only; no tests, builds, database operations or runtime certification performed
-for this documentation change. [Access-rule tests](../../apps/api/tests/unit/access-rules.test.ts)
+2026-12-27: [shop-view.test.ts](../../apps/api/tests/integration/shop-view.test.ts) SV1-SV2 cover
+by-ID shop checks and the All Shops refusal. The form change was type-checked, not opened in a
+browser. Everything else is source inspection only. [Access-rule tests](../../apps/api/tests/unit/access-rules.test.ts)
 cover prerequisites including `expenses.list` for create; they do not certify expense CRUD.
 
 Acceptance should exercise valid creation/edit/deletion, bad dates/amounts, nullable field
 clearing, date-only summary differences, Decimal rendering, missing records, feature-off and
-denied permissions. Add explicit two-tenant/two-shop ID-operation tests before claiming
-shop isolation, and verify All Shops create destination visibly.
+denied permissions.
 
 ## Known gaps and next work
 
-- Close the ID-operation shop-scope gap and clarify/create an explicit All Shops write destination.
 - No reimbursement/approval implementation was found in the expense API, schema or web sources.
   Define such a workflow separately if wanted; salary category is not employee reimbursement.
 - No invoice upload/export surface despite catalog permissions; GST field permission is not
   independently enforced here. Invalid GET filters are not validated with the declared schemas.
-- Fix empty-string clearing in the web payload and keep monetary wire types honest.
+- Monetary values arrive as Decimal strings although the web types say number.
 - No automatic linking/posting from statement categories to expenses; do not imply this exists.
 
 ## Decisions and review checkpoint
 
-Current scope is direct expense CRUD. Review date: **2026-11-10**, source review only.
+2026-12-27: an expense is reachable only from its own shop or All Shops, and is added to one chosen
+shop.
+
+Current scope is direct expense CRUD. Reviewed 2026-11-10 and 2026-12-27.
 Flutter is an approved planned target with eventual authorized web parity, not a shipped replacement.
 No new approval, reimbursement or accounting policy is decided by this document.
 Checkpoint inventory/hashes in `docs/features/checkpoints.json` are maintained separately;

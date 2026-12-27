@@ -141,7 +141,7 @@ enum TenantStatus {
 // ============================================================================
 //
 // One row per onboarded customer organisation. Maps to a subdomain
-// (e.g. `vn.retailerp.com`) via `slug`. Every per-tenant table carries
+// (e.g. `vn.retailerpai.com`) via `slug`. Every per-tenant table carries
 // `tenantId` for isolation; queries that omit the filter are bugs.
 
 model Tenant {

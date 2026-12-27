@@ -24,6 +24,7 @@ import type { Column, PaginationState } from '../../components/DataTable';
 import { DateInput } from '../../components/DateInput';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { useShopStore, isAllShops } from '../../stores/shop-store';
 import { formatINR, formatDateIN, getCurrentFinancialYearRange, getLastFinancialYearRange } from '@retailerp/shared-utils';
 
 const PAGE_SIZE = 20;
@@ -43,6 +44,7 @@ type Tab = 'all' | 'incoming';
 export function TransferListPage() {
   const navigate = useNavigate();
   const can = useCanCheck();
+  const allShopsMode = isAllShops(useShopStore((s) => s.currentShopId));
 
   // ------ Filters state (URL search params) ------
   const [searchParams, setSearchParams] = useSearchParams();
@@ -205,7 +207,11 @@ export function TransferListPage() {
         title="Transfers"
         description="Stock moving between shops — each transfer is a sale from one GST entity to another."
         actions={
-          can('transfers.initiate') && (
+          !can('transfers.initiate') ? null : allShopsMode ? (
+            <Button disabled title="Switch to a single shop to start a transfer" icon={<Plus className="h-3.5 w-3.5" />}>
+              New transfer
+            </Button>
+          ) : (
             <Link to="/transfers/new">
               <Button icon={<Plus className="h-3.5 w-3.5" />}>New transfer</Button>
             </Link>

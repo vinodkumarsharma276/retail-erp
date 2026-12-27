@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { getApexDomain } from '../../lib/host';
 
 /**
- * Public landing page served on the apex domain (`retailerp.com`).
+ * Public landing page served on the apex domain (`retailerpai.com`).
  *
  * Covers the whole product, module by module — purchases and suppliers,
  * sales and GST billing, installments, bank statements, stock across

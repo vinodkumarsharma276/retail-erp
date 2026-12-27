@@ -50,14 +50,12 @@ truth for all current/future clients; proposed Flutter workflows below are not d
   cancel `transfers.cancel`. Initiate also depends on `products.list`.
 - Transfer-price response field is stripped without `transfers.view_transfer_price`.
   This prefix rule does not strip nested product.purchasePrice.
-- List/incoming/initiate authenticate and run shopScope. List matches source **or**
-  destination equal to shopFilter.shopId, then applies explicit from/to/status/date filters.
-  Incoming returns initiated/in_transit where destination matches that shop.
-- **All Shops is not aggregated here:** controllers ignore shopIds and use the primary
-  shopId retained by middleware. Initiate likewise uses that primary ID if called in All Shops.
-- Detail/receive/cancel have no shopScope and look up tenant-filtered ID without
-  membership/source/destination authorization. Web receipt's destination check is not an API
-  authorization guarantee. Tenant isolation is separately enforced by Prisma.
+- Every route runs shopScope. List matches source **or** destination in the shops in view (the
+  header's shop, or every accessible shop in All Shops), then applies explicit
+  from/to/status/date filters. Incoming returns initiated/in_transit going to a shop in view.
+- Detail and cancel need the source or destination in view; receive needs the **destination** in
+  view; otherwise 404 ([shop-view.ts](../../apps/api/src/middleware/shop-view.ts)).
+- Initiate needs one shop selected: All Shops is refused (400), and the web disables the button.
 - Receipt writes purchases, products, customers and sales under the transfer permission;
   it does not independently require each destination module's create permission/feature.
 
@@ -149,19 +147,21 @@ No existing offline writes, notification delivery or background sync is asserted
 
 ## Verification and acceptance
 
-Source inspection only; no tests or runtime verification executed.
-Acceptance needs: wrong-shop/by-ID authorization; forbidden feature/action/price fields;
+2026-12-27: [shop-view.test.ts](../../apps/api/tests/integration/shop-view.test.ts) SV3-SV5 cover
+by-ID shop checks, receipt by the destination only, and All Shops lists and refusal. The web
+change was type-checked, not opened in a browser. Everything else is source inspection only.
+Acceptance needs: forbidden feature/action/price fields;
 same-shop/non-stock initiation; receipt clone plus matching source/destination accounting;
 cancel restores stock; repeated/concurrent receive/cancel; missing price/GST fallback;
-invoice-number collisions; All Shops behavior; sanitized-sales visibility; advance treatment
+invoice-number collisions; sanitized-sales visibility; advance treatment
 and refreshing related lists after receipt.
 
 ## Known gaps and next work
 
 - General dual-write sale invariant is not honored; decide intended visibility/accounting
   before treating sanitized sales and real-sales reports as reconciled.
-- By-ID shop authorization and All Shops behavior differ from the UI's apparent scope.
-  Price field redaction does not automatically hide nested dealer cost.
+- Price field redaction does not automatically hide nested dealer cost.
+- In All Shops the detail screen offers no Receive button; the Incoming tab does.
 - Lifecycle checks occur before transactions without conditional status updates/locking;
   concurrent actions are not proven safe. Generated invoice counting is not a unique sequence.
 - `in_transit` is modeled/receivable, but no transition-to-in-transit endpoint exists.
@@ -170,6 +170,9 @@ and refreshing related lists after receipt.
   invalidation is incomplete. Flutter remains unimplemented.
 
 ## Decisions and review checkpoint
+
+2026-12-27: a transfer belongs to its source and destination shops, and goods are received only by
+the destination. The API now enforces what the screens already assumed.
 
 2026-11-14 (type cleanup for CI, [deployment and release](deployment-and-release.md)): receipt
 looked up the `SHOP-{source}-{destination}` customer with `findUnique` on `customerCode`, which is

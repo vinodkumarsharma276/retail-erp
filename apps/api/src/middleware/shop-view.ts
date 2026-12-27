@@ -27,3 +27,15 @@ export function requireInView(
     }
   };
 }
+
+/**
+ * Refuses (400) adding a record in All Shops: it belongs to one shop, and
+ * `shopFilter.shopId` is only the login shop then, which nobody chose.
+ */
+export function requireSingleShop(what: string) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    if (request.shopFilter!.allShops) {
+      return reply.status(400).send({ success: false, error: `Choose a shop at the top first, then ${what}.` });
+    }
+  };
+}
