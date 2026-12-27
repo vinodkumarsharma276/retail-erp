@@ -13,3 +13,4 @@ export * from './distributor-duplicates';
 export * from './customer-register';
 export * from './brand-names';
 export * from './category-names';
+export * from './merge-edits';

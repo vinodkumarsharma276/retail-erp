@@ -103,7 +103,6 @@ export interface CustomerMatch {
   phone?: string;
   addressLine1: string | null;
   addressLine2: string | null;
-  isGuarantor: boolean;
   itemCount: number;
   exact: boolean;
   score: number | null;
@@ -131,6 +130,8 @@ export interface EntryPayload {
   customerId?: string | null;
   coCustomerId?: string | null;
   shopId?: string;
+  /** The entry's `updatedAt` the edit started from; a newer one is refused (edit only). */
+  expectedUpdatedAt?: string;
   /** Save even though the account number is already used. */
   allowDuplicate?: boolean;
   /** How many of the first item (create only): that many entries. */
@@ -297,10 +298,16 @@ export function takenSuggestion(error: unknown): string | null {
   return (error.response.data as { details?: { nextAccountNumber?: string | null } }).details?.nextAccountNumber ?? null;
 }
 
+const conflictCode = (error: unknown) =>
+  axios.isAxiosError(error) && error.response?.status === 409
+    ? (error.response.data as { details?: { code?: string } }).details?.code
+    : undefined;
+
 /** True when the API refused only because the account number is already used (it can be saved anyway). */
-export function isTakenNumber(error: unknown): boolean {
-  return axios.isAxiosError(error) && error.response?.status === 409 && !!(error.response.data as { details?: unknown }).details;
-}
+export const isTakenNumber = (error: unknown) => conflictCode(error) === 'duplicate_account';
+
+/** True when someone else changed the entry after this edit began. */
+export const isStaleEntry = (error: unknown) => conflictCode(error) === 'stale';
 
 export function useReviewSummaryQuery(enabled = true) {
   return useQuery({
@@ -333,7 +340,8 @@ export function useCustomerSearchQuery(filters: CustomerSearchFilters) {
   });
 }
 
-export function useCustomerSearchEntryQuery(id: string | undefined) {
+/** `latest`: ask the API again even if a copy was loaded a moment ago (to edit it). */
+export function useCustomerSearchEntryQuery(id: string | undefined, options: { latest?: boolean } = {}) {
   return useQuery({
     queryKey: keys.detail(id ?? ''),
     queryFn: async () => {
@@ -341,6 +349,7 @@ export function useCustomerSearchEntryQuery(id: string | undefined) {
       return data.data!;
     },
     enabled: !!id,
+    ...(options.latest ? { refetchOnMount: 'always' as const } : {}),
   });
 }
 

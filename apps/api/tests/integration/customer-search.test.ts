@@ -697,7 +697,7 @@ describe('CS. Safe saves from a device', () => {
     expect(dup).toMatchObject({ statusCode: 409, details: { code: 'duplicate_account', nextAccountNumber: 'QQ 2' } });
   });
 
-  it('CS22 an edit made from an out-of-date copy is refused; a current one (or one without a version, as the web sends) is saved', async () => {
+  it('CS22 an edit made from an out-of-date copy is refused; a current one (or one without a version) is saved', async () => {
     const { shopId, userId, run, types } = await setup();
     const entry = await run(() =>
       customerSearchService.create(
