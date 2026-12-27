@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { tenantContext } from '../../config/tenant-context.js';
 
 /**
  * Advances paid to a supplier, and using them up.
@@ -16,11 +17,50 @@ type Tx = Prisma.TransactionClient;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * Take turns on these suppliers' accounts, until the transaction ends.
+ *
+ * A bill's paid amount and an advance's remainder are read, worked out and written back, so two
+ * people paying one supplier at the same moment would each start from the same figure and the
+ * second would overwrite the first. Everything that changes them calls this before anything else
+ * and reads the figures only afterwards. The lock is on the supplier rather than its bills
+ * because a bill being entered right now has no row to lock yet.
+ *
+ * Several suppliers are locked by one statement in id order, so two callers can never each hold
+ * what the other waits for. `removing`: the supplier itself is about to be deleted, which must
+ * also wait for bills being entered against it. Otherwise the weaker lock is needed: a new bill
+ * already holds a share of its supplier's row (its foreign key), and two of them asking for the
+ * full lock would wait for each other.
+ */
+export async function lockSuppliers(tx: Tx, distributorIds: string[], options: { removing?: boolean } = {}): Promise<void> {
+  const ids = [...new Set(distributorIds)];
+  if (!ids.length) return;
+  // Raw SQL is not limited to the tenant for us; outside a tenant (scripts) nothing else is either.
+  const tenantId = tenantContext.currentTenantId();
+  await tx.$queryRaw`
+    SELECT id FROM distributors
+     WHERE id = ANY(${ids}::text[]) ${tenantId ? Prisma.sql`AND tenant_id = ${tenantId}` : Prisma.empty}
+     ORDER BY id ${options.removing ? Prisma.sql`FOR UPDATE` : Prisma.sql`FOR NO KEY UPDATE`}`;
+}
+
+/** A bill as it stands once its supplier's account is ours; null when it is not there (any more). */
+export async function lockBill(tx: Tx, purchaseId: string) {
+  const read = () => tx.purchase.findUnique({ where: { id: purchaseId } });
+  let bill = await read();
+  for (let locked: string | null = null; bill && bill.distributorId !== locked; bill = await read()) {
+    // Read again after locking: a merge may have moved the bill to another supplier meanwhile.
+    locked = bill.distributorId;
+    await lockSuppliers(tx, [locked]);
+  }
+  return bill;
+}
+
+/**
  * Use a shop's open advances to a supplier against that shop's unpaid bills from them:
  * oldest advance first, oldest bill first. Run inside the transaction that records a bill.
  * Returns how much of the advances was used.
  */
 export async function applySupplierAdvances(tx: Tx, shopId: string, distributorId: string): Promise<number> {
+  await lockSuppliers(tx, [distributorId]);
   const advances = await tx.supplierAdvance.findMany({
     where: { shopId, distributorId, remaining: { gt: 0 } },
     orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
@@ -118,19 +158,33 @@ export async function undoSupplierPayments(
   tx: Tx,
   select: { payments?: Prisma.PurchasePaymentWhereInput; advances?: Prisma.SupplierAdvanceWhereInput },
 ): Promise<UndoneSupplierPayments> {
-  const advances = select.advances
-    ? await tx.supplierAdvance.findMany({ where: select.advances, select: { id: true, remaining: true } })
-    : [];
+  const find = async () => {
+    const advances = select.advances
+      ? await tx.supplierAdvance.findMany({ where: select.advances, select: { id: true, remaining: true, distributorId: true } })
+      : [];
+    const which: Prisma.PurchasePaymentWhereInput[] = [];
+    if (select.payments) which.push(select.payments);
+    if (advances.length) which.push({ supplierAdvanceId: { in: advances.map((a) => a.id) } });
+    const payments = which.length
+      ? await tx.purchasePayment.findMany({
+          where: { OR: which },
+          select: { id: true, amount: true, purchaseId: true, supplierAdvanceId: true, purchase: { select: { shopId: true, distributorId: true } } },
+        })
+      : [];
+    return { advances, payments };
+  };
+  // Whose accounts these are is only known by looking, so look, lock them, and look again.
+  const locked = new Set<string>();
+  let found = await find();
+  for (;;) {
+    const suppliers = [...found.advances.map((a) => a.distributorId), ...found.payments.map((p) => p.purchase.distributorId)];
+    if (suppliers.every((id) => locked.has(id))) break;
+    await lockSuppliers(tx, suppliers);
+    for (const id of suppliers) locked.add(id);
+    found = await find();
+  }
+  const { advances, payments } = found;
   const advanceIds = advances.map((a) => a.id);
-  const which: Prisma.PurchasePaymentWhereInput[] = [];
-  if (select.payments) which.push(select.payments);
-  if (advanceIds.length) which.push({ supplierAdvanceId: { in: advanceIds } });
-  const payments = which.length
-    ? await tx.purchasePayment.findMany({
-        where: { OR: which },
-        select: { id: true, amount: true, purchaseId: true, supplierAdvanceId: true, purchase: { select: { shopId: true, distributorId: true } } },
-      })
-    : [];
   if (!payments.length && !advances.length) return { payments: 0, advances: 0, bills: 0, amount: 0 };
 
   const removedAdvance = new Set(advanceIds);

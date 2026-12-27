@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { aiEnabled, config } from './engine/config.js';
-import { getSettings, query, saveSettings, withTx, type Settings } from './engine/db.js';
+import { getSettings, query, saveSettings, withTx, type Db, type Settings } from './engine/db.js';
 import { CATEGORIES, GROUPS, groupOf } from './engine/categorize/categories.js';
 import { enrichTransactions } from './engine/categorize/engine.js';
 import { recomputeFlags } from './engine/categorize/flags.js';
@@ -1109,48 +1109,55 @@ export async function recordSupplierPayment(
   const distributorId = body.distributorId ?? tx.distributor_id;
   if (!distributorId) throw new HttpError(400, 'Choose the supplier this money was paid to.');
 
-  const recorded = await query(
-    `SELECT 1 FROM purchase_payments WHERE statement_transaction_id = $1 AND tenant_id = $2
-     UNION ALL SELECT 1 FROM supplier_advances WHERE statement_transaction_id = $1 AND tenant_id = $2 LIMIT 1`,
-    [id, scope.tenantId],
-  );
-  if (recorded.rowCount) throw new HttpError(409, 'A supplier payment is already recorded for this bank entry.');
   const reference = (body.referenceNumber ?? tx.reference ?? '').trim() || null;
-  if (reference) {
-    // The same payment typed in by hand (or recorded from an earlier copy of this statement).
-    const same = await query(
-      `SELECT 1 FROM purchase_payments pp JOIN purchases p ON p.id = pp.purchase_id
-        WHERE pp.tenant_id = $1 AND p.distributor_id = $2 AND pp.reference_number = $3 AND pp.payment_date = $4::date
-          AND pp.supplier_advance_id IS NULL
-       UNION ALL
-       SELECT 1 FROM supplier_advances sa
-        WHERE sa.tenant_id = $1 AND sa.distributor_id = $2 AND sa.reference_number = $3 AND sa.payment_date = $4::date LIMIT 1`,
-      [scope.tenantId, distributorId, reference, tx.date],
-    );
-    if (same.rowCount) throw new HttpError(409, `A payment with reference ${reference} on this date is already recorded for this supplier.`);
-  }
-
   const amount = Math.abs(tx.amount);
-  const { rows: dueRows } = await query<{ due: number; bills: number; name: string }>(
-    `SELECT COALESCE(sum(p.net_amount - p.amount_paid), 0) AS due, count(p.id) AS bills, d.company_name AS name
-       FROM distributors d LEFT JOIN purchases p
-         ON p.distributor_id = d.id AND p.tenant_id = d.tenant_id AND p.shop_id = $3 AND p.payment_status NOT IN ('paid', 'settled')
-      WHERE d.id = $1 AND d.tenant_id = $2 AND d.shop_id = $3 GROUP BY d.company_name`,
-    [distributorId, scope.tenantId, tx.shop_id],
-  );
-  if (!dueRows[0]) throw new HttpError(404, `Supplier not found among ${tx.shop_name}'s suppliers.`);
-  const due = Math.round(dueRows[0].due * 100) / 100;
-  const extra = Math.round((amount - Math.max(0, due)) * 100) / 100;
-  const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  if (extra > 0 && !body.asAdvance) {
-    throw new HttpError(
-      422,
-      due > 0
-        ? `${dueRows[0].name}'s unpaid bills at ${tx.shop_name} come to ${inr(due)}. Record the other ${inr(extra)} as an advance for their next bills?`
-        : `${dueRows[0].name} has no unpaid bills at ${tx.shop_name}. Record this ${inr(amount)} as an advance payment, to be adjusted against their next bills?`,
-      { code: 'advance_needed', due: Math.max(0, due), bills: dueRows[0].bills, advance: extra, amount, supplier: dueRows[0].name, shopName: tx.shop_name },
+  // Asked once this supplier's account is ours: another payment may have just paid these bills, or
+  // recorded this very bank row.
+  const check = async (db: Db) => {
+    const recorded = await query(
+      `SELECT 1 FROM purchase_payments WHERE statement_transaction_id = $1 AND tenant_id = $2
+       UNION ALL SELECT 1 FROM supplier_advances WHERE statement_transaction_id = $1 AND tenant_id = $2 LIMIT 1`,
+      [id, scope.tenantId],
+      db,
     );
-  }
+    if (recorded.rowCount) throw new HttpError(409, 'A supplier payment is already recorded for this bank entry.');
+    if (reference) {
+      // The same payment typed in by hand (or recorded from an earlier copy of this statement).
+      const same = await query(
+        `SELECT 1 FROM purchase_payments pp JOIN purchases p ON p.id = pp.purchase_id
+          WHERE pp.tenant_id = $1 AND p.distributor_id = $2 AND pp.reference_number = $3 AND pp.payment_date = $4::date
+            AND pp.supplier_advance_id IS NULL
+         UNION ALL
+         SELECT 1 FROM supplier_advances sa
+          WHERE sa.tenant_id = $1 AND sa.distributor_id = $2 AND sa.reference_number = $3 AND sa.payment_date = $4::date LIMIT 1`,
+        [scope.tenantId, distributorId, reference, tx.date],
+        db,
+      );
+      if (same.rowCount) throw new HttpError(409, `A payment with reference ${reference} on this date is already recorded for this supplier.`);
+    }
+
+    const { rows: dueRows } = await query<{ due: number; bills: number; name: string }>(
+      `SELECT COALESCE(sum(p.net_amount - p.amount_paid), 0) AS due, count(p.id) AS bills, d.company_name AS name
+         FROM distributors d LEFT JOIN purchases p
+           ON p.distributor_id = d.id AND p.tenant_id = d.tenant_id AND p.shop_id = $3 AND p.payment_status NOT IN ('paid', 'settled')
+        WHERE d.id = $1 AND d.tenant_id = $2 AND d.shop_id = $3 GROUP BY d.company_name`,
+      [distributorId, scope.tenantId, tx.shop_id],
+      db,
+    );
+    if (!dueRows[0]) throw new HttpError(404, `Supplier not found among ${tx.shop_name}'s suppliers.`);
+    const due = Math.round(dueRows[0].due * 100) / 100;
+    const extra = Math.round((amount - Math.max(0, due)) * 100) / 100;
+    const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (extra > 0 && !body.asAdvance) {
+      throw new HttpError(
+        422,
+        due > 0
+          ? `${dueRows[0].name}'s unpaid bills at ${tx.shop_name} come to ${inr(due)}. Record the other ${inr(extra)} as an advance for their next bills?`
+          : `${dueRows[0].name} has no unpaid bills at ${tx.shop_name}. Record this ${inr(amount)} as an advance payment, to be adjusted against their next bills?`,
+        { code: 'advance_needed', due: Math.max(0, due), bills: dueRows[0].bills, advance: extra, amount, supplier: dueRows[0].name, shopName: tx.shop_name },
+      );
+    }
+  };
 
   let result;
   try {
@@ -1162,7 +1169,7 @@ export async function recordSupplierPayment(
         notes: body.notes ?? undefined,
       },
       userId,
-      { shopId: tx.shop_id, statementTransactionId: tx.id, advanceShopId: body.asAdvance ? tx.shop_id : undefined },
+      { shopId: tx.shop_id, statementTransactionId: tx.id, advanceShopId: body.asAdvance ? tx.shop_id : undefined, check },
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

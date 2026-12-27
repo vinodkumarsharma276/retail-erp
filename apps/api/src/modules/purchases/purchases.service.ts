@@ -1,8 +1,10 @@
 import { prisma } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
-import { applySupplierAdvances } from '../distributors/supplier-advances.js';
+import { applySupplierAdvances, lockBill, lockSuppliers } from '../distributors/supplier-advances.js';
 import { catalogService } from '../catalog/catalog.service.js';
 import { unbilledSeriesService } from './unbilled-series.js';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** A purchase that cannot go, because something of it has already moved on. */
 export class PurchaseInUseError extends Error {}
@@ -24,17 +26,18 @@ export interface PurchaseDeletionCandidate {
  */
 export async function reasonPurchasesCannotBeDeleted(
   purchases: PurchaseDeletionCandidate[],
+  db: Prisma.TransactionClient = prisma,
 ): Promise<string | null> {
   const productIds = purchases.flatMap((p) => p.products.map((u) => u.id));
   const [sales, sanitized, transfers] = await Promise.all([
     productIds.length
-      ? prisma.saleRecord.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
+      ? db.saleRecord.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
       : [],
     productIds.length
-      ? prisma.saleRecordSanitized.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
+      ? db.saleRecordSanitized.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
       : [],
     productIds.length
-      ? prisma.interShopTransfer.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
+      ? db.interShopTransfer.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
       : [],
   ]);
   const spokenFor = new Set([
@@ -687,37 +690,40 @@ export const purchasesService = {
       where.shopId = scope.shopId;
     }
 
-    const purchases = await prisma.purchase.findMany({
-      where,
-      select: {
-        id: true,
-        invoiceNumber: true,
-        amountPaid: true,
-        products: { select: { id: true, status: true, modelNumber: true } },
-      },
-    });
-
-    const missing = ids.filter((id) => !purchases.some((p) => p.id === id));
-    if (missing.length > 0) {
-      throw new PurchaseInUseError(
-        missing.length === ids.length
-          ? 'That purchase is not here to delete.'
-          : `${missing.length} of those purchases are not here to delete.`,
-      );
-    }
-
-    const blocked = await reasonPurchasesCannotBeDeleted(purchases);
-    if (blocked) throw new PurchaseInUseError(blocked);
-
-    const productIds = purchases.flatMap((p) => p.products.map((u) => u.id));
-    const purchaseIds = purchases.map((p) => p.id);
     return prisma.$transaction(async (tx) => {
+      // Checked and deleted in one turn, so money paid in between cannot go with the bill.
+      const suppliers = await tx.purchase.findMany({ where, select: { distributorId: true }, distinct: ['distributorId'] });
+      await lockSuppliers(tx, suppliers.map((p) => p.distributorId));
+      const purchases = await tx.purchase.findMany({
+        where,
+        select: {
+          id: true,
+          invoiceNumber: true,
+          amountPaid: true,
+          products: { select: { id: true, status: true, modelNumber: true } },
+        },
+      });
+
+      const missing = ids.filter((id) => !purchases.some((p) => p.id === id));
+      if (missing.length > 0) {
+        throw new PurchaseInUseError(
+          missing.length === ids.length
+            ? 'That purchase is not here to delete.'
+            : `${missing.length} of those purchases are not here to delete.`,
+        );
+      }
+
+      const blocked = await reasonPurchasesCannotBeDeleted(purchases, tx);
+      if (blocked) throw new PurchaseInUseError(blocked);
+
+      const productIds = purchases.flatMap((p) => p.products.map((u) => u.id));
+      const purchaseIds = purchases.map((p) => p.id);
       await tx.productAuditTrail.deleteMany({ where: { productId: { in: productIds } } });
       await tx.purchasePayment.deleteMany({ where: { purchaseId: { in: purchaseIds } } });
       const units = await tx.product.deleteMany({ where: { id: { in: productIds } } });
       const removed = await tx.purchase.deleteMany({ where: { id: { in: purchaseIds } } });
       return { purchases: removed.count, units: units.count };
-    });
+    }, { timeout: 30_000 });
   },
 
   async update(id: string, data: {
@@ -766,25 +772,21 @@ export const purchasesService = {
     if (data.totalAmount !== undefined || data.gstAmount !== undefined || data.discountAmount !== undefined) {
       const newNetAmount = totalAmount - discountAmount + gstAmount;
       updateData.netAmount = newNetAmount;
-
-      // Recalculate payment status based on new netAmount (a settled bill stays settled)
-      const amountPaid = Number(existing.amountPaid);
-      if (existing.paymentStatus === 'settled') {
-        // nothing paid, nothing owed
-      } else if (amountPaid >= newNetAmount) {
-        updateData.paymentStatus = 'paid';
-      } else if (amountPaid > 0) {
-        updateData.paymentStatus = 'partial';
-      } else {
-        updateData.paymentStatus = 'pending';
-      }
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      const bill = await lockBill(tx, id);
+      if (!bill) return null;
+      if (updateData.netAmount !== undefined && bill.paymentStatus !== 'settled') {
+        // Recalculate payment status based on new netAmount (a settled bill stays settled: nothing
+        // paid, nothing owed), from what is paid by now.
+        const amountPaid = Number(bill.amountPaid);
+        updateData.paymentStatus = amountPaid >= Number(updateData.netAmount) ? 'paid' : amountPaid > 0 ? 'partial' : 'pending';
+      }
       await tx.purchase.update({ where: { id }, data: updateData as any });
       // A bill that now owes more is paid from any advance waiting for this supplier.
       if (updateData.paymentStatus && updateData.paymentStatus !== 'paid') {
-        await applySupplierAdvances(tx, existing.shopId, existing.distributorId);
+        await applySupplierAdvances(tx, bill.shopId, bill.distributorId);
       }
       return tx.purchase.findUniqueOrThrow({
         where: { id },
@@ -802,6 +804,11 @@ export const purchasesService = {
     return updated;
   },
 
+  /**
+   * Pay one invoice. It takes no more than it still owes; money beyond that (someone else paid it
+   * first) is kept as the shop's advance to the supplier and used on its other open bills, like
+   * any other advance. `payment` is null when the invoice owed nothing any more.
+   */
   async recordPayment(purchaseId: string, data: {
     amount: number;
     paymentMode: string;
@@ -809,59 +816,60 @@ export const purchasesService = {
     referenceNumber?: string | null;
     notes?: string | null;
   }, userId: string) {
-    const purchase = await prisma.purchase.findUnique({ where: { id: purchaseId } });
-    if (!purchase) {
-      throw new Error('Purchase not found');
-    }
-    if (purchase.paymentStatus === 'settled') {
-      throw new Error('This bill was settled when the supplier\'s payments were cleared; nothing is owed on it.');
-    }
-
     const result = await prisma.$transaction(async (tx) => {
-      // Create the payment record. Tenant comes from the parent purchase so
-      // the payment always belongs to the same tenant as its invoice.
-      const payment = await tx.purchasePayment.create({
-        data: {
-          tenantId: purchase.tenantId,
-          purchaseId,
-          amount: data.amount,
-          paymentMode: data.paymentMode as any,
-          paymentDate: new Date(data.paymentDate),
-          referenceNumber: data.referenceNumber ?? null,
-          notes: data.notes ?? null,
-          createdBy: userId,
-        },
-      });
-
-      // Sum all payments for this purchase
-      const paymentAgg = await tx.purchasePayment.aggregate({
-        where: { purchaseId },
-        _sum: { amount: true },
-      });
-
-      const totalPaid = Number(paymentAgg._sum.amount ?? 0);
-      const netAmount = Number(purchase.netAmount);
-
-      // Determine payment status
-      let paymentStatus: string;
-      if (totalPaid >= netAmount) {
-        paymentStatus = 'paid';
-      } else if (totalPaid > 0) {
-        paymentStatus = 'partial';
-      } else {
-        paymentStatus = 'pending';
+      const purchase = await lockBill(tx, purchaseId);
+      if (!purchase) {
+        throw new Error('Purchase not found');
+      }
+      if (purchase.paymentStatus === 'settled') {
+        throw new Error('This bill was settled when the supplier\'s payments were cleared; nothing is owed on it.');
       }
 
-      // Update purchase with new totals
+      // The larger of the two: a bill can hold money from before payments were itemised, or be
+      // short of its own payment rows from when two payments at once counted only one.
+      const rows = await tx.purchasePayment.aggregate({ where: { purchaseId }, _sum: { amount: true } });
+      const paidBefore = Math.max(Number(purchase.amountPaid), Number(rows._sum.amount ?? 0));
+      const netAmount = Number(purchase.netAmount);
+      const onBill = round2(Math.min(data.amount, Math.max(0, netAmount - paidBefore)));
+      const extra = round2(data.amount - onBill);
+
+      // Tenant comes from the parent purchase so the money always belongs to the same tenant as
+      // its invoice.
+      const details = {
+        tenantId: purchase.tenantId,
+        paymentMode: data.paymentMode as any,
+        paymentDate: new Date(data.paymentDate),
+        referenceNumber: data.referenceNumber ?? null,
+        createdBy: userId,
+      };
+      const payment = onBill > 0
+        ? await tx.purchasePayment.create({ data: { ...details, purchaseId, amount: onBill, notes: data.notes ?? null } })
+        : null;
+
+      const totalPaid = round2(paidBefore + onBill);
       await tx.purchase.update({
         where: { id: purchaseId },
         data: {
           amountPaid: totalPaid,
-          paymentStatus,
+          paymentStatus: totalPaid >= netAmount ? 'paid' : totalPaid > 0 ? 'partial' : 'pending',
         },
       });
 
-      return payment;
+      if (extra > 0) {
+        await tx.supplierAdvance.create({
+          data: {
+            ...details,
+            shopId: purchase.shopId,
+            distributorId: purchase.distributorId,
+            amount: extra,
+            remaining: extra,
+            notes: data.notes ?? `Paid on invoice ${purchase.invoiceNumber} beyond what it still owed`,
+          },
+        });
+        await applySupplierAdvances(tx, purchase.shopId, purchase.distributorId);
+      }
+
+      return { payment, advanceAmount: extra };
     });
 
     // Return updated purchase with payment
@@ -882,6 +890,6 @@ export const purchasesService = {
       },
     });
 
-    return { payment: result, purchase: updatedPurchase };
+    return { payment: result.payment, advanceAmount: result.advanceAmount, purchase: updatedPurchase };
   },
 };

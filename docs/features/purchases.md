@@ -36,7 +36,10 @@ the business/data source of truth.
   inside the purchase transaction and must first be started/corrected.
 - Supplier advances for the same shop/supplier are consumed oldest-first against oldest open
   bills by ordinary create/unbilled/import paths. Settled bills are excluded.
-- Payments recompute paid/partial/pending from recorded payments. `settled` means clearing
+- A payment on one invoice adds to what is already paid and sets paid/partial/pending. Since
+  2026-12-27 it takes no more than the invoice still owes: the rest becomes the shop's supplier
+  advance and is used on that supplier's other open bills. Payment, edit and delete first lock the
+  supplier's account ([distributors](distributors.md)), so two at once both count. `settled` means clearing
   deliberately left nothing paid and nothing owed; these bills refuse further payments.
 - Delete removes purchases, products, their audit trails and payment rows. It refuses units
   referenced by real/sanitized sales or **any** transfer, non-in-stock units, or positive
@@ -108,7 +111,7 @@ Prefix `/api/v1/purchases`; success/error and paginated envelopes follow shared 
 | `POST /unbilled` | Supplier, seriesCategoryId, date, nonempty items; create_unbilled. No client invoice number. |
 | `GET /unbilled-types`, `GET /unbilled-series`, `PUT /unbilled-series` | Type/series state and `{ categoryId, prefix, startNumber }`; create_unbilled. |
 | `GET /:id`, `PUT /:id` | Detail / header fields only; detail / edit. |
-| `POST /:id/payments` | Positive amount, paymentMode/date, optional reference/notes; record_payment. |
+| `POST /:id/payments` | Positive amount, paymentMode/date, optional reference/notes; record_payment. Returns `{ payment, advanceAmount, purchase }`; `payment` is null when the invoice owed nothing and all of it became an advance. |
 | `POST /delete` | `{ ids }`, 1–200 UUIDs; delete. |
 | `POST /import/preview`, `POST /import` | Up to 20,000 mapped rows, 25 MB request; create. Also `distributorChoices` (sheetKey → id of a supplier on file), `distributorOverwrites` (supplier id → fields), and for commit `invoiceKeys` + `batchId`. |
 | `POST /import/classify`, `POST /import/lookup` | Item identity / on-demand specifications; create. Classify accepts optional `hsnCodes` (item name → sheet HSN). |
@@ -406,8 +409,8 @@ settled bills; denied pending amounts; by-ID scope; deletion guards and All Shop
   not independently unlock its screen. Import with `billed=false` is guarded by create,
   not create_unbilled.
 - Header numbers are not reconciled against unit totals by the billed create service.
-  Per-invoice payment accepts overpayment and marks paid; it does not convert the surplus
-  to a supplier advance as supplier-wide payment does.
+- The invoice payment dialog caps the amount at the pending figure it shows, but does not tell
+  the person when part of it became an advance because someone else paid first.
 - By-ID shop checks, legacy admin all-shops escape hatch and server-side pending-amount
   redaction need alignment. The supplier selector initially fetches a bounded list.
 - Some manual versus imported pricing markers differ. Do not describe every stock entry
