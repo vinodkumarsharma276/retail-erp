@@ -53,6 +53,33 @@ export interface Purchase {
   payments?: PurchasePayment[];
 }
 
+/** A bill on file, as much of it as tells whether another one is the same. */
+export interface RecordedInvoice {
+  purchaseId: string;
+  invoiceNumber: string;
+  /** YYYY-MM-DD */
+  invoiceDate: string;
+  supplier: string;
+  netAmount: number;
+  unitCount: number;
+  source: string;
+  enteredBy: string | null;
+  enteredAt: string;
+}
+
+export interface PossibleDuplicate extends RecordedInvoice {
+  /** Another supplier's bill with the same number and date, or this supplier's from another financial year. */
+  why: 'other_supplier' | 'other_year';
+}
+
+/** Whether an invoice about to be recorded is on file already (GET /purchases/check-invoice). */
+export interface InvoiceCheck {
+  /** The same supplier's bill with this number in the same financial year: it cannot be recorded again. */
+  duplicate: RecordedInvoice | null;
+  /** Worth comparing first, but it may be a different bill. */
+  possible: PossibleDuplicate | null;
+}
+
 export interface PurchaseProduct {
   id: string;
   purchaseId: string;

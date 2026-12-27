@@ -1,8 +1,9 @@
 import { prisma } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
-import { formatINR } from '@retailerp/shared-utils';
+import { formatINR, getFinancialYearForDate, invoiceNumberKey } from '@retailerp/shared-utils';
 import { applySupplierAdvances, lockBill, lockSuppliers, supplierTransaction } from '../distributors/supplier-advances.js';
 import { catalogService } from '../catalog/catalog.service.js';
+import { refuseIfRecorded } from './purchases.duplicates.js';
 import { missingRequiredAttribute } from '../products/required-attributes.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 
@@ -201,64 +202,6 @@ export const purchasesService = {
     return purchase;
   },
 
-  /**
-   * Lightweight existence check used by the New Purchase wizard to block
-   * the user from advancing (and from submitting) when the invoice number
-   * has already been recorded for that distributor.
-   *
-   * It covers the shops in view. The same invoice number recorded there under
-   * a *different* distributor (e.g. a duplicate distributor record created by
-   * OCR) is still a strong duplicate signal, so we surface it too. The caller
-   * can compare `matchedDistributorId` against the distributor it expects to
-   * decide whether to block or merely warn.
-   */
-  async checkInvoiceExists(invoiceNumber: string, shopIds: string[], distributorId?: string) {
-    const trimmed = invoiceNumber.trim();
-    if (!trimmed) return { exists: false as const };
-
-    // 1. Exact match for the supplied distributor (the blocking case).
-    if (distributorId) {
-      const sameDistributor = await prisma.purchase.findFirst({
-        where: {
-          distributorId,
-          shopId: { in: shopIds },
-          invoiceNumber: { equals: trimmed, mode: 'insensitive' },
-        },
-        select: { id: true, invoiceDate: true, totalAmount: true },
-      });
-      if (sameDistributor) {
-        return {
-          exists: true as const,
-          sameDistributor: true as const,
-          purchase: sameDistributor,
-        };
-      }
-    }
-
-    // 2. Same invoice number under any other distributor (the warning case).
-    const anyMatch = await prisma.purchase.findFirst({
-      where: { shopId: { in: shopIds }, invoiceNumber: { equals: trimmed, mode: 'insensitive' } },
-      select: {
-        id: true,
-        invoiceDate: true,
-        totalAmount: true,
-        distributorId: true,
-        distributor: { select: { companyName: true } },
-      },
-    });
-    if (anyMatch) {
-      return {
-        exists: true as const,
-        sameDistributor: false as const,
-        purchase: { id: anyMatch.id, invoiceDate: anyMatch.invoiceDate, totalAmount: anyMatch.totalAmount },
-        matchedDistributorId: anyMatch.distributorId,
-        matchedDistributorName: anyMatch.distributor?.companyName ?? null,
-      };
-    }
-
-    return { exists: false as const };
-  },
-
   async create(shopId: string, tenantId: string, data: {
     distributorId: string;
     invoiceNumber: string;
@@ -290,13 +233,13 @@ export const purchasesService = {
       throw new Error('Distributor not found');
     }
 
-    // Check for duplicate invoice number for the same distributor
-    const existingInvoice = await prisma.purchase.findFirst({
-      where: { invoiceNumber: data.invoiceNumber, distributorId: data.distributorId },
-    });
-    if (existingInvoice) {
-      throw new Error(`Invoice number "${data.invoiceNumber}" already exists for this distributor`);
-    }
+    const invoice = {
+      distributorId: data.distributorId,
+      invoiceNumber: data.invoiceNumber,
+      invoiceDate: data.invoiceDate.slice(0, 10),
+      billed: true,
+    };
+    await refuseIfRecorded(prisma, shopId, invoice);
     // Check for duplicate serial numbers within the items array itself
     const serialNumbers = data.items.filter(i => i.serialNumber).map(i => i.serialNumber!);
     const duplicateSerials = serialNumbers.filter((sn, i) => serialNumbers.indexOf(sn) !== i);
@@ -351,7 +294,11 @@ export const purchasesService = {
     const paymentStatus = 'pending';
 
     // Create everything in a transaction
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await supplierTransaction(async (tx) => {
+      // Asked again once the supplier is ours: someone else may be saving the same bill right now.
+      await lockSuppliers(tx, [data.distributorId]);
+      await refuseIfRecorded(tx, shopId, invoice);
+
       // Create purchase record
       const purchase = await tx.purchase.create({
         data: {
@@ -739,19 +686,13 @@ export const purchasesService = {
       return null;
     }
 
-    // Check for duplicate invoice number if it's being changed
-    if (data.invoiceNumber && data.invoiceNumber !== existing.invoiceNumber) {
-      const duplicateInvoice = await prisma.purchase.findFirst({
-        where: {
-          invoiceNumber: data.invoiceNumber,
-          distributorId: existing.distributorId,
-          id: { not: id },
-        },
-      });
-      if (duplicateInvoice) {
-        throw new Error(`Invoice number "${data.invoiceNumber}" already exists for this distributor`);
-      }
-    }
+    // Only a bill given another number or year can turn into one already on file.
+    const recordedOn = existing.invoiceDate.toISOString().slice(0, 10);
+    const invoiceNumber = data.invoiceNumber ?? existing.invoiceNumber;
+    const invoiceDate = data.invoiceDate?.slice(0, 10) ?? recordedOn;
+    const renumbered =
+      invoiceNumberKey(invoiceNumber) !== invoiceNumberKey(existing.invoiceNumber) ||
+      getFinancialYearForDate(invoiceDate) !== getFinancialYearForDate(recordedOn);
 
     const updateData: Record<string, unknown> = {};
 
@@ -785,6 +726,13 @@ export const purchasesService = {
     const updated = await supplierTransaction(async (tx) => {
       const bill = await lockBill(tx, id);
       if (!bill) return null;
+      if (renumbered) {
+        await refuseIfRecorded(
+          tx, bill.shopId,
+          { distributorId: bill.distributorId, invoiceNumber, invoiceDate, billed: bill.billed },
+          { except: id },
+        );
+      }
       if (updateData.netAmount !== undefined && bill.paymentStatus !== 'settled') {
         // Recalculate payment status based on new netAmount (a settled bill stays settled: nothing
         // paid, nothing owed), from what is paid by now.

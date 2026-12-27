@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 
 /**
@@ -140,10 +141,11 @@ export const unbilledSeriesService = {
    * Take the next number for a type and move the series on.
    *
    * Done inside the caller's transaction so a number is never handed out
-   * twice, and never burnt if the purchase it was for fails to save.
+   * twice, and never burnt if the purchase it was for fails to save. A number
+   * already on file (from an imported sheet, say) is passed over.
    */
   async take(
-    tx: { purchaseInvoiceSeries: { findFirst: Function; update: Function } },
+    tx: Prisma.TransactionClient,
     tenantId: string,
     categoryId: string,
   ): Promise<string> {
@@ -151,11 +153,17 @@ export const unbilledSeriesService = {
     if (!series) {
       throw new Error('This product type has no numbering yet. Set its first invoice number before adding purchases.');
     }
-    const updated = await tx.purchaseInvoiceSeries.update({
-      where: { id: series.id },
-      data: { nextNumber: { increment: 1 } },
-    });
-    return `${series.prefix}${updated.nextNumber - 1}`;
+    for (;;) {
+      const updated = await tx.purchaseInvoiceSeries.update({
+        where: { id: series.id },
+        data: { nextNumber: { increment: 1 } },
+      });
+      const invoiceNumber = `${series.prefix}${updated.nextNumber - 1}`;
+      const used = await tx.purchase.count({
+        where: { tenantId, billed: false, invoiceNumber: { equals: invoiceNumber, mode: 'insensitive' } },
+      });
+      if (used === 0) return invoiceNumber;
+    }
   },
 };
 

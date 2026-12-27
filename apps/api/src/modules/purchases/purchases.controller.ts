@@ -1,8 +1,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { prisma } from '../../config/database.js';
 import { GoodsValueError, purchasesService, PurchaseInUseError } from './purchases.service.js';
 import { purchaseImportService } from './purchases.import.js';
 import { DraftError, purchaseImportDrafts } from './purchases.drafts.js';
 import { itemClassifier } from './item-classifier.js';
+import { checkInvoices, DuplicateInvoiceError } from './purchases.duplicates.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 import type {
   ClassifyItemsRequest,
@@ -17,6 +19,10 @@ import { getCurrentUserPermissions } from '../../middleware/permissions.js';
 import { shopsInView } from '../../middleware/shop-view.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+
+/** Refuse a bill already on file, with the recorded one for the screen to show. */
+const refuseDuplicate = (reply: FastifyReply, error: DuplicateInvoiceError) =>
+  reply.status(409).send({ success: false, error: error.message, duplicate: error.existing });
 
 export const purchasesController = {
   async list(
@@ -76,16 +82,18 @@ export const purchasesController = {
 
   async checkInvoice(
     request: FastifyRequest<{
-      Querystring: { distributorId?: string; invoiceNumber?: string };
+      Querystring: { distributorId?: string; invoiceNumber?: string; invoiceDate?: string };
     }>,
     reply: FastifyReply,
   ) {
     try {
-      const { distributorId, invoiceNumber } = request.query;
+      const { distributorId, invoiceNumber, invoiceDate } = request.query;
       if (!invoiceNumber) {
         return sendError(reply, 'invoiceNumber is required', 400);
       }
-      const result = await purchasesService.checkInvoiceExists(invoiceNumber, shopsInView(request.shopFilter!), distributorId);
+      const [result] = await checkInvoices(prisma, shopsInView(request.shopFilter!), [
+        { distributorId: distributorId || null, invoiceNumber, invoiceDate: invoiceDate ?? '', billed: true },
+      ]);
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to check invoice';
@@ -99,7 +107,10 @@ export const purchasesController = {
       if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to import purchases', 400);
       const ctx = { tenantId: request.currentUser!.tenantId, shopId: request.shopFilter!.shopId };
       const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx, request.body.billed !== false) : null;
-      const preview = await purchaseImportService.preview(request.body, ctx);
+      const preview = await purchaseImportService.preview(request.body, {
+        ...ctx,
+        skipKeys: draft ? new Set(draft.discardedKeys) : undefined,
+      });
       // Each check saves the rows and answers it ran with, so nothing is lost.
       if (draft) await purchaseImportDrafts.recordPreview(draft, request.body, preview);
       return sendSuccess(reply, preview);
@@ -354,6 +365,7 @@ export const purchasesController = {
       const purchase = await purchasesService.create(shopId, tenantId, request.body, userId);
       return sendSuccess(reply, purchase, 201);
     } catch (error) {
+      if (error instanceof DuplicateInvoiceError) return refuseDuplicate(reply, error);
       if (error instanceof GoodsValueError) return sendError(reply, error.message, 400);
       const message = error instanceof Error ? error.message : 'Failed to create purchase';
       if (message === 'Distributor not found') {
@@ -452,6 +464,7 @@ export const purchasesController = {
       }
       return sendSuccess(reply, updated);
     } catch (error) {
+      if (error instanceof DuplicateInvoiceError) return refuseDuplicate(reply, error);
       if (error instanceof GoodsValueError) return sendError(reply, error.message, 400);
       const message = error instanceof Error ? error.message : 'Failed to update purchase';
       if (message.includes('already exists')) {

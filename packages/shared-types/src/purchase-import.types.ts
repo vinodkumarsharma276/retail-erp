@@ -1,3 +1,5 @@
+import type { PossibleDuplicate, RecordedInvoice } from './purchase.types';
+
 /**
  * Bulk purchase import (e.g. a Tally purchase register exported to Excel).
  *
@@ -281,6 +283,12 @@ export interface SupplierLookAlike {
   reasons: string[];
 }
 
+/** A recorded bill beside the sheet's version of it. */
+export interface ComparedInvoice extends RecordedInvoice {
+  /** Where the sheet and the recorded bill disagree. */
+  differs: Array<'date' | 'total' | 'units'>;
+}
+
 export interface PurchaseImportPreviewInvoice {
   /** Stable grouping key: supplier + invoice number + date. */
   key: string;
@@ -323,8 +331,10 @@ export interface PurchaseImportPreviewInvoice {
   discountAmount: number;
   gstAmount: number;
   netAmount: number;
-  /** Already recorded for this supplier — will be skipped. */
-  duplicateOf: { purchaseId: string } | null;
+  /** Already recorded for this supplier: never imported, and nothing on file is changed by it. */
+  duplicateOf: ComparedInvoice | null;
+  /** Might be a bill already on file. Imported only when asked for by itself, not with "all". */
+  possibleDuplicate: (ComparedInvoice & Pick<PossibleDuplicate, 'why'>) | null;
   /** Problems that stop this invoice from being imported. */
   errors: string[];
   /** Worth a look, but the invoice can still be imported. */
@@ -363,6 +373,8 @@ export interface PurchaseImportPreview {
     newDistributors: number;
     updatedDistributors: number;
     duplicates: number;
+    /** Invoices that might be on file already, left out of `ready`. */
+    possibleDuplicates: number;
     withErrors: number;
     demoUnits: number;
   };
@@ -376,6 +388,8 @@ export interface PurchaseImportResult {
     status: 'created' | 'skipped' | 'failed';
     purchaseId?: string;
     message?: string;
+    /** The bill on file, when this one was skipped because of it. */
+    duplicateOf?: RecordedInvoice;
   }>;
   created: number;
   skipped: number;

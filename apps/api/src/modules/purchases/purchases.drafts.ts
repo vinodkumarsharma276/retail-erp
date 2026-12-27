@@ -141,7 +141,7 @@ function invoicesFromPreview(
         ? 'imported'
         : inv.duplicateOf
           ? 'recorded'
-          : inv.errors.length > 0
+          : inv.errors.length > 0 || inv.possibleDuplicate
             ? 'problems'
             : 'ready';
     return {
@@ -152,7 +152,7 @@ function invoicesFromPreview(
       units: inv.unitCount,
       netAmount: inv.netAmount,
       status,
-      problems: inv.errors.length,
+      problems: inv.errors.length + (inv.possibleDuplicate ? 1 : 0),
       purchaseId: done?.purchaseId ?? inv.duplicateOf?.purchaseId ?? null,
     };
   });

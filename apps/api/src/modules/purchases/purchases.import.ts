@@ -1,17 +1,21 @@
 import { Prisma } from '@prisma/client';
 import type {
+  ComparedInvoice,
   DistributorOverwriteField,
   ImportAttributeDefinition,
+  ImportDraftInvoice,
   PurchaseImportPreview,
   PurchaseImportPreviewInvoice,
   PurchaseImportRequest,
   PurchaseImportResult,
   PurchaseImportRow,
+  RecordedInvoice,
   SupplierLookAlike,
 } from '@retailerp/shared-types';
-import { describeGstin, importInvoiceKey as sharedImportInvoiceKey, nameSimilarity, normalizePhone, normalizeTaxId, provablyDifferentBusinesses, SIMILAR_NAME_THRESHOLD, supplierNameKey } from '@retailerp/shared-utils';
+import { describeGstin, formatDateIN, getFinancialYearForDate, invoiceNumberKey, importInvoiceKey as sharedImportInvoiceKey, nameSimilarity, normalizePhone, normalizeTaxId, provablyDifferentBusinesses, SIMILAR_NAME_THRESHOLD, supplierNameKey } from '@retailerp/shared-utils';
 import { prisma } from '../../config/database.js';
-import { applySupplierAdvances } from '../distributors/supplier-advances.js';
+import { applySupplierAdvances, lockSuppliers, supplierTransaction } from '../distributors/supplier-advances.js';
+import { checkInvoices, DuplicateInvoiceError } from './purchases.duplicates.js';
 
 /**
  * Bulk import of purchases from a spreadsheet (a Tally purchase register,
@@ -70,6 +74,8 @@ const FILLABLE_FIELDS = [
 interface PlanContext {
   tenantId: string;
   shopId: string;
+  /** Invoices of the saved sheet that are out of it: set aside, or imported before. */
+  skipKeys?: ReadonlySet<string>;
 }
 
 interface CategoryWithAttributes {
@@ -153,6 +159,16 @@ function findLookAlikes(
   const weight = (l: SupplierLookAlike) => (l.reasons.length - (l.reasons.some((r) => r.startsWith('similar')) ? 1 : 0)) * 2 + l.score;
   return out.sort((a, b) => weight(b) - weight(a)).slice(0, 3);
 }
+
+/** A recorded bill beside what the sheet says of it. */
+const compareWithSheet = <T extends RecordedInvoice>(recorded: T, sheet: PurchaseImportPreviewInvoice): T & ComparedInvoice => {
+  const differs: ComparedInvoice['differs'] = [];
+  if (recorded.invoiceDate !== sheet.invoiceDate) differs.push('date');
+  // A rupee apart is rounding.
+  if (Math.abs(recorded.netAmount - sheet.netAmount) > 1) differs.push('total');
+  if (recorded.unitCount !== sheet.unitCount) differs.push('units');
+  return { ...recorded, differs };
+};
 
 async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
   const rows = request.rows;
@@ -474,38 +490,67 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
       gstAmount,
       netAmount,
       duplicateOf: null,
+      possibleDuplicate: null,
       errors,
       warnings,
     });
   }
 
   // --- Already recorded? ---------------------------------------------------
-  const matchedIds = [...new Set(invoices.map((i) => i.distributor.matchedId).filter(Boolean))] as string[];
-  if (matchedIds.length > 0) {
-    const existing = await prisma.purchase.findMany({
-      where: { tenantId: ctx.tenantId, distributorId: { in: matchedIds } },
-      select: { id: true, distributorId: true, invoiceNumber: true },
-    });
-    const seen = new Map(existing.map((p) => [`${p.distributorId}|${lower(p.invoiceNumber)}`, p.id]));
-    for (const inv of invoices) {
-      const id = inv.distributor.matchedId && seen.get(`${inv.distributor.matchedId}|${lower(inv.invoiceNumber)}`);
-      if (id) inv.duplicateOf = { purchaseId: id };
-    }
+  const checks = await checkInvoices(prisma, [ctx.shopId], invoices.map((inv) => ({
+    distributorId: inv.distributor.matchedId,
+    invoiceNumber: inv.invoiceNumber,
+    invoiceDate: inv.invoiceDate,
+    billed: request.billed !== false,
+  })));
+  for (const [i, inv] of invoices.entries()) {
+    const { duplicate, possible } = checks[i];
+    if (duplicate) inv.duplicateOf = compareWithSheet(duplicate, inv);
+    if (possible) inv.possibleDuplicate = compareWithSheet(possible, inv);
   }
 
-  // The same invoice number twice for one supplier in this file, on
-  // different dates — almost always a typo; import neither until fixed.
+  /** One supplier's number in one financial year, as the check against recorded bills has it. */
+  const sameBillKey = (supplier: string, invoiceNumber: string, invoiceDate: string) =>
+    [supplier, invoiceNumberKey(invoiceNumber), getFinancialYearForDate(invoiceDate) ?? ''].join('|');
+
+  // The same bill twice in this file: another date, the number written another way, or the
+  // supplier under two names. Import neither until one is set aside.
   const byInvoice = new Map<string, PurchaseImportPreviewInvoice[]>();
   for (const inv of invoices) {
-    const k = `${nameKey(inv.distributor.name)}|${lower(inv.invoiceNumber)}`;
+    if (!inv.invoiceNumber || ctx.skipKeys?.has(inv.key)) continue;
+    const k = sameBillKey(inv.distributor.matchedId ?? nameKey(inv.distributor.name), inv.invoiceNumber, inv.invoiceDate);
     byInvoice.set(k, [...(byInvoice.get(k) ?? []), inv]);
   }
   for (const list of byInvoice.values()) {
-    if (list.length > 1 && list[0].invoiceNumber) {
-      for (const inv of list) {
-        inv.errors.push(`Invoice ${inv.invoiceNumber} appears ${list.length} times for this supplier with different dates.`);
-      }
+    if (list.length < 2) continue;
+    for (const inv of list) {
+      const others = list.filter((other) => other !== inv).map((other) =>
+        `${other.invoiceNumber} dated ${formatDateIN(other.invoiceDate)} (row ${other.rowNumbers[0]})`);
+      inv.errors.push(
+        `This invoice is in the sheet ${list.length} times for this supplier — also as ${others.join(', ')}. Discard the wrong one, or correct the sheet and upload it again.`,
+      );
     }
+  }
+
+  // The same bill waiting in another uploaded sheet. Either can be imported; the other is then
+  // refused as already recorded.
+  const otherSheets = await prisma.purchaseImportDraft.findMany({
+    where: {
+      tenantId: ctx.tenantId, shopId: ctx.shopId, status: 'open', billed: request.billed !== false,
+      ...(request.draftId ? { id: { not: request.draftId } } : {}),
+    },
+    select: { fileName: true, createdAt: true, invoices: true },
+  });
+  const waiting = new Map<string, string>();
+  for (const sheet of otherSheets) {
+    for (const inv of (sheet.invoices ?? []) as unknown as ImportDraftInvoice[]) {
+      if (inv.status !== 'identify' && inv.status !== 'ready' && inv.status !== 'problems') continue;
+      waiting.set(sameBillKey(nameKey(inv.supplier), inv.invoiceNumber, inv.invoiceDate), `"${sheet.fileName}", uploaded ${formatDateIN(sheet.createdAt)}`);
+    }
+  }
+  for (const inv of invoices) {
+    const where = !inv.duplicateOf && waiting.get(sameBillKey(nameKey(inv.distributor.name), inv.invoiceNumber, inv.invoiceDate));
+    if (where) inv.warnings.push(`Also waiting for review in ${where}. Import it from one of the two sheets; the other will then show it as already recorded.`);
   }
 
   invoices.sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.invoiceNumber.localeCompare(b.invoiceNumber));
@@ -557,12 +602,13 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
     categoryAttributes,
     summary: {
       invoices: invoices.length,
-      ready: invoices.filter((i) => i.errors.length === 0 && !i.duplicateOf).length,
+      ready: invoices.filter((i) => i.errors.length === 0 && !i.duplicateOf && !i.possibleDuplicate).length,
       units: invoices.reduce((s, i) => s + i.unitCount, 0),
       newDistributors: newSuppliers.size,
       updatedDistributors: updatesById.size,
       duplicates: invoices.filter((i) => i.duplicateOf).length,
-      withErrors: invoices.filter((i) => i.errors.length > 0).length,
+      possibleDuplicates: invoices.filter((i) => i.possibleDuplicate).length,
+      withErrors: invoices.filter((i) => i.errors.length > 0 && !i.duplicateOf).length,
       demoUnits: invoices.reduce(
         (s, i) => s + i.items.filter((item) => item.isDemoUnit).reduce((n, item) => n + item.quantity, 0),
         0,
@@ -572,6 +618,13 @@ async function plan(request: PurchaseImportRequest, ctx: PlanContext) {
   return { preview, rows };
 }
 
+const skippedFor = (recorded: RecordedInvoice) => ({
+  status: 'skipped' as const,
+  purchaseId: recorded.purchaseId,
+  message: new DuplicateInvoiceError(recorded).message,
+  duplicateOf: recorded,
+});
+
 export const purchaseImportService = {
   async preview(request: PurchaseImportRequest, ctx: PlanContext): Promise<PurchaseImportPreview> {
     return (await plan(request, ctx)).preview;
@@ -579,7 +632,7 @@ export const purchaseImportService = {
 
   async commit(
     request: PurchaseImportRequest,
-    ctx: PlanContext & { userId: string; skipKeys?: ReadonlySet<string> },
+    ctx: PlanContext & { userId: string },
   ): Promise<PurchaseImportResult> {
     const { preview, rows } = await plan(request, ctx);
     const rowByNumber = new Map(rows.map((r) => [r.rowNumber, r]));
@@ -662,25 +715,33 @@ export const purchaseImportService = {
     for (const inv of chosen) {
       const base = { key: inv.key, invoiceNumber: inv.invoiceNumber, distributorName: inv.distributor.name };
       if (inv.duplicateOf) {
-        results.push({ ...base, status: 'skipped', purchaseId: inv.duplicateOf.purchaseId, message: 'Already recorded' });
+        results.push({ ...base, ...skippedFor(inv.duplicateOf) });
         continue;
       }
       if (inv.errors.length > 0) {
         results.push({ ...base, status: 'failed', message: inv.errors[0] });
         continue;
       }
+      if (inv.possibleDuplicate && !wanted) {
+        const other = inv.possibleDuplicate;
+        results.push({
+          ...base, status: 'failed',
+          message: `This may be a bill already on file (${other.invoiceNumber} from ${other.supplier}, ${formatDateIN(other.invoiceDate)}). Compare them, then import it on its own.`,
+        });
+        continue;
+      }
 
       try {
-        const outcome = await prisma.$transaction(async (tx) => {
+        const outcome = await supplierTransaction(async (tx) => {
           // Only suppliers on file reach here: an unmatched one is an error in the plan.
           const distributorId = inv.distributor.matchedId!;
-          // Re-check inside the transaction: an earlier invoice in this run
-          // may have recorded the same supplier invoice.
-          const dup = await tx.purchase.findFirst({
-            where: { tenantId: ctx.tenantId, distributorId, invoiceNumber: { equals: inv.invoiceNumber, mode: 'insensitive' } },
-            select: { id: true },
-          });
-          if (dup) return { skipped: dup.id };
+          // Asked again once the supplier is ours: another import, or someone typing the bill in,
+          // may have recorded it since the sheet was checked.
+          await lockSuppliers(tx, [distributorId]);
+          const [now] = await checkInvoices(tx, [ctx.shopId], [
+            { distributorId, invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, billed: request.billed !== false },
+          ]);
+          if (now.duplicate) return { skipped: now.duplicate };
 
           const purchase = await tx.purchase.create({
             data: {
@@ -791,8 +852,8 @@ export const purchaseImportService = {
           return { created: purchase.id };
         });
 
-        if ('skipped' in outcome) {
-          results.push({ ...base, status: 'skipped', purchaseId: outcome.skipped, message: 'Already recorded' });
+        if (outcome.skipped) {
+          results.push({ ...base, ...skippedFor(outcome.skipped) });
         } else {
           results.push({ ...base, status: 'created', purchaseId: outcome.created });
         }

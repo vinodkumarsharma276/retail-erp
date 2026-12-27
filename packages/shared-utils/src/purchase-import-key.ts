@@ -18,3 +18,15 @@ export function supplierNameKey(name: string): string {
 export function importInvoiceKey(row: { distributorName: string; invoiceNumber: string; invoiceDate: string }): string {
   return [supplierNameKey(row.distributorName), lower(row.invoiceNumber), clean(row.invoiceDate)].join('|');
 }
+
+/**
+ * An invoice number reduced for comparison: "GST/0045", "gst-45" and "GST 45" are one number.
+ * Capitals and separators vary with who types it, and Excel drops leading zeros. Where one part
+ * ends and the next begins still counts, so "1/11" is not "11/1".
+ */
+export function invoiceNumberKey(invoiceNumber: string | undefined | null): string {
+  return lower(invoiceNumber)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/(^|[^0-9])0+(?=[0-9])/g, '$1');
+}
