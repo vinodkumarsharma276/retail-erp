@@ -521,36 +521,6 @@ export function useCallListQuery(date: string, zone?: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Reschedule installment
-// ---------------------------------------------------------------------------
-export function useRescheduleInstallmentMutation() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({
-      installmentId,
-      payload,
-    }: {
-      installmentId: string;
-      payload: {
-        newDate: string;
-        notes?: string;
-      };
-    }) => {
-      const { data } = await apiClient.post<ApiResponse<Installment>>(
-        `/installments/${installmentId}/reschedule`,
-        payload,
-      );
-      return data.data!;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['installments'] });
-      queryClient.invalidateQueries({ queryKey: ['sales'] });
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Revert (undo) a payment
 // ---------------------------------------------------------------------------
 export function useRevertPaymentMutation() {
@@ -560,104 +530,12 @@ export function useRevertPaymentMutation() {
     mutationFn: async ({
       paymentId,
       reason,
-      applyInterest,
-      cascade,
     }: {
       paymentId: string;
       reason: string;
-      applyInterest?: { amount: number; notes?: string };
-      cascade?: boolean;
     }) => {
       const { data } = await apiClient.post(
         `/installments/payments/${paymentId}/revert`,
-        { reason, applyInterest, cascade },
-      );
-      return data.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['installments'] });
-      queryClient.invalidateQueries({ queryKey: ['sales'] });
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Undo a reschedule — preview + mutation
-// ---------------------------------------------------------------------------
-export interface UndoReschedulePreviewIneligible {
-  eligible: false;
-  reason: string;
-}
-
-export interface UndoReschedulePreviewSubRow {
-  eligible: true;
-  branch: 'sub_row';
-  subRowId: string;
-  subRowLabel: string;
-  amount: number;
-  newDueDate: string;
-  sourceId: string;
-  sourceLabel: string;
-  sourceDueDate: string;
-  rescheduledAt: string | null;
-  rescheduledBy: string | null;
-}
-
-export interface UndoReschedulePreviewRedistribute {
-  eligible: true;
-  branch: 'redistribute';
-  restoresPrimaryNumber: number;
-  carryover: number;
-  promisedDate: string | null;
-  targets: Array<{
-    id: string;
-    installmentNumber: number;
-    currentAmountDue: number;
-    currentRemaining: number;
-    delta: number;
-    newAmountDue: number;
-    newRemaining: number;
-    eligible: boolean;
-  }>;
-  redistLogId: string;
-  rescheduledAt: string | null;
-  rescheduledBy: string | null;
-}
-
-export type UndoReschedulePreview =
-  | UndoReschedulePreviewIneligible
-  | UndoReschedulePreviewSubRow
-  | UndoReschedulePreviewRedistribute;
-
-export function useUndoReschedulePreviewQuery(
-  installmentId: string | undefined,
-  enabled: boolean,
-) {
-  return useQuery({
-    queryKey: ['installments', 'undo-reschedule-preview', installmentId],
-    enabled: !!installmentId && enabled,
-    queryFn: async () => {
-      const { data } = await apiClient.get<ApiResponse<UndoReschedulePreview>>(
-        `/installments/${installmentId}/undo-reschedule/preview`,
-      );
-      return data.data!;
-    },
-  });
-}
-
-export function useUndoRescheduleMutation() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({
-      installmentId,
-      reason,
-    }: {
-      installmentId: string;
-      reason: string;
-    }) => {
-      const { data } = await apiClient.post(
-        `/installments/${installmentId}/undo-reschedule`,
         { reason },
       );
       return data.data;
@@ -676,23 +554,14 @@ export interface SettlementQuote {
   scheduleId: string;
   saleId: string;
   saleNumber: string;
-  totalPrincipal: number;
-  totalInterest: number;
-  fileCharge: number;
-  numInstallments: number;
-  unpaidPrincipal: number;
-  unpaidFileCharge: number;
-  earnedInterest: number;
-  waivedInterest: number;
-  finalSettlement: number;
-  unpaidCount: number;
-  perInstallment: {
-    principalShare: number;
-    interestShare: number;
-    fileChargeShare: number;
-    emiAmount: number;
-  };
   asOf: string;
+  unpaidCount: number;
+  /** Still owed on the unpaid EMIs, interest included. */
+  outstanding: number;
+  waivedInterest: number;
+  creditUsed: number;
+  /** What the customer pays now. */
+  finalSettlement: number;
 }
 
 export function useSettlementQuoteQuery(scheduleId: string | undefined, enabled = true) {

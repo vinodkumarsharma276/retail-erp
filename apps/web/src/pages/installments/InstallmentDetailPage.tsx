@@ -21,7 +21,7 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useScheduleDetailQuery, useRevertPaymentMutation, useMovePaymentMutation, useCorrectPaymentMutation, useUndoReschedulePreviewQuery, useUndoRescheduleMutation, useInstallmentPromisesQuery, useUpdatePenaltyPerDayMutation } from '../../hooks/useInstallments';
+import { useScheduleDetailQuery, useRevertPaymentMutation, useMovePaymentMutation, useCorrectPaymentMutation, useInstallmentPromisesQuery, useUpdatePenaltyPerDayMutation } from '../../hooks/useInstallments';
 import { useToastStore } from '../../stores/toast-store';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PaymentTimeline } from '../../components/PaymentTimeline';
@@ -45,7 +45,7 @@ export function InstallmentDetailPage() {
   const { data: promises = [] } = useInstallmentPromisesQuery({ scheduleId });
   const can = useCanCheck();
   const canCollect = can('installments.record_payment');
-  // Undo / move / correct payments, undo reschedules, cancel a mistaken promise.
+  // Undo / move / correct payments, cancel a mistaken promise.
   const canCorrect = can('installments.revert_payment');
   const canCancelPromise = canCorrect;
   // EMIs to pre-tick in the promise dialog; null = closed.
@@ -69,20 +69,11 @@ export function InstallmentDetailPage() {
     installmentNumber: number | null;
     /** Original payment date (YYYY-MM-DD) — pre-filled in the move-payment flow. */
     originalPaymentDate: string | null;
-    /** Installment due date — used to compute days-overdue suggestion. */
     dueDate: string | null;
-    /**
-     * Remaining balance the row will have AFTER the revert. Drives the
-     * suggested overdue-interest calculation (interest is on what's owed,
-     * not on what was originally due).
-     */
-    expectedRemainingAfterRevert: number;
+    /** What this EMI will owe once the payment is undone. */
+    owedAfterUndo: number;
   } | null>(null);
   const [revertReason, setRevertReason] = useState('');
-  const [revertApplyInterest, setRevertApplyInterest] = useState(false);
-  const [revertInterestAmount, setRevertInterestAmount] = useState<string>('');
-  const [revertInterestNotes, setRevertInterestNotes] = useState('');
-  const [revertCascade, setRevertCascade] = useState(true);
   // "Fix mis-record" mode inside the revert dialog
   const [revertMoveEnabled, setRevertMoveEnabled] = useState(false);
   const [revertMoveTargetId, setRevertMoveTargetId] = useState('');
@@ -112,28 +103,20 @@ export function InstallmentDetailPage() {
   const [modifyInterestAmount, setModifyInterestAmount] = useState('');
   const [modifyInterestNotes, setModifyInterestNotes] = useState('');
   const correctMutation = useCorrectPaymentMutation();
-
-  // Undo reschedule dialog state
-  const [undoRescheduleTarget, setUndoRescheduleTarget] = useState<{
-    installmentId: string;
-    installmentLabel: string;
-  } | null>(null);
-  const [undoRescheduleReason, setUndoRescheduleReason] = useState('');
-  const undoReschedulePreviewQuery = useUndoReschedulePreviewQuery(
-    undoRescheduleTarget?.installmentId,
-    !!undoRescheduleTarget,
-  );
-  const undoRescheduleMutation = useUndoRescheduleMutation();
+  const addToast = useToastStore((s) => s.addToast);
+  const showRefusal = (err: unknown) =>
+    addToast({
+      type: 'error',
+      message:
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ??
+        'Something went wrong. Please try again.',
+    });
 
   // Each dialog's reset, hoisted out of its render block so Escape can reach
   // it as well as the backdrop and the close button.
   const closeRevert = useCallback(() => {
     setRevertTarget(null);
     setRevertReason('');
-    setRevertApplyInterest(false);
-    setRevertInterestAmount('');
-    setRevertInterestNotes('');
-    setRevertCascade(true);
     setRevertMoveEnabled(false);
     setRevertMoveTargetId('');
     setRevertMovePaymentDate('');
@@ -151,33 +134,12 @@ export function InstallmentDetailPage() {
     setModifyInterestNotes('');
   }, []);
 
-  const closeUndoResched = useCallback(() => {
-    setUndoRescheduleTarget(null);
-    setUndoRescheduleReason('');
-  }, []);
-
   useEscapeKey(!!revertTarget, closeRevert);
   useEscapeKey(!!modifyTarget, closeModify);
-  useEscapeKey(!!undoRescheduleTarget, closeUndoResched);
 
   // Toggle to show/hide rescheduled (superseded) rows
   const [showRescheduled, setShowRescheduled] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
-  // Per-row override: when an overdue installment has been absorbed into
-  // future primaries (remainingAmount === 0) the Pay button is hidden by
-  // default. Toggling "Record manually" for that row re-enables it so the
-  // collector can still record cash actually received against the missed
-  // installment (server treats it as an overpayment that R7 distributes).
-  const [manuallyEnabled, setManuallyEnabled] = useState<Set<string>>(new Set());
-  const toggleManual = (id: string) => {
-    setManuallyEnabled((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
   // Loading
   if (isLoading) {
     return (
@@ -208,27 +170,6 @@ export function InstallmentDetailPage() {
   }
 
   const { schedule, installments, sale, customer, product } = data;
-
-  // Compute distribution preview for the Undo dialog.
-  // Returns how the given amount will be spread across upcoming installments
-  // (or that a new installment will be created).
-  const computeDistributionPreview = (amount: number, excludeId: string) => {
-    const upcoming = installments.filter(
-      (i: any) =>
-        ['upcoming', 'due_today', 'overdue'].includes(i.status) &&
-        Number(i.remainingAmount) > 0 &&
-        !i.isRescheduled &&
-        i.id !== excludeId,
-    );
-    if (upcoming.length === 0) {
-      return { count: 0, perRow: amount, createNew: true };
-    }
-    return {
-      count: upcoming.length,
-      perRow: Math.round((amount / upcoming.length) * 100) / 100,
-      createNew: false,
-    };
-  };
 
   const rescheduledCount = installments.filter(
     (i: any) => i.status === InstallmentStatus.RESCHEDULED,
@@ -312,6 +253,9 @@ export function InstallmentDetailPage() {
               label="Total Payable"
               value={formatINR(schedule.totalPayable)}
             />
+            {Number(schedule.creditBalance ?? 0) > 0 && (
+              <InfoRow label="Credit (paid extra)" value={formatINR(Number(schedule.creditBalance))} />
+            )}
           </dl>
         </div>
 
@@ -453,17 +397,13 @@ export function InstallmentDetailPage() {
                 <th className="px-3 py-2.5 text-left font-medium text-muted-foreground">
                   Actions
                 </th>
-                <th className="px-3 py-2.5 text-left font-medium text-muted-foreground">
-                  Override
-                </th>
               </tr>
             </thead>
             <tbody>
               {visibleInstallments.map((inst) => {
                 const remNum = Number(inst.remainingAmount) || 0;
                 const statusActionable = actionableStatuses.includes(inst.status);
-                const isAbsorbed = statusActionable && remNum <= 0;
-                const canPay = canCollect && statusActionable && (remNum > 0 || manuallyEnabled.has(inst.id));
+                const canPay = canCollect && statusActionable && remNum > 0;
                 // Payments come newest first.
                 const lastPayment = inst.payments?.[0] ?? null;
                 const activePromises = promisesByInstallmentId.get(inst.id) ?? [];
@@ -573,48 +513,6 @@ export function InstallmentDetailPage() {
                             Moved to #{inst.rescheduledTo.installmentNumber}
                           </span>
                         )}
-                        {/* Undo Reschedule — visible on:
-                             1) sub-rows created by a reschedule that have no payment yet, OR
-                             2) primary rows fully absorbed into future installments
-                                (status overdue + remaining=0 + paid=0).
-                             The server's preview endpoint enforces actual eligibility. */}
-                        {(() => {
-                          const remNumLocal = Number(inst.remainingAmount);
-                          const paidNumLocal = Number(inst.amountPaid);
-                          const isResubRow =
-                            inst.rescheduledFromId &&
-                            inst.parentInstallmentNumber != null &&
-                            paidNumLocal === 0 &&
-                            !inst.isRescheduled &&
-                            (inst.status === InstallmentStatus.UPCOMING ||
-                              inst.status === InstallmentStatus.DUE_TODAY ||
-                              inst.status === InstallmentStatus.OVERDUE);
-                          const isAbsorbedPrimary =
-                            inst.parentInstallmentNumber == null &&
-                            inst.status === InstallmentStatus.OVERDUE &&
-                            remNumLocal === 0 &&
-                            paidNumLocal === 0;
-                          if (!canCorrect || (!isResubRow && !isAbsorbedPrimary)) return null;
-                          return (
-                            <button
-                              onClick={() => {
-                                setUndoRescheduleTarget({
-                                  installmentId: inst.id,
-                                  installmentLabel: formatInstallmentLabel(inst),
-                                });
-                                setUndoRescheduleReason('');
-                              }}
-                              title="Undo the reschedule that created/affected this row"
-                              className={cn(
-                                'flex items-center gap-1 rounded-md border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/30 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400',
-                                'hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors',
-                              )}
-                            >
-                              <Undo2 className="h-3 w-3" />
-                              Undo Reschedule
-                            </button>
-                          );
-                        })()}
                         {canCorrect && lastPayment && inst.status !== 'rescheduled' && (
                           <button
                             onClick={() =>
@@ -635,12 +533,7 @@ export function InstallmentDetailPage() {
                                     ? inst.dueDate.split('T')[0]
                                     : new Date(inst.dueDate).toISOString().split('T')[0]
                                   : null,
-                                expectedRemainingAfterRevert:
-                                  Number(inst.amountDue) -
-                                  Math.max(
-                                    0,
-                                    Number(inst.amountPaid) - Number(lastPayment.amount),
-                                  ),
+                                owedAfterUndo: owedAfterUndo(inst, lastPayment),
                               })
                             }
                             title="Undo last payment"
@@ -693,39 +586,6 @@ export function InstallmentDetailPage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
-                      {isAbsorbed && canCorrect ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleManual(inst.id)}
-                          className="inline-flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                          title={
-                            manuallyEnabled.has(inst.id)
-                              ? 'Disable manual recording for this row.'
-                              : 'This installment was absorbed into future installments. Toggle on to record a missed payment manually.'
-                          }
-                        >
-                          <span
-                            className={cn(
-                              'relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors',
-                              manuallyEnabled.has(inst.id)
-                                ? 'bg-emerald-500/70'
-                                : 'bg-muted',
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                'absolute top-0.5 h-3 w-3 rounded-full bg-background transition-transform',
-                                manuallyEnabled.has(inst.id) ? 'left-3.5' : 'left-0.5',
-                              )}
-                            />
-                          </span>
-                          {manuallyEnabled.has(inst.id) ? 'Manual on' : 'Enable Pay'}
-                        </button>
-                      ) : (
-                        <span className="text-xs text-muted-foreground/50">—</span>
-                      )}
-                    </td>
                   </tr>
                 );
               })}
@@ -767,25 +627,6 @@ export function InstallmentDetailPage() {
 
       {/* Revert payment confirmation dialog */}
       {revertTarget && (() => {
-        // Compute suggested overdue interest if the row's due date has passed.
-        // Mirrors the server formula: monthlyRate% / 30 / day, on the
-        // expected post-revert remaining balance.
-        const monthlyRate = Number(sale?.interestRate ?? 0);
-        let daysOverdue = 0;
-        if (revertTarget.dueDate) {
-          const due = new Date(revertTarget.dueDate);
-          const today = new Date();
-          const dueDay = Date.UTC(due.getFullYear(), due.getMonth(), due.getDate());
-          const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-          daysOverdue = Math.max(
-            0,
-            Math.floor((todayDay - dueDay) / (1000 * 60 * 60 * 24)),
-          );
-        }
-        const dailyRate = monthlyRate / 100 / 30;
-        const suggestedInterest = Math.round(
-          revertTarget.expectedRemainingAfterRevert * dailyRate * daysOverdue * 100,
-        ) / 100;
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div className="absolute inset-0 bg-black/50" onClick={closeRevert} />
@@ -839,151 +680,36 @@ export function InstallmentDetailPage() {
               );
             })()}
 
-            {/* Optional: apply overdue interest at the same time */}
-            {daysOverdue > 0 && suggestedInterest > 0 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-900/40 p-3 space-y-2">
-                <div>
-                  <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-                    Overdue interest available
+            {/* ── What will happen ───────────────────────────────────── */}
+            <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
+              <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
+              <div className="space-y-1">
+                {revertMoveEnabled ? (
+                  <p>
+                    The {formatINR(revertTarget.amount)} goes to the installment you choose. If that is more than it
+                    owes, the rest goes to the oldest unpaid installment, and only then to credit.
                   </p>
-                  <p className="text-xs text-amber-800 dark:text-amber-300">
-                    {daysOverdue} days overdue · suggested {formatINR(suggestedInterest)}{' '}
-                    on remaining {formatINR(revertTarget.expectedRemainingAfterRevert)}
+                ) : (
+                  <p>
+                    <span className="font-medium">After undo:</span> {formatINR(revertTarget.owedAfterUndo)} will be owed
+                    on installment {revertTarget.installmentLabel}. Other payments stay as they are.
                   </p>
-                </div>
-                <label className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={revertApplyInterest}
-                    onChange={(e) => {
-                      setRevertApplyInterest(e.target.checked);
-                      if (e.target.checked && !revertInterestAmount) {
-                        setRevertInterestAmount(String(suggestedInterest));
-                      }
-                    }}
-                    className="mt-0.5 rounded border-amber-300"
-                  />
-                  <span>
-                    Apply overdue interest along with this revert. The interest
-                    will be added to the installment before it gets absorbed
-                    into future installments.
-                  </span>
-                </label>
-                {revertApplyInterest && (
-                  <div className="space-y-1.5 pl-6">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={revertInterestAmount}
-                        onChange={(e) => setRevertInterestAmount(e.target.value)}
-                        placeholder={String(suggestedInterest)}
-                        className="flex-1 min-w-0 rounded-md border bg-field px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevertInterestAmount(String(suggestedInterest))}
-                        className="shrink-0 text-xs text-primary hover:underline"
-                      >
-                        use
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={revertInterestNotes}
-                      onChange={(e) => setRevertInterestNotes(e.target.value)}
-                      placeholder="Note (optional)"
-                      className="w-full rounded-md border bg-field px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
-                  </div>
                 )}
+                <p>
+                  {revertMoveEnabled
+                    ? 'A shortfall this payment spread over later installments, or a deduction it earned, is taken back.'
+                    : 'Anything this payment caused is undone with it: a shortfall spread over later installments, an early-payment deduction, interest waived by a final settlement, or credit from paying extra.'}
+                </p>
               </div>
-            )}
-
-            {/* ── Distribution preview ───────────────────────────────── */}
-            {(() => {
-              const interestAmt = revertApplyInterest ? Number(revertInterestAmount) || 0 : 0;
-              const totalToDistribute = revertTarget.expectedRemainingAfterRevert + interestAmt;
-              const preview = computeDistributionPreview(totalToDistribute, revertTarget.installmentId);
-              return (
-                <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
-                  <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
-                  <div>
-                    <span className="font-medium">After revert:</span>{' '}
-                    {formatINR(totalToDistribute)} will be{' '}
-                    {preview.createNew
-                      ? 'placed in a new installment (due today) — no upcoming installments remain.'
-                      : `distributed across ${preview.count} upcoming installment${preview.count !== 1 ? 's' : ''} (+${formatINR(preview.perRow)} each).`}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* ── Cascade: shift subsequent paid installments ────────── */}
-            {!revertMoveEnabled && (() => {
-              const srcNum = revertTarget.installmentNumber;
-              if (srcNum == null) return null;
-              const chain: Array<{ from: number; to: number; label: string; amount: number; paymentDate: string | null }> = [];
-              let cur = srcNum + 1;
-              while (true) {
-                const next = installments.find(
-                  (i: any) =>
-                    i.installmentNumber === cur &&
-                    i.parentInstallmentNumber == null &&
-                    !i.isRescheduled &&
-                    i.status === 'paid',
-                );
-                if (!next) break;
-                const lastP = next.payments?.[next.payments.length - 1] ?? null;
-                chain.push({
-                  from: cur,
-                  to: cur - 1,
-                  label: formatInstallmentLabel(next),
-                  amount: lastP ? Number(lastP.amount) : 0,
-                  paymentDate: lastP?.paymentDate
-                    ? (typeof lastP.paymentDate === 'string' ? lastP.paymentDate.split('T')[0] : new Date(lastP.paymentDate).toISOString().split('T')[0])
-                    : null,
-                });
-                cur += 1;
-              }
-              if (chain.length === 0) return null;
-              return (
-                <div className="rounded-lg border border-violet-200 bg-violet-50 dark:bg-violet-900/20 dark:border-violet-900/40 p-3 space-y-2">
-                  <label className="flex items-start gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={revertCascade}
-                      onChange={(e) => setRevertCascade(e.target.checked)}
-                      className="mt-0.5 rounded border-violet-300"
-                    />
-                    <div>
-                      <p className="text-sm font-semibold text-violet-900 dark:text-violet-200">
-                        Shift subsequent payments up
-                      </p>
-                      <p className="text-xs text-violet-700 dark:text-violet-300">
-                        {chain.length} paid installment{chain.length > 1 ? 's' : ''} after #{srcNum} will shift back by one slot.
-                      </p>
-                    </div>
-                  </label>
-                  {revertCascade && (
-                    <div className="pl-6 space-y-0.5">
-                      {chain.map((c) => (
-                        <p key={c.from} className="text-xs text-violet-800 dark:text-violet-300">
-                          #{c.from} → #{c.to}{c.paymentDate ? ` (payment date: ${c.paymentDate})` : ''}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+            </div>
 
             {/* ── Fix Mis-record section ─────────────────────────────── */}
             {(() => {
               const moveTargetOptions = installments.filter(
                 (i: any) =>
                   i.id !== revertTarget.installmentId &&
-                  i.status !== 'rescheduled',
+                  i.status !== 'rescheduled' &&
+                  Number(i.remainingAmount) > 0,
               );
 
               let targetSuggestedInterest = 0;
@@ -1155,7 +881,7 @@ export function InstallmentDetailPage() {
                       paymentDate: revertMovePaymentDate || undefined,
                       applyInterestOnTarget: interestPayload,
                     },
-                    { onSuccess: closeRevert },
+                    { onSuccess: closeRevert, onError: showRefusal },
                   );
                 }}
                 className={cn(
@@ -1177,18 +903,12 @@ export function InstallmentDetailPage() {
                 disabled={revertMutation.isPending}
                 onClick={() => {
                   const autoReasonRevert = `Reverting payment of ${formatINR(revertTarget.amount)} on installment ${revertTarget.installmentLabel}.`;
-                  const interestPayload =
-                    revertApplyInterest && Number(revertInterestAmount) > 0
-                      ? { amount: Number(revertInterestAmount), notes: revertInterestNotes.trim() || undefined }
-                      : undefined;
                   revertMutation.mutate(
                     {
                       paymentId: revertTarget.paymentId,
                       reason: revertReason.trim() || autoReasonRevert,
-                      applyInterest: interestPayload,
-                      cascade: revertCascade,
                     },
-                    { onSuccess: closeRevert },
+                    { onSuccess: closeRevert, onError: showRefusal },
                   );
                 }}
                 className={cn(
@@ -1235,22 +955,13 @@ export function InstallmentDetailPage() {
                         <dd className="font-medium">{formatDateIN(revertTarget.originalPaymentDate)}</dd>
                       </div>
                     )}
-                    <div className="flex justify-between border-t pt-1.5 mt-1.5">
-                      <dt className="text-muted-foreground">Balance after revert</dt>
-                      <dd className="font-semibold text-red-600">
-                        {formatINR(
-                          revertTarget.expectedRemainingAfterRevert +
-                            (revertApplyInterest ? Number(revertInterestAmount) || 0 : 0),
-                        )}
-                      </dd>
-                    </div>
+                    {!revertMoveEnabled && (
+                      <div className="flex justify-between border-t pt-1.5 mt-1.5">
+                        <dt className="text-muted-foreground">Owed after undo</dt>
+                        <dd className="font-semibold text-red-600">{formatINR(revertTarget.owedAfterUndo)}</dd>
+                      </div>
+                    )}
                   </dl>
-                </div>
-
-                <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-900/40 p-3">
-                  <p className="text-xs text-amber-800 dark:text-amber-300">
-                    This action will restore the installment balance and log the reversal in the activity timeline.
-                  </p>
                 </div>
 
                 <button
@@ -1492,7 +1203,7 @@ export function InstallmentDetailPage() {
                         reason: modifyReason.trim() || autoReason,
                         applyInterest: interestPayload,
                       },
-                      { onSuccess: closeModify },
+                      { onSuccess: closeModify, onError: showRefusal },
                     );
                   }}
                   className={cn(
@@ -1507,198 +1218,6 @@ export function InstallmentDetailPage() {
                     <><Pencil className="h-4 w-4" /> Correct Payment</>
                   )}
                 </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ── Undo Reschedule dialog ─────────────────────────────────────── */}
-      {undoRescheduleTarget && (() => {
-        const preview = undoReschedulePreviewQuery.data;
-        const isLoading = undoReschedulePreviewQuery.isLoading;
-        const isError = undoReschedulePreviewQuery.isError;
-        const eligible = !!preview && preview.eligible;
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center">
-            <div className="absolute inset-0 bg-black/50" onClick={closeUndoResched} />
-            <div className="relative z-10 w-full max-w-2xl rounded-lg border bg-card p-6 shadow-xl mx-4 max-h-[90vh] overflow-y-auto">
-              {/* Header */}
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="text-lg font-medium">Undo Reschedule</h3>
-                  <p className="text-sm text-muted-foreground">
-                    Installment {undoRescheduleTarget.installmentLabel}
-                  </p>
-                </div>
-                <button
-                  onClick={closeUndoResched}
-                  className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {/* Body */}
-              {isLoading && (
-                <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-6 w-6 animate-spin text-primary" />
-                </div>
-              )}
-
-              {isError && (
-                <div className="rounded-md border border-red-300 bg-red-50 dark:bg-red-950/30 p-4 text-sm text-red-700 dark:text-red-300">
-                  Failed to load undo preview. Please close the dialog and try again.
-                </div>
-              )}
-
-              {preview && preview.eligible === false && (
-                <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-4 text-sm text-amber-800 dark:text-amber-200">
-                  <div className="flex items-start gap-2">
-                    <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-                    <div>
-                      <p className="font-medium mb-1">Undo is not available for this installment.</p>
-                      <p>{preview.reason}</p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {preview && preview.eligible && preview.branch === 'sub_row' && (
-                <div className="space-y-4">
-                  <div className="rounded-md border bg-muted/30 p-4 text-sm space-y-2">
-                    <p className="font-medium">This will:</p>
-                    <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
-                      <li>
-                        Delete the rescheduled sub-row{' '}
-                        <span className="font-medium text-foreground">{preview.subRowLabel}</span>{' '}
-                        due {formatDateIN(preview.newDueDate)} ({formatINR(preview.amount)}).
-                      </li>
-                      <li>
-                        Restore installment{' '}
-                        <span className="font-medium text-foreground">{preview.sourceLabel}</span>{' '}
-                        (originally due {formatDateIN(preview.sourceDueDate)}) with the full{' '}
-                        {formatINR(preview.amount)} owed again.
-                      </li>
-                      <li>Log the undo action in the activity timeline.</li>
-                    </ul>
-                    {preview.rescheduledBy && preview.rescheduledAt && (
-                      <p className="pt-2 text-xs text-muted-foreground">
-                        Original reschedule by <span className="font-medium">{preview.rescheduledBy}</span>{' '}
-                        on {formatDateIN(preview.rescheduledAt)}.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {preview && preview.eligible && preview.branch === 'redistribute' && (
-                <div className="space-y-4">
-                  <div className="rounded-md border bg-muted/30 p-4 text-sm space-y-2">
-                    <p className="font-medium">This will:</p>
-                    <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
-                      <li>
-                        Restore {formatINR(preview.carryover)} of obligation onto installment{' '}
-                        <span className="font-medium text-foreground">#{preview.restoresPrimaryNumber}</span>.
-                      </li>
-                      <li>
-                        Reverse the redistribution across {preview.targets.length} future installment
-                        {preview.targets.length === 1 ? '' : 's'}:
-                      </li>
-                    </ul>
-                    <div className="mt-2 rounded-md border bg-background overflow-hidden">
-                      <table className="w-full text-xs">
-                        <thead className="bg-muted/40 text-muted-foreground">
-                          <tr>
-                            <th className="px-2 py-1.5 text-left font-medium">EMI</th>
-                            <th className="px-2 py-1.5 text-right font-medium">Current Due</th>
-                            <th className="px-2 py-1.5 text-right font-medium">Decrease</th>
-                            <th className="px-2 py-1.5 text-right font-medium">New Due</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {preview.targets.map((t) => (
-                            <tr key={t.id} className="border-t last:border-0">
-                              <td className="px-2 py-1.5">#{t.installmentNumber}</td>
-                              <td className="px-2 py-1.5 text-right">{formatINR(t.currentAmountDue)}</td>
-                              <td className="px-2 py-1.5 text-right text-amber-600">
-                                −{formatINR(t.delta)}
-                              </td>
-                              <td className="px-2 py-1.5 text-right font-medium">
-                                {formatINR(t.newAmountDue)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    {preview.rescheduledBy && preview.rescheduledAt && (
-                      <p className="pt-2 text-xs text-muted-foreground">
-                        Original reschedule by <span className="font-medium">{preview.rescheduledBy}</span>{' '}
-                        on {formatDateIN(preview.rescheduledAt)} (promised{' '}
-                        {preview.promisedDate ? formatDateIN(preview.promisedDate) : 'n/a'}).
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Reason input — only when eligible */}
-              {eligible && (
-                <div className="mt-4">
-                  <label className="block text-sm font-medium mb-1.5">
-                    Reason <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={undoRescheduleReason}
-                    onChange={(e) => setUndoRescheduleReason(e.target.value)}
-                    placeholder="e.g. Reschedule was created by mistake"
-                    className={cn(
-                      'w-full rounded-md border bg-field px-3 py-2.5 text-sm',
-                      'placeholder:text-muted-foreground',
-                      'focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
-                    )}
-                  />
-                </div>
-              )}
-
-              {/* Footer */}
-              <div className="flex items-center justify-end gap-2 mt-6 pt-4 border-t">
-                <button
-                  onClick={closeUndoResched}
-                  className="rounded-md border bg-field px-4 py-2 text-sm font-medium hover:bg-muted transition-colors"
-                >
-                  Cancel
-                </button>
-                {eligible && (
-                  <button
-                    disabled={
-                      undoRescheduleMutation.isPending ||
-                      !undoRescheduleReason.trim()
-                    }
-                    onClick={() => {
-                      undoRescheduleMutation.mutate(
-                        {
-                          installmentId: undoRescheduleTarget.installmentId,
-                          reason: undoRescheduleReason.trim(),
-                        },
-                        { onSuccess: closeUndoResched },
-                      );
-                    }}
-                    className={cn(
-                      'flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white',
-                      'hover:bg-red-700 transition-colors',
-                      'disabled:opacity-50 disabled:cursor-not-allowed',
-                    )}
-                  >
-                    {undoRescheduleMutation.isPending ? (
-                      <><Loader2 className="h-4 w-4 animate-spin" /> Undoing...</>
-                    ) : (
-                      <><Undo2 className="h-4 w-4" /> Confirm Undo</>
-                    )}
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -1837,6 +1356,14 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 const paymentModeLabel = (mode: string) =>
   mode === 'upi' ? 'UPI' : mode.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
+/** What an EMI will owe once `payment` is undone, including what comes back to it with the payment. */
+function owedAfterUndo(inst: any, payment: { id: string; amount: number | string }): number {
+  const returning = [...(inst.carriedOut ?? []), ...(inst.rebatesReceived ?? [])]
+    .filter((entry: any) => entry.paymentIds?.includes(payment.id))
+    .reduce((sum: number, entry: any) => sum + Number(entry.amount), 0);
+  return Math.max(0, Number(inst.amountDue) + returning - (Number(inst.amountPaid) - Number(payment.amount)));
+}
+
 /** How an EMI was paid: one mode by name, several with what came in each. */
 function PaymentModes({ payments }: { payments: Array<{ paymentMode: string; amount: number }> }) {
   const totals = new Map<string, number>();
@@ -1871,8 +1398,13 @@ function AmountDueReasons({ inst }: { inst: any }) {
   }
   const penalty = (inst.interestApplications ?? []).reduce((s: number, a: any) => s + Number(a.appliedAmount), 0);
   if (penalty > 0) lines.push({ text: `+${formatINR(penalty)} late penalty`, tone: 'up' });
-  const rebate = (inst.rebatesReceived ?? []).reduce((s: number, r: any) => s + Number(r.amount), 0);
-  if (rebate > 0) lines.push({ text: `−${formatINR(rebate)} early-payment deduction`, tone: 'down' });
+  for (const r of inst.rebatesReceived ?? []) {
+    const settled = r.notes?.startsWith('Interest waived');
+    lines.push({
+      text: `−${formatINR(Number(r.amount))} ${settled ? 'interest waived (final settlement)' : 'early-payment deduction'}`,
+      tone: 'down',
+    });
+  }
 
   if (planned === null || (lines.length === 0 && Math.abs(planned - Number(inst.amountDue)) < 0.005)) return null;
   return (

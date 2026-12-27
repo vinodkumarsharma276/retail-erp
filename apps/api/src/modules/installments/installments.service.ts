@@ -936,7 +936,7 @@ export const installmentsService = {
             },
             carriedOut: {
               where: { rolledBackAt: null },
-              select: { amount: true, toInstallment: { select: { installmentNumber: true } } },
+              select: { amount: true, paymentIds: true, toInstallment: { select: { installmentNumber: true } } },
             },
             interestApplications: {
               where: { rolledBackAt: null },
@@ -944,7 +944,7 @@ export const installmentsService = {
             },
             rebatesReceived: {
               where: { rolledBackAt: null },
-              select: { amount: true },
+              select: { amount: true, notes: true, paymentIds: true },
             },
             rescheduledFrom: {
               select: {
