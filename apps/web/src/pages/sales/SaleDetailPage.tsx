@@ -175,8 +175,13 @@ function SaleDetailPageInner() {
     );
   }
 
-  // EMIs are paid on the installment account; money entered here would leave them unpaid.
+  // An EMI sale owes through its EMIs and is paid on the installment account. A pending
+  // amount on it is left over from older code; money entered against it would leave the EMIs unpaid.
   const isEmiSale = sale.saleType === SaleType.SELF_FINANCE;
+  const pendingOnSale = isEmiSale ? 0 : Number(sale.pendingAmount);
+  const emiBalance = (installmentData?.installments ?? [])
+    .filter((i) => !i.isRescheduled)
+    .reduce((sum, i) => sum + Number(i.remainingAmount), 0);
 
   return (
     <div>
@@ -194,7 +199,7 @@ function SaleDetailPageInner() {
           </h1>
           <div className="flex flex-wrap items-center gap-2 mt-1">
             <StatusBadge status={sale.saleType} />
-            {sale.pendingAmount > 0 && (
+            {pendingOnSale > 0 && (
               <StatusBadge status="pending" />
             )}
             <CompletionBadge completedAt={(sale as any).completedAt} variant="hero" />
@@ -268,11 +273,14 @@ function SaleDetailPageInner() {
                     : sale.paymentMode.replace(/_/g, ' ')
                 }
               />
-              {sale.pendingAmount > 0 && (
+              {pendingOnSale > 0 && (
                 <InfoRow
-                  label={isEmiSale ? 'EMI Balance' : 'Pending Amount'}
-                  value={formatINR(sale.pendingAmount)}
+                  label="Pending Amount"
+                  value={formatINR(pendingOnSale)}
                 />
+              )}
+              {isEmiSale && installmentData && (
+                <InfoRow label="EMI Balance" value={formatINR(emiBalance)} />
               )}
               {isEmiSale && sale.installmentSchedule && can('installments.detail') && (
                 <div className="sm:col-span-2">
@@ -288,7 +296,7 @@ function SaleDetailPageInner() {
                   </Link>
                 </div>
               )}
-              {!isEmiSale && sale.pendingAmount > 0 && canMarkPartialSettled && (
+              {pendingOnSale > 0 && canMarkPartialSettled && (
                 <div className="sm:col-span-2">
                   <button
                     type="button"
@@ -815,7 +823,7 @@ function SaleDetailPageInner() {
       )}
 
       {/* Record Payment Dialog */}
-      {showPaymentDialog && !isEmiSale && sale.pendingAmount > 0 && (
+      {showPaymentDialog && pendingOnSale > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="rounded-lg border bg-card p-6 shadow-xl w-full max-w-md mx-4">
             <h3 className="text-lg font-medium mb-4">Record Payment</h3>

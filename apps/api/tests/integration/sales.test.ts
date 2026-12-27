@@ -99,9 +99,18 @@ describe('SL. Sales', () => {
     expect(Number((await stored(sale.id)).downPayment)).toBe(10000);
   });
 
-  it('SL2 an EMI sale starts out owing its whole schedule', async () => {
-    const { sale } = await sell(EMI());
-    expect(Number((await stored(sale.id)).pendingAmount)).toBe(22800);
+  it('SL2 an EMI sale never has a pending amount of its own: its balance is on the EMIs', async () => {
+    const { payload, sale } = await sell(EMI());
+    const pending = async () => Number((await stored(sale.id)).pendingAmount);
+    expect(await pending()).toBe(0);
+    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, numInstallments: 6 }));
+    expect(await prisma.installment.count({ where: { schedule: { saleId: sale.id } } })).toBe(6);
+    expect(await pending()).toBe(0);
+    // An amount left by older code goes with the next edit.
+    await prisma.saleRecord.update({ where: { id: sale.id }, data: { pendingAmount: 500 } });
+    await ok(call('owner', 'PUT', `/${sale.id}`, { ...payload, numInstallments: 6, notes: 'Checked' }));
+    expect(await pending()).toBe(0);
+    expect((await stored(sale.id)).completedAt).toBeNull();
   });
 
   it('SL3 without the cost permission neither the cost nor its GST is sent, nor can a profit filter reveal it', async () => {

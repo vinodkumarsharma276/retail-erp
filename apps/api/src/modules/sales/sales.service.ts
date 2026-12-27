@@ -214,8 +214,8 @@ export const salesService = {
       }
     }
 
-    // What the customer still owes the shop itself
-    let pendingAmount = emiResult?.totalPayable ?? 0;
+    // Balance still owed on the sale itself. An EMI sale's balance lives on its EMIs, so it stays 0.
+    let pendingAmount = 0;
     if (data.saleType === 'partial_with_promise') {
       pendingAmount = totalAmount - downPayment;
     }
@@ -584,7 +584,7 @@ export const salesService = {
       }
     }
 
-    let pendingAmount = emiResult?.totalPayable ?? 0;
+    let pendingAmount = 0;
     if (data.saleType === 'partial_with_promise') {
       pendingAmount = totalAmount - downPayment;
     }
@@ -714,8 +714,9 @@ export const salesService = {
           promiseDate: data.saleType === 'partial_with_promise' && data.promiseDate
             ? new Date(data.promiseDate)
             : null,
-          // A kept schedule keeps its live balance and the EMI it was made with.
-          ...(rebuildSchedule ? { pendingAmount, totalFinancedAmount, emiAmount } : {}),
+          pendingAmount,
+          // A kept schedule keeps the EMI it was made with.
+          ...(rebuildSchedule ? { totalFinancedAmount, emiAmount } : {}),
           interestRate: data.saleType === 'self_finance' ? interestRate : null,
           penaltyPerDay:
             data.saleType === 'self_finance'
@@ -1331,8 +1332,8 @@ export const salesService = {
   },
 
   /**
-   * Collect the pending balance of a partial-with-promise sale. An EMI sale's
-   * pending amount belongs to its EMIs and is only paid through them.
+   * Collect the pending balance of a partial-with-promise sale. An EMI sale is
+   * only paid through its EMIs, even if an old record still has a pending amount.
    */
   async recordPendingPayment(saleId: string, data: {
     amount: number;
