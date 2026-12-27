@@ -336,7 +336,8 @@ export function DistributorImportPage() {
                     A GSTIN, PAN or phone number belongs to one business. These rows carry one
                     that is already somebody else&rsquo;s, so importing them would put the same
                     party on the books twice. Update the existing supplier instead, or correct
-                    the sheet.
+                    the sheet. One business registered in two states is fine, as long as both
+                    have their GSTIN.
                   </p>
                   <ul className="mt-2 space-y-1.5">
                     {blockingDuplicates.slice(0, 10).map((d) => (

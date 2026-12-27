@@ -14,8 +14,9 @@ imports creditors, consolidates duplicates and performs explicit destructive acc
 | Web | Implemented | List/form/detail/import, multi-select merge/delete/clear and multi-tender payment dialogs. |
 | Flutter | Planned, not implemented | Approved new target for every authorized tenant role, eventual full web parity; existing Expo remains legacy. |
 
-Reviewed **2026-11-10**, re-checked and changed 2026-11-15. API routes are covered by
-integration tests (see Verification); the web dialogs were type-checked, not run in a browser.
+Reviewed **2026-11-10**, re-checked and changed 2026-11-15 and 2026-12-27. API routes are covered
+by integration tests; the payment, clear, delete and edit screens were run in a browser on
+2026-12-27 (see Verification).
 Future clients must use the shared API as source of truth rather than implement separate
 supplier accounting.
 
@@ -35,8 +36,7 @@ supplier accounting.
 - **PAN follows the GSTIN (since 2026-11-15):** characters 3–12 of a valid GSTIN are the
   holder's PAN, so a blank PAN is filled from the GSTIN on API create/edit, by the creditor
   import parser and by purchase import ("fill in missing details"). A PAN
-  someone entered is never replaced. On create/edit the derived PAN is applied after the
-  duplicate checks, so another state's GSTIN with the same PAN (a branch) is not refused.
+  someone entered is never replaced.
   The web form shows the PAN it will use as the PAN box's placeholder rather than typing it in.
 - Totals count purchased product rows. Paid total is invoice amounts paid plus unused
   advances; pending is non-settled invoice net minus paid minus unused advances. Pending
@@ -49,8 +49,15 @@ supplier accounting.
 - **Header shop decides which bills are paid (since 2026-11-15):** with one shop selected,
   only that shop's open bills are paid and any excess becomes that shop's SupplierAdvance
   (with no open bills there, the whole payment is an advance). In All Shops, bills in every
-  shop are paid oldest first and excess is returned unallocated, not recorded; with no open
-  bills anywhere the request is refused (400). Bank settlement already passes its row's shop.
+  shop are paid oldest first and the excess (or, with no open bills, the whole payment) becomes
+  an advance in the **supplier's own shop** (since 2026-12-27; before, it was reported but not
+  recorded). Bank settlement already passes its row's shop.
+- **Waiting for a busy supplier (since 2026-12-27):** a request waits at most 4 seconds for the
+  supplier's lock, then answers 409 "Someone else is changing this supplier's account right now.
+  Nothing was saved — please try again in a few seconds." Before, it hung until the other work
+  finished and then failed with a database message: Prisma's own 5 s limit cannot stop a waiting
+  query. `lockSuppliers` sets the limit; `supplierTransaction` gives such transactions 15 s and
+  turns a timed-out one into the same message. Use both for new code.
 - **One change to a supplier's account at a time (since 2026-12-27).** Every path that changes a
   bill's paid amount or an advance takes the supplier's lock with `lockSuppliers`
   ([supplier-advances.ts](../../apps/api/src/modules/distributors/supplier-advances.ts)) and only
@@ -66,7 +73,8 @@ supplier accounting.
 - Advances later pay bills for the **same supplier and shop**, oldest advance then oldest
   bill, creating traceable PurchasePayment rows. History identifies advance rows and
   payments originating from advances to distinguish movement from fresh money.
-- Plain delete refuses suppliers with bills, stock or advances. Bank-statement rows linked
+- Plain delete refuses suppliers with bills, stock or advances. The delete dialog says first how
+  many bank entries name the supplier. Bank-statement rows linked
   to a deleted supplier stay, with no supplier (`onDelete: SetNull`). Explicit cascade
   removes their invoices, eligible stock (including stock carrying the supplier's name
   outside its bills) and audit trails only after the shared purchase deletion guard;
@@ -99,6 +107,11 @@ supplier accounting.
   supplier outside the header shop (or outside the user's shops in All Shops) is 404. Prisma
   supplies tenant filtering. Duplicate rules (GSTIN/PAN/bank account on create/edit, the
   normalized `check-duplicates` and the creditor import) compare within the owning shop.
+- **A save never writes a field the person may not see (since 2026-12-27).** `PUT /:id` drops
+  GSTIN/PAN, bank details or credit limit from the body for users without the matching view
+  permission (`hiddenFieldsFor` in [field access](../../apps/api/src/middleware/field-access.ts)):
+  their form can only hold a blank or 0 for it. The edit form does not offer those fields, and the
+  detail page and Missing details leave them out instead of showing them as missing.
 - Payment runs shopScope: a single header shop limits the bills paid and holds any excess;
   All Shops (`shops.view_all`) pays across the user's tenant. Clearing separately resolves
   **all active UserShop memberships** irrespective of header selection, so its coverage may
@@ -135,7 +148,7 @@ so only owners can clear payments there.
    "Unbilled" mark); Pending Invoices shows only `pending`/`partial` bills, filtered by the
    server. Start a supplier-preset purchase after selecting a single shop.
 5. Pay the supplier in one or several tender parts; review allocated invoices and any
-   recorded advance/unallocated excess. With one shop selected, the dialog shows and pays
+   recorded advance. With one shop selected, the dialog shows and pays
    only that shop's open bills. Use payment history, not just the total.
 6. For duplicates, choose a retained record and merge. For deletion, preview affected
    counts and explicitly choose whether eligible purchases/stock may go too.
@@ -150,13 +163,13 @@ Prefix `/api/v1/distributors`; standard success/error envelopes; list/products p
 | Method/path | Contract |
 |---|---|
 | `GET /` | page/pageSize/search, sortBy/sortDir; text columns and computed pending/paid/unit totals are sortable. |
-| `POST /`, `GET /:id`, `PUT /:id` | Create/detail/update supplier and category links. |
+| `POST /`, `GET /:id`, `PUT /:id` | Create/detail/update supplier and category links. Detail adds `openBills: { count, due }`: what a payment made now would find owed (header shop's bills, or every shop's). |
 | `GET /:id/products` | Products with purchase/shop context, optional invoice-date filters. |
 | `GET /:id/payments` | Flattened invoice payments and advances, newest payment date first. |
 | `POST /:id/payments` | Tenders (mode from the fixed list) or legacy amount/mode; date, references/notes; header-shop FIFO allocation summary `{ totalDistributed, invoicesPaidFull, invoicesPaidPartial, advanceAmount, remainingAmount }`. |
-| `POST /check-duplicates` | Up to 5,000 candidates with identity fields, optional excludeId; reports clashes/similar names. |
+| `POST /check-duplicates` | Up to 5,000 candidates with identity fields (incl. bank account), optional excludeId; reports clashes/similar names. Needs one shop, except a single supplier being edited, which is checked in its own shop. |
 | `POST /import/preview`, `POST /import` | Up to 5,000 mapped creditor rows, 10 MB body. |
-| `POST /deletion-impact` | `{ ids }`, up to 1,000; affected business counts. |
+| `POST /deletion-impact` | `{ ids }`, up to 1,000; per supplier `purchases`, `products`, `bankRows`. |
 | `POST /delete` | `{ ids, cascade? }`, up to 1,000; safe refusal unless cascade explicitly requested. |
 | `POST /merge` | `{ sourceIds, targetId }`, up to 50 sources; target cannot be a source (409). |
 | `POST /clear-payments/preview`, `POST /clear-payments` | `{ ids }`, up to 1,000; member-shop impact plus `notCovered: { paid, pending, shops[] }`; clear is one transaction. |
@@ -168,14 +181,21 @@ must be 10–15 characters (the form also checks a 10-digit mobile). A supplier 
 is flagged by the existing completeness rules — phone is an *important* missing detail, so the
 list shows the red mark and the Missing details tab counts it until a phone is added.
 Tax/bank fields are optional length-bounded values, not blanket proof of valid GSTIN/IFSC.
-Two different duplicate rules apply:
+**One duplicate rule everywhere (since 2026-12-27):** create, edit, `check-duplicates` and the
+creditor import all use [findDuplicateDistributors](../../packages/shared-utils/src/distributor-duplicates.ts),
+within the owning shop:
 
-- `POST /` and `PUT /:id` refuse (409) an **exact, unnormalized** match on GSTIN, PAN or bank
-  account number. They do not check phone, and a differently cased/spaced GSTIN passes.
-- `check-duplicates` and creditor import use the shared
-  [duplicate rules](../../packages/shared-utils/src/distributor-duplicates.ts): normalized
-  GSTIN, PAN and **phone** are hard clashes (bank account is not checked); similar names are
-  advisory. Rows in one batch are also compared with earlier rows of the same batch.
+- GSTIN, PAN, phone and bank account are hard clashes (409 on save), compared without case,
+  spaces or punctuation; the phone by its last ten digits. A record with only a GSTIN counts as
+  having the PAN inside it. Similar names are advisory. Rows in one batch are also compared with
+  earlier rows of the same batch.
+- **One business registered in two states is not a clash:** the same PAN inside two different
+  valid GSTINs may share phone and bank account too (`separateRegistrations`). If either record
+  has no GSTIN, the shared PAN is a clash. The creditor import does not match such a row to the
+  other branch by name.
+- **An edit is only refused for a clash it creates.** What the supplier already shares with
+  another record, or a name it already had, does not stop an unrelated change.
+- GSTIN, PAN and IFSC are stored in capitals.
 - **A similar name never outweighs two different registrations (2026-12-06).** Two suppliers
   whose PANs are both known and differ are different legal businesses, so they are not called
   similar however alike the names (`provablyDifferentBusinesses`, PAN taken from the PAN field
@@ -206,11 +226,14 @@ Models: `Distributor`, `DistributorCategory`, `Product`, `Purchase`, `PurchasePa
 - Detail shows contact/tax/bank/category information and completeness guidance for imported
   suppliers. Invoice queries use `allShops=true`; see the purchase API's legacy admin-only
   interpretation, which can differ from this page's tenant-wide headline totals. Both invoice
-  tabs share one table; the pending tab and the **Make Payment** total ask the purchases list
-  for `paymentStatus=pending,partial` (before 2026-11-15 the pending tab filtered a page of all
-  bills in the browser, so pages came up short or empty). The
-  **Make Payment** amount and dialog use only the header shop's open bills (all shops in
-  All Shops mode), matching the API.
+  tabs share one table; the pending tab asks the purchases list for
+  `paymentStatus=pending,partial`. The **Make Payment** amount and dialog use the detail's
+  `openBills`, added up by the server (since 2026-12-27; before, only the first 100 bills were
+  counted). It is offered as **Pay in advance** when nothing is owed, in All Shops too.
+- The edit form sends **only what was changed**; an emptied optional field is sent as null and
+  removed. Category boxes show top-level categories, but the exact types linked to the supplier
+  are kept while their box stays ticked (before 2026-12-27 any save replaced them with the
+  top-level ones). "Save anyway" on a similar name saves.
 - The multi-tender dialog reports results rather than pretending excess always paid a bill.
   All Shops disables new purchase entry but not supplier identity maintenance.
 - The clear dialog states that clearing covers the shops the user belongs to and lists any
@@ -280,9 +303,9 @@ notifications and background sync are not implemented; legacy Expo is not parity
 
 2026-11-15, all run against the separate test database:
 
-- [distributors.test.ts](../../apps/api/tests/integration/distributors.test.ts) — 17 HTTP
+- [distributors.test.ts](../../apps/api/tests/integration/distributors.test.ts) — 18 HTTP
   tests through the real app (synthetic tenants): P1–P7 split payments, paisa rounding,
-  same-date order, All Shops excess/refusal, header-shop advance and legacy payload, payment
+  same-date order, All Shops excess, header-shop advance and legacy payload, payment
   mode/permission refusals, totals and cross-page sorting; P8 the supplier's invoices, all or
   only `pending,partial`; X1–X5 clearing permission/coverage
   /`notCovered`, all-or-nothing batch clearing, plain and cascade delete guards, merge
@@ -301,12 +324,11 @@ notifications and background sync are not implemented; legacy Expo is not parity
 - Browser (Star tenant): All Shops list shows the Shop column and hides Add/Import; a test
   supplier was added and removed. 2026-11-15: All Invoices showed 3 test bills (paid, partial,
   pending), Pending Invoices the 2 owed, Make Payment ₹25,000; test data removed.
-- Not run: the web payment/clear dialogs in a browser; Flutter (no implementation).
 
 2026-12-27, payments at the same moment, against a separate local test database:
 
 - [distributors.test.ts](../../apps/api/tests/integration/distributors.test.ts) S1–S12 (13 tests;
-  the file now has 34) overlap two requests on separate connections: a third connection holds a
+  the file had 34 then) overlap two requests on separate connections: a third connection holds a
   row until both are waiting, so the overlap does not depend on timing. All 13 failed on the old
   code (S1: payments of ₹400 and ₹300 left ₹300 on the bill) and pass now, five runs in a row.
 - A one-off mixed load (12 rounds, 120 overlapping requests: payments, bills, edits, clearing in
@@ -314,24 +336,39 @@ notifications and background sync are not implemented; legacy Expo is not parity
   matched its payment rows. Not kept as a test.
 - Full API suite: 39 files, 512 tests pass. `npx turbo typecheck`: 5/5. No browser run.
 
-Remaining acceptance: browser check of the header-shop payment dialog and the clear dialog's
-"not cleared" list; supplier products tab date filters; payment history ordering.
+2026-12-27, the reported gaps, same way (15 of the new or changed tests failed on the old code):
+
+- [distributors.test.ts](../../apps/api/tests/integration/distributors.test.ts), now 42 tests: P4
+  All Shops excess kept, P9 130 open bills counted, W1 a busy supplier (supplier payment, invoice
+  payment, bank entry), I8 one duplicate rule on save, I9 one business in two states edited and
+  imported, I10 emptied and unseen details, I11 bank entries counted before a delete.
+  [distributor-duplicates.test.ts](../../apps/api/tests/unit/distributor-duplicates.test.ts):
+  branches, bank account, edits.
+- Full API suite: 42 files, 552 tests pass. `npx turbo typecheck`: 5/5.
+- Browser (Edge, Star demo data in a throwaway database, 28 scripted checks): Make Payment with
+  130 bills, two parts and an advance; All Shops payment; clear dialog with its "Not cleared"
+  list; delete dialog's bank warning; editing a branch, emptying details, exact categories kept,
+  "save anyway"; clash message; an accountant without tax/bank/credit view; the "try again"
+  message and a successful second try.
+
+Remaining acceptance: the creditor import *screen* with branch rows (tested through the API
+only); supplier products tab date filters; payment history ordering.
 
 ## Known gaps and next work
 
-- Displayed tenant totals and membership-scoped clearing can still disagree for users who
-  are not members of every shop; the preview now says what stays, but nothing clears it.
-- Detail computes the payable subset from a bounded purchase query (requested pageSize
-  1,000), with role-specific allShops behavior; do not equate it with server aggregate totals.
-- Create/update duplicate checks are exact and unnormalized (no phone; case/spacing passes),
-  unlike the normalized `check-duplicates`/import rule. Transfer-created suppliers take the
-  shop's PAN, which shops always have.
-- Plain delete silently unlinks bank-statement rows from the deleted supplier.
+- Totals and clearing can only disagree for old data: a user sees suppliers of shops they belong
+  to, and a supplier's bills are in its own shop. Bills of such a supplier left in another shop
+  (see below) stay after clearing; the preview lists them.
+- Two people adding the same new supplier at the same moment can still both succeed: the
+  duplicate check is not a database constraint.
+- A mobile shared by two different businesses blocks the second one (the import and the form
+  always did; since 2026-12-27 the API does too).
+- Transfer-created suppliers take the shop's PAN, which shops always have.
 - Bills hit by the old same-moment bug keep a paid amount lower than their payment rows. A new
   payment on that invoice corrects it; a supplier-wide payment does not, and nothing repairs
   them in bulk.
-- A request that waits more than about 5 seconds for the same supplier (e.g. behind a very large
-  clearing) fails with nothing recorded and must be repeated.
+- Behind a very large clearing, other changes to those suppliers are answered "try again" until
+  it finishes; nothing retries by itself.
 - A bank row deleted at the very moment it is being recorded as a payment can leave the payment
   on the books without its bank link.
 - Clearing makes settled bills deletable by the purchase deletion guard (owned by
@@ -342,6 +379,12 @@ Remaining acceptance: browser check of the header-shop payment dialog and the cl
 - No Flutter implementation exists.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (owner: "fix everything", choices left to the chat): one business in two states may
+share PAN, phone and bank account when both records have a GSTIN; the API refuses a shared phone
+like the form and the import do; All Shops excess goes to the supplier's own shop; a save ignores
+fields the person cannot see instead of refusing it, so an older open tab does no harm; a delete
+warns about bank entries but does not block; a busy supplier is answered after 4 seconds.
 
 2026-12-27 (owner asked for the fix and left the choices to the chat): same-moment payments take
 turns per supplier, by a row lock rather than by retrying. An invoice payment that no longer fits

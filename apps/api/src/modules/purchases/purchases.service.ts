@@ -1,6 +1,6 @@
 import { prisma } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
-import { applySupplierAdvances, lockBill, lockSuppliers } from '../distributors/supplier-advances.js';
+import { applySupplierAdvances, lockBill, lockSuppliers, supplierTransaction } from '../distributors/supplier-advances.js';
 import { catalogService } from '../catalog/catalog.service.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 
@@ -690,7 +690,7 @@ export const purchasesService = {
       where.shopId = scope.shopId;
     }
 
-    return prisma.$transaction(async (tx) => {
+    return supplierTransaction(async (tx) => {
       // Checked and deleted in one turn, so money paid in between cannot go with the bill.
       const suppliers = await tx.purchase.findMany({ where, select: { distributorId: true }, distinct: ['distributorId'] });
       await lockSuppliers(tx, suppliers.map((p) => p.distributorId));
@@ -723,7 +723,7 @@ export const purchasesService = {
       const units = await tx.product.deleteMany({ where: { id: { in: productIds } } });
       const removed = await tx.purchase.deleteMany({ where: { id: { in: purchaseIds } } });
       return { purchases: removed.count, units: units.count };
-    }, { timeout: 30_000 });
+    }, 30_000);
   },
 
   async update(id: string, data: {
@@ -774,7 +774,7 @@ export const purchasesService = {
       updateData.netAmount = newNetAmount;
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await supplierTransaction(async (tx) => {
       const bill = await lockBill(tx, id);
       if (!bill) return null;
       if (updateData.netAmount !== undefined && bill.paymentStatus !== 'settled') {
@@ -816,7 +816,7 @@ export const purchasesService = {
     referenceNumber?: string | null;
     notes?: string | null;
   }, userId: string) {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await supplierTransaction(async (tx) => {
       const purchase = await lockBill(tx, purchaseId);
       if (!purchase) {
         throw new Error('Purchase not found');

@@ -1,15 +1,50 @@
 import { prisma } from '../../config/database.js';
 import { Prisma, type PaymentMode } from '@prisma/client';
 import { reasonPurchasesCannotBeDeleted } from '../purchases/purchases.service.js';
-import type { CandidateDistributor } from '@retailerp/shared-utils';
-import { describeGstin } from '@retailerp/shared-utils';
+import type { CandidateDistributor, DuplicateField } from '@retailerp/shared-utils';
+import { describeGstin, findDuplicateDistributors } from '@retailerp/shared-utils';
 import { checkCandidatesForDuplicates } from './distributors.import.js';
-import { advanceBalances, applySupplierAdvances, lockSuppliers, undoSupplierPayments } from './supplier-advances.js';
+import { advanceBalances, applySupplierAdvances, lockSuppliers, supplierTransaction, undoSupplierPayments } from './supplier-advances.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** A supplier that cannot be deleted, because the books still point at it. */
 export class DistributorInUseError extends Error {}
+
+/** A supplier that cannot be saved, because another one already has its GSTIN, PAN, phone or bank account. */
+export class DistributorClashError extends Error {}
+
+const CLASH_NAME: Record<DuplicateField, string> = {
+  gstNumber: 'GST number', panNumber: 'PAN number', phone: 'phone number', bankAccountNumber: 'bank account',
+};
+
+/** The import's duplicate rule, on one supplier being saved. A similar name is for the person to judge. */
+async function refuseClash(candidate: CandidateDistributor, shopId: string) {
+  const existing = await prisma.distributor.findMany({
+    where: { shopId },
+    select: { id: true, companyName: true, phone: true, gstNumber: true, panNumber: true, bankAccountNumber: true },
+  });
+  const clash = findDuplicateDistributors([candidate], existing)[0].clashes[0];
+  if (clash) {
+    throw new DistributorClashError(`A distributor with ${CLASH_NAME[clash.field]} "${clash.value}" already exists (${clash.existingName})`);
+  }
+}
+
+/** GSTIN, PAN and IFSC are written in capitals on every bill and cheque. */
+function inCapitals<T extends { gstNumber?: string | null; panNumber?: string | null; bankIfsc?: string | null }>(data: T): T {
+  const out = { ...data };
+  for (const field of ['gstNumber', 'panNumber', 'bankIfsc'] as const) {
+    if (typeof out[field] === 'string') out[field] = out[field].trim().toUpperCase() || null;
+  }
+  return out;
+}
+
+/** The bills a payment would go to: every shop's, or one shop's. */
+const openBills = (distributorId: string, shopId?: string): Prisma.PurchaseWhereInput => ({
+  distributorId,
+  paymentStatus: { notIn: ['paid', 'settled'] },
+  ...(shopId ? { shopId } : {}),
+});
 
 /** Money paid to a supplier is in the books: deleting the supplier would lose it. */
 async function refuseIfAdvancesPaid(distributorIds: string[], db: Prisma.TransactionClient = prisma) {
@@ -218,7 +253,8 @@ export const distributorsService = {
     };
   },
 
-  async getById(id: string) {
+  /** `shopId`: the header's shop, whose bills `openBills` counts; every shop's when left out. */
+  async getById(id: string, shopId?: string) {
     const distributor = await prisma.distributor.findUnique({
       where: { id },
       include: {
@@ -237,6 +273,9 @@ export const distributorsService = {
     });
     if (!distributor) return distributor;
 
+    // What a payment made now would find owed. Counted here: a client only ever has one page of bills.
+    const owed = await prisma.purchase.aggregate({ where: openBills(id, shopId), _count: true, _sum: { netAmount: true, amountPaid: true } });
+
     // Advances waiting for this supplier's next bills, per shop.
     const open = await prisma.supplierAdvance.groupBy({
       by: ['shopId'],
@@ -250,7 +289,12 @@ export const distributorsService = {
       shop: shops.find((s) => s.id === a.shopId) ?? { id: a.shopId, name: '', code: '' },
       remaining: Number(a._sum.remaining ?? 0),
     }));
-    return { ...distributor, advances, advanceBalance: advances.reduce((s, a) => s + a.remaining, 0) };
+    return {
+      ...distributor,
+      advances,
+      advanceBalance: advances.reduce((s, a) => s + a.remaining, 0),
+      openBills: { count: owed._count, due: round2(Number(owed._sum.netAmount ?? 0) - Number(owed._sum.amountPaid ?? 0)) },
+    };
   },
 
   async create(data: {
@@ -274,36 +318,12 @@ export const distributorsService = {
     creditLimit?: number;
     categoryIds?: string[];
   }, userId: string, tenantId: string, shopId: string) {
-    const { categoryIds, ...distributorData } = data;
+    const { categoryIds, ...given } = data;
+    const distributorData = inCapitals(given);
 
     // Duplicates are looked for in this shop only: each shop keeps its own
     // record of a supplier it buys from.
-    if (distributorData.gstNumber) {
-      const existingGst = await prisma.distributor.findFirst({
-        where: { tenantId, shopId, gstNumber: distributorData.gstNumber },
-      });
-      if (existingGst) {
-        throw new Error(`A distributor with GST number "${distributorData.gstNumber}" already exists (${existingGst.companyName})`);
-      }
-    }
-
-    if (distributorData.panNumber) {
-      const existingPan = await prisma.distributor.findFirst({
-        where: { tenantId, shopId, panNumber: distributorData.panNumber },
-      });
-      if (existingPan) {
-        throw new Error(`A distributor with PAN number "${distributorData.panNumber}" already exists (${existingPan.companyName})`);
-      }
-    }
-
-    if (distributorData.bankAccountNumber) {
-      const existingBank = await prisma.distributor.findFirst({
-        where: { tenantId, shopId, bankAccountNumber: distributorData.bankAccountNumber },
-      });
-      if (existingBank) {
-        throw new Error(`A distributor with bank account "${distributorData.bankAccountNumber}" already exists (${existingBank.companyName})`);
-      }
-    }
+    await refuseClash(distributorData, shopId);
 
     // Validate categories exist if provided
     if (categoryIds && categoryIds.length > 0) {
@@ -315,8 +335,7 @@ export const distributorsService = {
       }
     }
 
-    // A GSTIN carries its holder's PAN, so a blank PAN is filled from it. Done after the duplicate
-    // checks: the same PAN under another state's GSTIN is a branch, not a clash.
+    // A GSTIN carries its holder's PAN, so a blank PAN is filled from it.
     if (!distributorData.panNumber?.trim()) {
       distributorData.panNumber = describeGstin(distributorData.gstNumber)?.pan ?? distributorData.panNumber;
     }
@@ -455,7 +474,7 @@ export const distributorsService = {
       select: {
         id: true,
         companyName: true,
-        _count: { select: { purchases: true, products: true } },
+        _count: { select: { purchases: true, products: true, statementTransactions: true } },
       },
     });
 
@@ -464,6 +483,8 @@ export const distributorsService = {
       companyName: d.companyName,
       purchases: d._count.purchases,
       products: d._count.products,
+      /** Bank entries naming this supplier: they stay, but no longer say who was paid. */
+      bankRows: d._count.statementTransactions,
     }));
   },
 
@@ -483,7 +504,7 @@ export const distributorsService = {
    * refuses to.
    */
   async removeWithHistory(ids: string[]) {
-    return prisma.$transaction(async (tx) => {
+    return supplierTransaction(async (tx) => {
       // Checked and deleted in one turn, so money paid in between cannot go with the bills.
       await lockSuppliers(tx, ids, { removing: true });
       const distributors = await tx.distributor.findMany({
@@ -546,7 +567,7 @@ export const distributorsService = {
       await tx.distributorCategory.deleteMany({ where: { distributorId: { in: distributorIds } } });
       const removed = await tx.distributor.deleteMany({ where: { id: { in: distributorIds } } });
       return { distributors: removed.count, purchases: invoices.count, units: units.count };
-    }, { timeout: 30_000 });
+    }, 30_000);
   },
 
   /**
@@ -571,7 +592,7 @@ export const distributorsService = {
     }
 
     const ids = [...sourceIds, targetId];
-    return prisma.$transaction(async (tx) => {
+    return supplierTransaction(async (tx) => {
       await lockSuppliers(tx, ids, { removing: true });
       const found = await tx.distributor.findMany({
         where: { id: { in: ids } },
@@ -693,35 +714,11 @@ export const distributorsService = {
       return null;
     }
 
-    const { categoryIds, ...updateData } = data;
+    const { categoryIds, ...given } = data;
+    const updateData = inCapitals(given);
 
     // Duplicates are looked for among the same shop's suppliers (exclude self).
-    if (updateData.gstNumber) {
-      const existingGst = await prisma.distributor.findFirst({
-        where: { shopId: existing.shopId, gstNumber: updateData.gstNumber, id: { not: id } },
-      });
-      if (existingGst) {
-        throw new Error(`A distributor with GST number "${updateData.gstNumber}" already exists (${existingGst.companyName})`);
-      }
-    }
-
-    if (updateData.panNumber) {
-      const existingPan = await prisma.distributor.findFirst({
-        where: { shopId: existing.shopId, panNumber: updateData.panNumber, id: { not: id } },
-      });
-      if (existingPan) {
-        throw new Error(`A distributor with PAN number "${updateData.panNumber}" already exists (${existingPan.companyName})`);
-      }
-    }
-
-    if (updateData.bankAccountNumber) {
-      const existingBank = await prisma.distributor.findFirst({
-        where: { shopId: existing.shopId, bankAccountNumber: updateData.bankAccountNumber, id: { not: id } },
-      });
-      if (existingBank) {
-        throw new Error(`A distributor with bank account "${updateData.bankAccountNumber}" already exists (${existingBank.companyName})`);
-      }
-    }
+    await refuseClash({ ...updateData, companyName: updateData.companyName ?? existing.companyName, excludeId: id }, existing.shopId);
 
     // Validate categories exist if provided
     if (categoryIds && categoryIds.length > 0) {
@@ -733,8 +730,7 @@ export const distributorsService = {
       }
     }
 
-    // Fill a blank PAN (on file or being cleared) from the GSTIN the supplier will have — after
-    // the duplicate checks, as on create.
+    // Fill a blank PAN (on file or being cleared) from the GSTIN the supplier will have.
     const panAfter = updateData.panNumber !== undefined ? updateData.panNumber : existing.panNumber;
     if (!panAfter?.trim()) {
       const derived = describeGstin(updateData.gstNumber !== undefined ? updateData.gstNumber : existing.gstNumber)?.pan;
@@ -742,7 +738,7 @@ export const distributorsService = {
     }
 
     // Use transaction to update distributor and replace category associations
-    const distributor = await prisma.$transaction(async (tx) => {
+    const distributor = await supplierTransaction(async (tx) => {
       // First, as a merge does: it writes to the supplier and its categories too.
       await lockSuppliers(tx, [id]);
       // If categoryIds provided, replace all associations
@@ -875,8 +871,8 @@ export const distributorsService = {
     /**
      * `shopId`: settle only that shop's bills (money paid from a shop's bank account).
      * `statementTransactionId`: the bank row this payment was recorded from.
-     * `advanceShopId`: keep whatever the open bills don't take as an advance for that shop,
-     *   used up by its next bills from this supplier. Without it there must be bills to pay,
+     * `advanceShopId`: keep whatever the open bills don't take as an advance for that shop
+     *   (`'own'`: the supplier's), used up by its next bills from this supplier. Without it there must be bills to pay,
      *   and any excess is reported back unrecorded.
      * `check`: refuse the payment (by throwing) on what the books say once nobody else can
      *   change this supplier's account.
@@ -888,7 +884,7 @@ export const distributorsService = {
       check?: (tx: Prisma.TransactionClient) => Promise<void>;
     } = {},
   ) {
-    return prisma.$transaction(async (tx) => {
+    return supplierTransaction(async (tx) => {
       await lockSuppliers(tx, [distributorId]);
       await options.check?.(tx);
 
@@ -899,18 +895,15 @@ export const distributorsService = {
       if (!distributor) {
         throw new Error('Distributor not found');
       }
+      const advanceShopId = options.advanceShopId === 'own' ? distributor.shopId : options.advanceShopId;
 
       // Find all unpaid/partial purchases, oldest first (FIFO); same-day bills in the order entered.
       const pendingPurchases = await tx.purchase.findMany({
-        where: {
-          distributorId,
-          paymentStatus: { notIn: ['paid', 'settled'] },
-          ...(options.shopId ? { shopId: options.shopId } : {}),
-        },
+        where: openBills(distributorId, options.shopId),
         orderBy: [{ invoiceDate: 'asc' }, { createdAt: 'asc' }],
       });
 
-      if (pendingPurchases.length === 0 && !options.advanceShopId) {
+      if (pendingPurchases.length === 0 && !advanceShopId) {
         throw new Error('No pending invoices found for this distributor');
       }
 
@@ -1005,12 +998,12 @@ export const distributorsService = {
 
       // Money beyond the open bills is kept, not dropped, when the caller said which shop holds it.
       let advanceAmount = 0;
-      if (options.advanceShopId) {
+      if (advanceShopId) {
         for (const part of leftovers) {
           await tx.supplierAdvance.create({
             data: {
               tenantId: distributor.tenantId,
-              shopId: options.advanceShopId,
+              shopId: advanceShopId,
               distributorId,
               amount: part.amount,
               remaining: part.amount,
@@ -1033,7 +1026,7 @@ export const distributorsService = {
         /** Kept as an advance against this supplier's next bills. */
         advanceAmount,
         /** Neither used on a bill nor kept — only when no shop was given to hold an advance. */
-        remainingAmount: options.advanceShopId ? 0 : unallocated,
+        remainingAmount: advanceShopId ? 0 : unallocated,
       };
     });
   },
@@ -1131,7 +1124,7 @@ export const distributorsService = {
    * recorded as payments again. New bills from the supplier start a fresh balance. Owner-only.
    */
   async clearPayments(distributorId: string, shopIds: string[], userId: string) {
-    return prisma.$transaction(async (tx) => {
+    return supplierTransaction(async (tx) => {
       await lockSuppliers(tx, [distributorId]);
       const before = await this.clearPaymentsImpact(distributorId, shopIds, tx);
       if (before) await this.clearPaymentsWithin(tx, distributorId, shopIds, userId, before);
@@ -1171,7 +1164,7 @@ export const distributorsService = {
   /** Several suppliers at once, all or nothing: a failure part-way clears none of them. */
   async clearPaymentsMany(ids: string[], shopIds: string[], userId: string) {
     const cleared: Array<{ paid: number; pending: number }> = [];
-    await prisma.$transaction(
+    await supplierTransaction(
       async (tx) => {
         await lockSuppliers(tx, ids);
         for (const id of new Set(ids)) {
@@ -1182,7 +1175,7 @@ export const distributorsService = {
         }
       },
       // Up to 1,000 suppliers in one go; the default 5 s is meant for single-record writes.
-      { timeout: 120_000 },
+      120_000,
     );
     return {
       suppliers: cleared.length,

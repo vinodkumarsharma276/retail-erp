@@ -70,9 +70,7 @@ export function DistributorDetailPage() {
   // A purchase belongs to one shop's books, so it cannot be started while the
   // header is showing every shop at once.
   const allShopsMode = isAllShops(useShopStore((s) => s.currentShopId));
-  // The shop that holds any money paid beyond the open bills, as an advance.
   const headerShopName = useShopStore((s) => s.currentShopName);
-  const advanceShopName = allShopsMode ? null : headerShopName;
 
   // Clearing payments (owner): across every shop, like the totals on this page.
   const [showClear, setShowClear] = useState(false);
@@ -80,27 +78,11 @@ export function DistributorDetailPage() {
   // Distributor detail
   const { data: distributor, isLoading, isError } = useDistributorDetailQuery(id);
 
-  // Bills still owed on, to compute the pending total (large page to get all)
-  const allPurchasesQuery = usePurchasesQuery({
-    page: 1,
-    pageSize: 1000,
-    distributorId: id,
-    paymentStatus: 'pending,partial',
-    allShops: true,
-  });
-  const allPurchases = allPurchasesQuery.data?.data ?? [];
-  // A payment made with one shop in the header pays only that shop's bills; All Shops pays any.
-  const currentShopId = useShopStore((s) => s.currentShopId);
-  const pendingPurchases = allPurchases.filter(
-    (p) =>
-      p.paymentStatus !== 'paid' &&
-      p.paymentStatus !== 'settled' &&
-      (allShopsMode || p.shopId === currentShopId),
-  );
-  const totalPending = pendingPurchases.reduce(
-    (sum, p) => sum + (Number(p.netAmount) - Number(p.amountPaid)),
-    0,
-  );
+  // What a payment made now would find owed: the header shop's bills, or every shop's in All Shops.
+  // Added up by the server, since one page of bills is never the whole of it.
+  const totalPending = distributor?.openBills?.due ?? 0;
+  // The shop that holds any money paid beyond the open bills, as an advance.
+  const advanceShopName = (allShopsMode ? distributor?.shop?.name : headerShopName) ?? headerShopName ?? '';
 
   // What the supplier record is still missing. A supplier created by the
   // sheet importer has no bank details, because a register never has them.
@@ -199,7 +181,7 @@ export function DistributorDetailPage() {
               </button>
             )
           )}
-          {(totalPending > 0 || !allShopsMode) && can('purchases.record_payment') && (
+          {can('purchases.record_payment') && (
             <button
               onClick={() => setShowPaymentDialog(true)}
               title={totalPending > 0 ? undefined : `Nothing is owed at ${advanceShopName}; money paid now is held there as an advance`}
@@ -271,8 +253,12 @@ export function DistributorDetailPage() {
           <InfoRow label="Phone" value={distributor.phone} />
           <InfoRow label="Alt. Phone" value={distributor.altPhone ?? '-'} />
           <InfoRow label="Email" value={distributor.email ?? '-'} />
-          <InfoRow label="GST Number" value={distributor.gstNumber ?? '-'} />
-          <InfoRow label="PAN Number" value={distributor.panNumber ?? '-'} />
+          {can('distributors.view_gst') && (
+            <>
+              <InfoRow label="GST Number" value={distributor.gstNumber ?? '-'} />
+              <InfoRow label="PAN Number" value={distributor.panNumber ?? '-'} />
+            </>
+          )}
           <InfoRow
             label="Address"
             value={[
@@ -285,12 +271,18 @@ export function DistributorDetailPage() {
               .filter(Boolean)
               .join(', ')}
           />
-          <InfoRow label="Bank" value={distributor.bankName ?? '-'} />
-          <InfoRow label="Account No." value={distributor.bankAccountNumber ?? '-'} />
-          <InfoRow label="IFSC" value={distributor.bankIfsc ?? '-'} />
-          <InfoRow label="Branch" value={distributor.bankBranch ?? '-'} />
+          {can('distributors.view_bank_details') && (
+            <>
+              <InfoRow label="Bank" value={distributor.bankName ?? '-'} />
+              <InfoRow label="Account No." value={distributor.bankAccountNumber ?? '-'} />
+              <InfoRow label="IFSC" value={distributor.bankIfsc ?? '-'} />
+              <InfoRow label="Branch" value={distributor.bankBranch ?? '-'} />
+            </>
+          )}
           <InfoRow label="Payment Terms" value={distributor.paymentTerms ?? '-'} />
-          <InfoRow label="Credit Limit" value={formatINR(distributor.creditLimit)} />
+          {can('distributors.view_credit_limit') && (
+            <InfoRow label="Credit Limit" value={formatINR(distributor.creditLimit)} />
+          )}
         </div>
 
         {/* Categories supplied */}
@@ -368,7 +360,8 @@ export function DistributorDetailPage() {
         <LumpsumPaymentDialog
           distributorId={id!}
           totalPending={totalPending}
-          pendingInvoiceCount={pendingPurchases.length}
+          pendingInvoiceCount={distributor.openBills?.count ?? 0}
+          billsAt={allShopsMode ? 'in all shops' : `at ${headerShopName}`}
           advanceShopName={advanceShopName}
           onClose={() => setShowPaymentDialog(false)}
         />
@@ -752,14 +745,17 @@ function LumpsumPaymentDialog({
   distributorId,
   totalPending,
   pendingInvoiceCount,
+  billsAt,
   advanceShopName,
   onClose,
 }: {
   distributorId: string;
   totalPending: number;
   pendingInvoiceCount: number;
-  /** Shop that holds any excess as an advance; null in "All Shops" mode. */
-  advanceShopName: string | null;
+  /** Whose bills those are, in words. */
+  billsAt: string;
+  /** Shop that holds any excess as an advance. */
+  advanceShopName: string;
   onClose: () => void;
 }) {
   useEscapeKey(true, onClose);
@@ -769,7 +765,7 @@ function LumpsumPaymentDialog({
 
   // One payment, made up of however many parts it was actually made of.
   const [tenders, setTenders] = useState<PaymentTender[]>(() => [
-    { id: 't1', paymentMode: 'cash', amount: String(totalPending), referenceNumber: '' },
+    { id: 't1', paymentMode: 'cash', amount: totalPending > 0 ? String(totalPending) : '', referenceNumber: '' },
   ]);
   const [paymentDate, setPaymentDate] = useState(
     new Date().toISOString().split('T')[0],
@@ -867,7 +863,9 @@ function LumpsumPaymentDialog({
               <div>
                 <p className="font-medium text-green-800 dark:text-green-200">Payment Recorded</p>
                 <p className="text-sm text-green-700 dark:text-green-400 mt-1">
-                  {formatINR(result.totalDistributed)} distributed across invoices
+                  {result.totalDistributed > 0
+                    ? `${formatINR(result.totalDistributed)} distributed across invoices`
+                    : `${formatINR(result.advanceAmount)} kept as an advance for ${advanceShopName}`}
                 </p>
               </div>
             </div>
@@ -887,10 +885,10 @@ function LumpsumPaymentDialog({
               </div>
               <div className="rounded-md border p-3">
                 <p className="text-muted-foreground">
-                  {result.advanceAmount > 0 ? 'Kept as Advance' : 'Remaining (Unallocated)'}
+                  Kept as Advance
                 </p>
                 <p className={cn('text-lg font-semibold mt-1', result.advanceAmount > 0 && 'text-green-700 dark:text-green-400')}>
-                  {formatINR(result.advanceAmount > 0 ? result.advanceAmount : result.remainingAmount)}
+                  {formatINR(result.advanceAmount)}
                 </p>
               </div>
             </div>
@@ -914,7 +912,7 @@ function LumpsumPaymentDialog({
               <span className="font-semibold text-red-600">{formatINR(totalPending)}</span>
               <span className="text-muted-foreground"> across </span>
               <span className="font-medium">{pendingInvoiceCount} invoice(s)</span>
-              <span className="text-muted-foreground">{advanceShopName ? ` at ${advanceShopName}` : ' in all shops'}</span>
+              <span className="text-muted-foreground">{` ${billsAt}`}</span>
             </div>
 
             {/* How the money was made up. One line is the usual case; a
@@ -1007,9 +1005,8 @@ function LumpsumPaymentDialog({
               {parsedAmount > totalPending && (
                 <p className="text-xs text-amber-600">
                   That is {formatINR(parsedAmount - totalPending)} more than is outstanding.{' '}
-                  {advanceShopName
-                    ? `It will be kept as an advance for ${advanceShopName} and adjusted automatically against this supplier's next bills there.`
-                    : 'Choose one shop in the header to keep the excess as an advance; with All Shops selected it stays unallocated.'}
+                  It will be kept as an advance for {advanceShopName} and adjusted automatically
+                  against this supplier&rsquo;s next bills there.
                 </p>
               )}
             </div>

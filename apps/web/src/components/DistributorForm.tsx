@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import {
   Loader2,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useCategoryTreeQuery } from '../hooks/useProducts';
+import { useCanCheck } from '../hooks/usePermission';
 import { CityInput } from './CityInput';
 import {
   useDistributorDetailQuery,
@@ -151,6 +152,29 @@ export function prefillState(prefill: DistributorFormPrefill): string {
   return INDIAN_STATES.find((s) => s.toLowerCase() === fromGstin) ?? '';
 }
 
+const NO_CATEGORIES: ProductCategory[] = [];
+
+/** GSTIN, PAN and IFSC show in capitals, so that is what is checked and saved. */
+const inCapitals = (value: string) => value.trim().toUpperCase();
+
+/** Fields the API leaves out for people without the permission. */
+const TAX_FIELDS = ['gstNumber', 'panNumber'] as const;
+const BANK_FIELDS = ['bankName', 'bankAccountNumber', 'bankIfsc', 'bankBranch'] as const;
+
+/** What the API needs at all times; every other field may be emptied. */
+const REQUIRED_FIELDS: ReadonlySet<string> = new Set(['companyName', 'contactPerson', 'phone', 'addressLine1', 'city', 'state', 'pincode']);
+
+/** Every category under each top-level one (itself included), so a link can be shown on its box. */
+function rootOfEach(roots: ProductCategory[]): Map<string, string> {
+  const rootOf = new Map<string, string>();
+  const walk = (category: ProductCategory, root: string) => {
+    rootOf.set(category.id, root);
+    category.children?.forEach((child) => walk(child, root));
+  };
+  roots.forEach((root) => walk(root, root.id));
+  return rootOf;
+}
+
 interface DistributorFormProps {
   /** Present = edit mode; omitted = create mode. */
   distributorId?: string;
@@ -176,8 +200,21 @@ export function DistributorForm({
   const isDialog = layout === 'dialog';
 
   const { data: categoryTree } = useCategoryTreeQuery();
-  const rootCategories: ProductCategory[] = categoryTree ?? [];
-  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+  const rootCategories: ProductCategory[] = categoryTree ?? NO_CATEGORIES;
+  /** The boxes as the person left them; null until one is clicked. */
+  const [pickedCategoryIds, setPickedCategoryIds] = useState<string[] | null>(null);
+
+  // On an existing supplier, details this person may not see are not offered: an empty box would
+  // look like a missing detail, and saving it would wipe the real one.
+  const can = useCanCheck();
+  const showTax = !isEditMode || can('distributors.view_gst');
+  const showBank = !isEditMode || can('distributors.view_bank_details');
+  const showCreditLimit = !isEditMode || can('distributors.view_credit_limit');
+  const unseen: ReadonlySet<string> = new Set([
+    ...(showTax ? [] : TAX_FIELDS),
+    ...(showBank ? [] : BANK_FIELDS),
+    ...(showCreditLimit ? [] : ['creditLimit']),
+  ]);
 
   const { data: existingDistributor, isLoading: isLoadingDistributor } =
     useDistributorDetailQuery(distributorId);
@@ -192,7 +229,7 @@ export function DistributorForm({
     reset,
     setError,
     watch,
-    formState: { errors },
+    formState: { errors, dirtyFields },
   } = useForm<DistributorFormValues>({
     defaultValues: {
       ...defaultValues,
@@ -225,45 +262,32 @@ export function DistributorForm({
         paymentTerms: existingDistributor.paymentTerms ?? '',
         creditLimit: existingDistributor.creditLimit ?? '',
       });
-      // Category checkboxes show root categories, so map any leaf back to its root.
-      const cats =
-        (existingDistributor as any).categories ??
-        (existingDistributor as any).distributorCategories ??
-        [];
-      if (cats.length > 0 && rootCategories.length > 0) {
-        const rootIds = new Set<string>();
-        for (const dc of cats) {
-          const cat = dc.category ?? dc;
-          const catId = cat.id ?? dc.categoryId;
-          const isRoot = rootCategories.some((rc: any) => rc.id === catId);
-          if (isRoot) {
-            rootIds.add(catId);
-          } else {
-            const parentRoot = rootCategories.find((rc: any) =>
-              rc.children?.some((child: any) => child.id === catId),
-            );
-            if (parentRoot) rootIds.add(parentRoot.id);
-          }
-        }
-        setSelectedCategoryIds(Array.from(rootIds));
-      }
     }
-  }, [existingDistributor, isEditMode, reset, rootCategories]);
+  }, [existingDistributor, isEditMode, reset]);
+
+  // A supplier is linked to the exact types it supplies; the boxes show the top-level ones.
+  const linkedCategoryIds = useMemo<string[]>(
+    () => ((existingDistributor?.categories ?? []) as Array<{ id: string; categoryId?: string; category?: { id: string } }>)
+      .map((c) => c.category?.id ?? c.categoryId ?? c.id),
+    [existingDistributor],
+  );
+  const rootOf = useMemo(() => rootOfEach(rootCategories), [rootCategories]);
+  const linkedRootIds = [...new Set(linkedCategoryIds.map((c) => rootOf.get(c)).filter((r): r is string => !!r))];
+  const selectedCategoryIds = pickedCategoryIds ?? linkedRootIds;
+
+  /** The exact links to save: those under a box still ticked stay as they are, a new tick adds its top-level one. */
+  const categoryIdsToSave = () => [
+    ...linkedCategoryIds.filter((c) => !rootOf.has(c) || selectedCategoryIds.includes(rootOf.get(c)!)),
+    ...selectedCategoryIds.filter((root) => !linkedRootIds.includes(root)),
+  ];
 
   // ------ Already on the books? ------
   const checkDuplicates = useCheckDistributorDuplicates();
   const validation = useValidationDialog();
-  /** Set when the person has read the similar-name warning and meant it. */
-  const [dismissedSimilar, setDismissedSimilar] = useState(false);
 
   const watchedIdentity = watch(['companyName', 'phone', 'gstNumber', 'panNumber']);
-  const identityKey = watchedIdentity.join('|');
   const watchedPan = watchedIdentity[3];
   const derivedPan = describeGstin(watchedIdentity[2])?.pan ?? null;
-  // Change any of the four and the last answer no longer applies.
-  useEffect(() => {
-    setDismissedSimilar(false);
-  }, [identityKey]);
 
   /**
    * A field this form refuses is said in front of the person too. On a form
@@ -275,114 +299,106 @@ export function DistributorForm({
   };
 
   const toggleCategory = (catId: string) => {
-    setSelectedCategoryIds((prev) =>
-      prev.includes(catId) ? prev.filter((c) => c !== catId) : [...prev, catId],
+    setPickedCategoryIds(
+      selectedCategoryIds.includes(catId)
+        ? selectedCategoryIds.filter((c) => c !== catId)
+        : [...selectedCategoryIds, catId],
     );
   };
 
   const onSubmit = async (formData: DistributorFormValues) => {
-    // Look before writing. A GSTIN, PAN or phone belongs to one business,
-    // so one already on file means this is that business again and the
-    // record to change is the one that exists. A merely similar name might
-    // be, so it is said once and then the person decides.
-    if (!dismissedSimilar) {
-      try {
-        const [report] = await checkDuplicates.mutateAsync([
-          {
-            companyName: formData.companyName.trim(),
-            phone: formData.phone.trim() || null,
-            gstNumber: formData.gstNumber.trim() || null,
-            panNumber: formData.panNumber.trim() || null,
-            excludeId: distributorId,
-          },
-        ]);
+    // Look before writing. A GSTIN, PAN, phone or bank account belongs to
+    // one business, so one already on file means this is that business again
+    // and the record to change is the one that exists. A merely similar name
+    // might be, so it is said once and then the person decides.
+    try {
+      const [report] = await checkDuplicates.mutateAsync([
+        {
+          companyName: formData.companyName.trim(),
+          phone: formData.phone.trim() || null,
+          // Left out when it is not shown: the API then goes by what is on file.
+          ...(showTax ? { gstNumber: formData.gstNumber || null, panNumber: formData.panNumber || null } : {}),
+          ...(showBank ? { bankAccountNumber: formData.bankAccountNumber.trim() || null } : {}),
+          excludeId: distributorId,
+        },
+      ]);
 
-        const issues: ValidationIssue[] = [
-          ...(report?.clashes ?? []).map((c) => ({
-            severity: 'block' as const,
-            title: `The ${duplicateFieldLabel(c.field)} ${c.value} already belongs to ${c.existingName}`,
-            field: c.field,
-            detail: (
-              <>
-                A GSTIN, PAN or phone number belongs to one business, so this is that business
-                again. Open{' '}
-                <Link
-                  to={`/distributors/${c.existingId}`}
-                  className="font-medium text-foreground underline underline-offset-4"
-                >
-                  {c.existingName}
-                </Link>{' '}
-                and bring it up to date instead — or correct the number here if it was typed
-                wrong.
-              </>
-            ),
-          })),
-          ...((report?.similar.length ?? 0) > 0
-            ? [
-                {
-                  severity: 'warn' as const,
-                  title: 'A supplier with a very similar name already exists',
-                  field: 'companyName',
-                  detail: (
-                    <>
-                      {report!.similar.map((s) => (
-                        <span key={s.existingId} className="mr-2 inline-block">
-                          <Link
-                            to={`/distributors/${s.existingId}`}
-                            className="font-medium text-foreground underline underline-offset-4"
-                          >
-                            {s.existingName}
-                          </Link>
-                          <span className="ml-1 text-xs">({Math.round(s.score * 100)}% alike)</span>
-                        </span>
-                      ))}
-                      <span className="mt-1 block">
-                        If that is the same business, open it instead of adding a second record.
+      const issues: ValidationIssue[] = [
+        ...(report?.clashes ?? []).map((c) => ({
+          severity: 'block' as const,
+          title: `The ${duplicateFieldLabel(c.field)} ${c.value} already belongs to ${c.existingName}`,
+          field: c.field,
+          detail: (
+            <>
+              A GSTIN, PAN, phone number or bank account belongs to one business, so this is
+              that business again. Open{' '}
+              <Link
+                to={`/distributors/${c.existingId}`}
+                className="font-medium text-foreground underline underline-offset-4"
+              >
+                {c.existingName}
+              </Link>{' '}
+              and bring it up to date instead — or correct the number here if it was typed
+              wrong. If it is the same business registered in another state, both records need
+              their own GSTIN.
+            </>
+          ),
+        })),
+        ...((report?.similar.length ?? 0) > 0
+          ? [
+              {
+                severity: 'warn' as const,
+                title: 'A supplier with a very similar name already exists',
+                field: 'companyName',
+                detail: (
+                  <>
+                    {report!.similar.map((s) => (
+                      <span key={s.existingId} className="mr-2 inline-block">
+                        <Link
+                          to={`/distributors/${s.existingId}`}
+                          className="font-medium text-foreground underline underline-offset-4"
+                        >
+                          {s.existingName}
+                        </Link>
+                        <span className="ml-1 text-xs">({Math.round(s.score * 100)}% alike)</span>
                       </span>
-                    </>
-                  ),
-                },
-              ]
-            : []),
-        ];
+                    ))}
+                    <span className="mt-1 block">
+                      If that is the same business, open it instead of adding a second record.
+                    </span>
+                  </>
+                ),
+              },
+            ]
+          : []),
+      ];
 
-        const stopped = validation.show(issues, {
-          proceedLabel: 'It is a different supplier — save anyway',
-          // Only reachable when nothing is blocking, so this cannot wave a
-          // real clash through.
-          onProceed: () => {
-            setDismissedSimilar(true);
-            void handleSubmit(onSubmit, showFieldErrors)();
-          },
-        });
-        if (stopped) return;
-      } catch {
-        // The check is a help, not a gate: if it cannot run, saving still
-        // can, and the API's own unique constraints are still there.
-      }
+      const stopped = validation.show(issues, {
+        proceedLabel: 'It is a different supplier — save anyway',
+        // Only reachable when nothing is blocking, so this cannot wave a
+        // real clash through.
+        onProceed: () => save(formData),
+      });
+      if (stopped) return;
+    } catch {
+      // The check is a help, not a gate: if it cannot run, saving still
+      // can, and the API makes the same check again.
     }
+    save(formData);
+  };
 
-    const payload: Record<string, unknown> = {
-      companyName: formData.companyName.trim(),
-      contactPerson: formData.contactPerson.trim(),
-      phone: formData.phone.trim(),
-      altPhone: formData.altPhone.trim() || undefined,
-      email: formData.email.trim() || undefined,
-      gstNumber: formData.gstNumber.trim() || undefined,
-      panNumber: formData.panNumber.trim() || undefined,
-      addressLine1: formData.addressLine1.trim(),
-      addressLine2: formData.addressLine2.trim() || undefined,
-      city: formData.city.trim(),
-      state: formData.state,
-      pincode: formData.pincode.trim(),
-      bankName: formData.bankName.trim() || undefined,
-      bankAccountNumber: formData.bankAccountNumber.trim() || undefined,
-      bankIfsc: formData.bankIfsc.trim() || undefined,
-      bankBranch: formData.bankBranch.trim() || undefined,
-      paymentTerms: formData.paymentTerms.trim() || undefined,
-      creditLimit: formData.creditLimit ? Number(formData.creditLimit) : 0,
-      categoryIds: selectedCategoryIds,
-    };
+  const save = (formData: DistributorFormValues) => {
+    const payload: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(formData)) {
+      // An edit sends only what the person changed, and never a detail they were not shown. A new
+      // supplier has everything.
+      if (unseen.has(field) || (isEditMode && !dirtyFields[field as keyof DistributorFormValues])) continue;
+      const text = String(value ?? '').trim();
+      if (field === 'creditLimit') payload[field] = Number(text) || 0;
+      // Emptied on purpose: null takes the old value off the record.
+      else payload[field] = text || (REQUIRED_FIELDS.has(field) ? '' : null);
+    }
+    if (!isEditMode || pickedCategoryIds) payload.categoryIds = categoryIdsToSave();
 
     const onError = (error: unknown) => {
       const msg = (error as any)?.response?.data?.error ?? '';
@@ -390,6 +406,8 @@ export function DistributorForm({
         setError('gstNumber', { type: 'server', message: msg });
       } else if (msg.includes('PAN number')) {
         setError('panNumber', { type: 'server', message: msg });
+      } else if (msg.includes('phone number')) {
+        setError('phone', { type: 'server', message: msg });
       } else if (msg.includes('bank account')) {
         setError('bankAccountNumber', { type: 'server', message: msg });
       }
@@ -563,7 +581,7 @@ export function DistributorForm({
       </section>
 
       {/* Section 2: Tax & Legal */}
-      <section id="section-tax" className={sectionClass}>
+      {showTax && <section id="section-tax" className={sectionClass}>
         <h2 className="text-sm font-semibold mb-3 flex items-center gap-2 text-muted-foreground uppercase tracking-wide">
           <FileText className="h-4 w-4 text-primary" />
           Tax &amp; Legal
@@ -577,6 +595,7 @@ export function DistributorForm({
               id="gstNumber"
               type="text"
               {...register('gstNumber', {
+                setValueAs: inCapitals,
                 pattern: {
                   value: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/,
                   message: 'Enter a valid 15-character GST number',
@@ -598,6 +617,7 @@ export function DistributorForm({
               id="panNumber"
               type="text"
               {...register('panNumber', {
+                setValueAs: inCapitals,
                 pattern: {
                   value: /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/,
                   message: 'Enter a valid 10-character PAN number',
@@ -616,7 +636,7 @@ export function DistributorForm({
             )}
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* Section 3: Address */}
       <section id="section-address" className={sectionClass}>
@@ -719,7 +739,7 @@ export function DistributorForm({
       </section>
 
       {/* Section 4: Bank Details */}
-      <section id="section-bank" className={sectionClass}>
+      {showBank && <section id="section-bank" className={sectionClass}>
         <h2 className="text-sm font-semibold mb-3 flex items-center gap-2 text-muted-foreground uppercase tracking-wide">
           <Landmark className="h-4 w-4 text-primary" />
           Bank Details
@@ -764,6 +784,7 @@ export function DistributorForm({
               id="bankIfsc"
               type="text"
               {...register('bankIfsc', {
+                setValueAs: inCapitals,
                 pattern: {
                   value: /^[A-Z]{4}0[A-Z0-9]{6}$/,
                   message: 'Enter a valid IFSC code',
@@ -790,7 +811,7 @@ export function DistributorForm({
             />
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* Section 5: Terms */}
       <section id="section-terms" className={sectionClass}>
@@ -812,7 +833,7 @@ export function DistributorForm({
             />
           </div>
 
-          <div>
+          {showCreditLimit && <div>
             <label htmlFor="creditLimit" className="block text-sm font-medium mb-1.5">
               Credit Limit
             </label>
@@ -829,7 +850,7 @@ export function DistributorForm({
             {errors.creditLimit && (
               <p className="mt-1 text-xs text-destructive">{errors.creditLimit.message}</p>
             )}
-          </div>
+          </div>}
         </div>
       </section>
 
@@ -931,7 +952,7 @@ export function DistributorForm({
               On this page
             </p>
             <ul className="space-y-0.5 text-sm">
-              {SECTION_NAV.map(({ id, label, Icon }) => (
+              {SECTION_NAV.filter(({ id }) => (id !== 'section-tax' || showTax) && (id !== 'section-bank' || showBank)).map(({ id, label, Icon }) => (
                 <li key={id}>
                   <a
                     href={`#${id}`}

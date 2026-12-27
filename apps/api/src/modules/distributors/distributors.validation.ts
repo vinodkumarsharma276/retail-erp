@@ -191,6 +191,7 @@ export const checkDuplicatesSchema = z.object({
         phone: z.string().max(20).nullable().optional(),
         gstNumber: z.string().max(20).nullable().optional(),
         panNumber: z.string().max(20).nullable().optional(),
+        bankAccountNumber: z.string().max(30).nullable().optional(),
         excludeId: z.string().uuid().optional(),
       }),
     )

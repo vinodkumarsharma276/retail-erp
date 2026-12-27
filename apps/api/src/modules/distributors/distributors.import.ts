@@ -17,6 +17,8 @@ import {
   creditorNameKey,
   findDuplicateDistributors,
   duplicateFieldLabel,
+  normalizeTaxId,
+  separateRegistrations,
   type ParsedCreditor,
   type DuplicateReport,
   type CandidateDistributor,
@@ -66,7 +68,7 @@ export async function checkCandidatesForDuplicates(
   // business is not a duplicate here.
   const existing = await prisma.distributor.findMany({
     where: { shopId },
-    select: { id: true, companyName: true, phone: true, gstNumber: true, panNumber: true },
+    select: { id: true, companyName: true, phone: true, gstNumber: true, panNumber: true, bankAccountNumber: true },
   });
 
   const reports = findDuplicateDistributors(candidates, existing);
@@ -162,12 +164,17 @@ export async function planDistributorImport(
     },
   });
 
-  const byGst = new Map(existing.filter((d) => d.gstNumber).map((d) => [d.gstNumber!, d]));
-  const byName = new Map(existing.map((d) => [creditorNameKey(d.companyName), d]));
+  const byGst = new Map(existing.filter((d) => d.gstNumber).map((d) => [normalizeTaxId(d.gstNumber), d]));
+  const byName = new Map<string, typeof existing>();
+  for (const d of existing) {
+    const key = creditorNameKey(d.companyName);
+    byName.set(key, [...(byName.get(key) ?? []), d]);
+  }
 
   const planned: DistributorImportPlanRow[] = rows.map((row) => {
-    const gstMatch = row.gstNumber ? byGst.get(row.gstNumber) : undefined;
-    const match = gstMatch ?? byName.get(creditorNameKey(row.companyName));
+    const gstMatch = row.gstNumber ? byGst.get(normalizeTaxId(row.gstNumber)) : undefined;
+    // The same name under another state's GSTIN is a branch of that business, not that record.
+    const match = gstMatch ?? byName.get(creditorNameKey(row.companyName))?.find((d) => !separateRegistrations(row, d));
 
     const base = {
       rowNumber: row.rowNumber,
