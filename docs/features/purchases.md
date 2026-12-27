@@ -15,19 +15,29 @@ payments. [Distributors](distributors.md) owns supplier-wide settlement/advances
 | Web | Implemented | List, new-purchase choice/wizard, import, detail, header-edit/payment/delete dialogs. |
 | Flutter | Planned, not implemented | Approved new client for all authorized tenant roles with eventual full web parity; Expo is legacy. |
 
-Reviewed **2026-11-10** against working-tree source, not runtime tested. The shared API remains
-the business/data source of truth.
+Reviewed **2026-11-10** against source; access, totals, payment and entry paths re-reviewed, tested
+and tried in a browser on **2026-12-27**. The shared API remains the business/data source of truth.
 
 ## Business rules and invariants
 
 - Billed create writes Purchase, one Product per item, purchase audit entries and supplied
   category links in one transaction. Duplicate supplier/invoice and serials are checked.
-  Required category attributes must be populated.
+  Required category attributes must be populated, except `brand`: some types list it among
+  their details to feed the brand dropdown, but the brand itself is a field of the unit
+  ([required-attributes](../../apps/api/src/modules/products/required-attributes.ts), shared by
+  billed, unbilled and product create).
+- **A billed purchase's goods value (`totalAmount`) must match its units' costs** (2026-12-27).
+  A difference up to ₹1, or a paisa a unit when that is more, is rounding; beyond it the request
+  is refused (400) naming both figures. Unit costs may be from before the discount or already
+  have it taken off, as an imported bill's do. Editing checks a total only when it changes.
+- What is owed on a bill is recalculated only when a figure changes. The edit form sends every
+  figure, and an imported bill's printed total can be a few paise off its parts, so a change to
+  the notes alone leaves `netAmount` as it was.
 - **Billed header arithmetic is `netAmount = totalAmount - discountAmount + gstAmount`.**
   Do not add tax again to an already tax-inclusive UI total. This header contract differs
   from per-unit GST-inclusive prices and must be preserved when building another client.
-- Supplier/invoice duplicate checks span the tenant, not just the current shop; they are
-  application checks, not a unique database invoice constraint.
+- The invoice-number check covers the shops in view (suppliers belong to one shop); it is an
+  application check, not a unique database invoice constraint.
 - Unbilled purchases are real supplier stock with `billed=false`, zero GST, total from unit
   costs and a generated type-series invoice. MRP/selling price can be omitted; placeholder
   values and `priceNotSet` track unpriced goods.
@@ -52,14 +62,17 @@ the business/data source of truth.
 - Separate permissions: `purchases.create_unbilled`, `purchases.record_payment`,
   `purchases.view_pending_amount`. Create/edit/unbilled require `distributors.list` through
   [access prerequisites](../../packages/shared-types/src/access.ts).
-- List, creation, imports, batch history and deletion run `shopScope`. List supports the
-  active shop or accessible All Shops IDs. Import and unbilled creation explicitly reject
-  All Shops; billed create uses shopFilter.shopId without that rejection.
-- Legacy list exception: `?allShops=true&distributorId=...` with JWT role exactly `admin`
-  removes the shop filter entirely inside the tenant. This is not a general permission-based
-  cross-shop scope and differs from header-driven accessible-shop aggregation.
-- Detail, header update and per-invoice payment routes do **not** run shopScope and their
-  service lookups are by tenant-filtered ID, not user-accessible shop.
+- **Every route that reads or writes purchases runs `shopScope`** (2026-12-27). Lists, import history
+  and the invoice-number check cover the header shop, or in All Shops the shops the person works in.
+  Detail, header update and payment use `requireInView`: a purchase of a shop outside the view is
+  404. Billed, unbilled and imported purchases are all refused in All Shops (400).
+- The old `?allShops=true` exception for the `admin` role name is gone.
+- **Sheets follow the permission for their kind** (2026-12-27,
+  [sheet-access](../../apps/api/src/modules/purchases/sheet-access.ts)): billed sheets need
+  `purchases.create`, sheets of goods bought without a bill `purchases.create_unbilled` — to save,
+  check, import, open, set aside or discard. "Under review" lists only the kinds the person may
+  import, and a saved sheet cannot be sent as the other kind (409). Identifying items is open to
+  either.
 - Classification and numbering endpoints are tenant-wide. Prisma enforces tenant isolation.
   `purchases.view_pending_amount` hides a list column in web; the inspected server field
   middleware has no equivalent purchase-response redaction.
@@ -106,22 +119,22 @@ Prefix `/api/v1/purchases`; success/error and paginated envelopes follow shared 
 | Method/path | Purpose / permission |
 |---|---|
 | `GET /` | Paginated list: distributorId, dates, paymentStatus (one, or several comma-separated, e.g. `pending,partial`), search, source; `purchases.list`. |
-| `GET /check-invoice` | Invoice existence, optional supplier; create **or** edit. |
+| `GET /check-invoice` | Invoice existence in the shops in view, optional supplier; create **or** edit. |
 | `POST /` | Billed header and nonempty items; create. |
 | `POST /unbilled` | Supplier, seriesCategoryId, date, nonempty items; create_unbilled. No client invoice number. |
 | `GET /unbilled-types`, `GET /unbilled-series`, `PUT /unbilled-series` | Type/series state and `{ categoryId, prefix, startNumber }`; create_unbilled. |
 | `GET /:id`, `PUT /:id` | Detail / header fields only; detail / edit. |
 | `POST /:id/payments` | Positive amount, paymentMode/date, optional reference/notes; record_payment. Returns `{ payment, advanceAmount, purchase }`; `payment` is null when the invoice owed nothing and all of it became an advance. |
 | `POST /delete` | `{ ids }`, 1–200 UUIDs; delete. |
-| `POST /import/preview`, `POST /import` | Up to 20,000 mapped rows, 25 MB request; create. Also `distributorChoices` (sheetKey → id of a supplier on file), `distributorOverwrites` (supplier id → fields), and for commit `invoiceKeys` + `batchId`. |
-| `POST /import/classify`, `POST /import/lookup` | Item identity / on-demand specifications; create. Classify accepts optional `hsnCodes` (item name → sheet HSN). |
-| `PUT /import/classifications`, `DELETE /import/classifications` | Remember/forget classification answers; create. |
+| `POST /import/preview`, `POST /import` | Up to 20,000 mapped rows, 25 MB request; the sheet's kind (see Access). Also `distributorChoices` (sheetKey → id of a supplier on file), `distributorOverwrites` (supplier id → fields), and for commit `invoiceKeys` + `batchId`. |
+| `POST /import/classify`, `POST /import/lookup` | Item identity / on-demand specifications; create or create_unbilled. Classify accepts optional `hsnCodes` (item name → sheet HSN). |
+| `PUT /import/classifications`, `DELETE /import/classifications` | Remember/forget classification answers; create or create_unbilled. |
 | `GET /import/batches` | Import history; list. |
-| `POST /import/drafts` | Save a sheet as read (`fileName`, `sourceFormat`, `billed`, rows ≤ 20,000, `skippedRows`, `stage`); create. 25 MB. |
-| `GET /import/drafts/pending` | Waiting invoices of open imports in the shops in view (All Shops aware) + one summary per import; create. |
-| `GET /import/drafts/:id` | A saved import (source rows, current rows, answers, discarded, imported); create. Another shop's → 409 naming the shop. |
-| `POST /import/drafts/:id/discard-invoices` | `{ keys, discard }` set aside / restore; create. |
-| `DELETE /import/drafts/:id` | Discard the whole import (status `discarded`; imported purchases stay); create. |
+| `POST /import/drafts` | Save a sheet as read (`fileName`, `sourceFormat`, `billed`, rows ≤ 20,000, `skippedRows`, `stage`); the sheet's kind. 25 MB. |
+| `GET /import/drafts/pending` | Waiting invoices of open imports in the shops in view (All Shops aware) + one summary per import; only the kinds the person may import. |
+| `GET /import/drafts/:id` | A saved import (source rows, current rows, answers, discarded, imported); the sheet's kind. Another shop's → 409 naming the shop. |
+| `POST /import/drafts/:id/discard-invoices` | `{ keys, discard }` set aside / restore; the sheet's kind. |
+| `DELETE /import/drafts/:id` | Discard the whole import (status `discarded`; imported purchases stay); the sheet's kind. |
 
 Import accepts format/provenance, categoryMap, optional markPaid, billed flag and
 updateDistributors. It groups supplier/invoice/date rows, matches the supplier by the person's
@@ -169,7 +182,14 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
 ## Web behavior
 
 - Registered nested routes: `/purchases/new`, `/purchases/import`, `/purchases/:id`.
-  Both new and import require `purchases.create`, even to reach the unbilled branch.
+  New and import open with `purchases.create` or `purchases.create_unbilled`, and offer only what
+  the person may record: someone with just the unbilled permission goes straight to that form, and
+  a sheet of the other kind is refused as it is read.
+- The billed form requires MRP (the API always did; until 2026-12-27 a blank one failed only on the
+  last step, with "Validation error").
+- The invoice payment dialog accepts more than is owed, says beforehand how much will become an
+  advance, and says afterwards where the money went — including when someone else paid the bill
+  while it was open.
 - List URL filters include supplier, status, dates, source and invoice search. Default
   date window is the current financial year so far (1 April → today, local date; was 30 days
   until 2026-11-15); invoice search removes the implicit window unless dates are set.
@@ -181,7 +201,8 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   through browser parsers. Identity corrections are reusable.
 - **Review step = self-contained invoices** (owner request 2026-11-15;
   [ImportInvoiceParts](../../apps/web/src/pages/purchases/ImportInvoiceParts.tsx)). Each card:
-  supplier panel (on file / linked by you + Undo / "Supplier not on file" — with any look-alikes
+  supplier panel (on file / linked by you + Undo; **Find on file** or **Choose another** searches
+  every supplier of the shop / "Supplier not on file" — with any look-alikes
   and their reasons to link, and **Add as new distributor**, which opens
   [AddDistributorDialog](../../apps/web/src/components/AddDistributorDialog.tsx) pre-filled from
   the sheet (name, GSTIN, PAN, phone, address, city, state matched to the list or taken from the
@@ -386,6 +407,16 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
 
 ## Verification and acceptance
 
+2026-12-27 (access, totals, payment dialog, supplier search): new integration file
+[purchases-access.test.ts](../../apps/api/tests/integration/purchases-access.test.ts) goes through
+the HTTP app — S1–S5 shop view and All Shops, H1 unit history, T1–T2 goods value, R1 required
+details, U1–U2 billed/unbilled sheets; each failed before its fix. In a browser, with made-up data
+in a separate database: an unbilled-only person recorded a purchase and saw no history panel; a
+billed purchase was saved, overpaid, and its total edit refused; a unit's new specification fields
+were filled, changed and shown in its history; an import was linked to a supplier found by search
+and imported; a bill paid meanwhile turned the whole payment into an advance.
+Not tried: invoice scanning and web lookup (need an API key).
+
 2026-12-06 (category synonyms): `npx vitest run tests/unit` — 24 files, 304 tests passed,
 including the new `category-synonyms.test.ts` and the existing `category-placement.test.ts`.
 `npx tsc --noEmit` in apps/api: 0 errors; `npm run build --workspace=apps/web` passed. Against
@@ -405,23 +436,24 @@ settled bills; denied pending amounts; by-ID scope; deletion guards and All Shop
 
 ## Known gaps and next work
 
-- Web `/purchases/new` requires billed-create permission, so unbilled-only permission does
-  not independently unlock its screen. Import with `billed=false` is guarded by create,
-  not create_unbilled.
-- Header numbers are not reconciled against unit totals by the billed create service.
-- The invoice payment dialog caps the amount at the pending figure it shows, but does not tell
-  the person when part of it became an advance because someone else paid first.
-- By-ID shop checks, legacy admin all-shops escape hatch and server-side pending-amount
-  redaction need alignment. The supplier selector initially fetches a bounded list.
+- Server-side redaction of pending amounts is missing: `purchases.view_pending_amount` hides only
+  the web column. The supplier selector initially fetches a bounded list.
+- Tax is not checked against the units' GST rates; only the goods value is.
+- The billed form's review step lists one row for a product entered by quantity, though the
+  heading and totals count every unit.
+- The "New distributor" buttons on the purchase forms show without `distributors.create`; the
+  server refuses the save.
 - Some manual versus imported pricing markers differ. Do not describe every stock entry
   path as identical. Flutter is not implemented.
-- Import review: linking a supplier is offered only among look-alikes (no free search of
-  all suppliers yet — a supplier the matcher misses must be found by its look-alike reasons or
-  added; the form's duplicate check then points at the existing record); each edit,
-  supplier decision and per-invoice import re-runs the whole-sheet preview (~1 s for 1,800
+- Import review: each edit, supplier decision and per-invoice import re-runs the whole-sheet preview (~1 s for 1,800
   lines). Web lookups are not cached server-side — repeating one costs another search.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (owner asked for every reported gap to be fixed; details chosen by the purchases chat):
+a goods value off by more than rounding is **refused**, not warned about; an unbilled sheet needs
+the unbilled permission even for someone who may record billed purchases; overpaying one invoice is
+allowed in the dialog, with the advance stated before saving.
 
 2026-11-15 (owner): two bugs found importing into Vinod Electronics. (1) Invoice 00001 was
 saved into VHA: the header shop is per-tab memory but requests read the shop from storage shared

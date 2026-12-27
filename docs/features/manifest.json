@@ -55,6 +55,7 @@
         "apps/api/prisma/seed/build-brand-catalog.ts",
         "apps/api/prisma/migrations/20261112195544_add_brand_model_catalog",
         "apps/api/tests/integration/category-move.test.ts",
+        "apps/api/tests/integration/purchases-access.test.ts",
         "apps/api/prisma/seed/merge-duplicate-categories.ts",
         "apps/api/prisma/seed/category-attributes.ts",
         "apps/api/prisma/seed/check-category-synonyms.ts"
@@ -87,6 +88,7 @@
         "apps/api/tests/unit/similar-items.test.ts",
         "apps/api/tests/unit/category-placement.test.ts",
         "apps/api/tests/integration/purchase-import.test.ts",
+        "apps/api/tests/integration/purchases-access.test.ts",
         "apps/web/src/lib/purchase-import.ts",
         "apps/web/src/lib/purchase-sheet-import.ts",
         "apps/web/src/lib/tally-import.ts",
