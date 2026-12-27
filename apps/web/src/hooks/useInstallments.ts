@@ -823,7 +823,7 @@ export function useRollbackInterestApplicationMutation() {
 
 // ---------------------------------------------------------------------------
 // Correct a payment recorded with the wrong (higher) amount.
-// Shortfall is distributed equally to upcoming installments.
+// The difference is owed again on the same EMI.
 // ---------------------------------------------------------------------------
 export function useCorrectPaymentMutation() {
   const queryClient = useQueryClient();

@@ -9,6 +9,7 @@ import {
   mergeInstallmentSettings,
   toDateOnly,
 } from './installments.derivations.js';
+import { syncScheduleAndSale } from './installments.rules.js';
 
 const D = (value: Prisma.Decimal | number | string) => new Prisma.Decimal(value);
 
@@ -26,6 +27,8 @@ export interface EngineRecordPaymentInput {
   installmentId?: string;
   amount: number;
   paymentMode: PaymentMode;
+  /** One payment in several modes. Must add up to `amount`; replaces `paymentMode`. */
+  paymentBreakdown?: Array<{ mode: PaymentMode; amount: number }>;
   paymentDate?: Date;
   collectedBy?: string;
   referenceNumber?: string | null;
@@ -63,6 +66,41 @@ export interface EngineRecordPaymentInput {
    */
   shortfall?: 'spread' | 'keep';
 }
+
+type PaymentPart = { mode: PaymentMode; amount: Prisma.Decimal };
+
+/** The payment's modes and amounts, checked to add up to what was received. */
+function resolvePaymentParts(
+  input: Pick<EngineRecordPaymentInput, 'amount' | 'paymentMode' | 'paymentBreakdown'>,
+): PaymentPart[] {
+  if (!input.paymentBreakdown?.length) return [{ mode: input.paymentMode, amount: D(input.amount) }];
+  const parts = input.paymentBreakdown.map((part) => ({ mode: part.mode, amount: D(part.amount).toDecimalPlaces(2) }));
+  const total = parts.reduce((sum, part) => sum.plus(part.amount), D(0));
+  const amount = D(input.amount).toDecimalPlaces(2);
+  if (!total.equals(amount)) {
+    throw new Error(
+      `The payment modes add up to ₹${total.toFixed(2)}, but the payment is ₹${amount.toFixed(2)}. Make them match.`,
+    );
+  }
+  return parts;
+}
+
+/** Take `amount` off the front of `parts` (mutated), returning the modes it came from. */
+function takeFromParts(parts: PaymentPart[], amount: Prisma.Decimal): PaymentPart[] {
+  const taken: PaymentPart[] = [];
+  let left = amount;
+  while (left.gt(0) && parts.length > 0) {
+    const share = Prisma.Decimal.min(left, parts[0].amount);
+    taken.push({ mode: parts[0].mode, amount: share });
+    left = left.minus(share);
+    parts[0].amount = parts[0].amount.minus(share);
+    if (parts[0].amount.lte(0)) parts.shift();
+  }
+  return taken;
+}
+
+const describeParts = (parts: PaymentPart[]) =>
+  parts.map((part) => `₹${part.amount.toFixed(2)} ${part.mode.replace(/_/g, ' ')}`).join(' + ');
 
 type OpenInstallment = {
   id: string;
@@ -390,6 +428,8 @@ export async function recordPayment(
 ) {
   if (input.amount <= 0) throw new Error('Amount must be positive');
   const paymentDate = input.paymentDate ?? new Date();
+  const parts = resolvePaymentParts(input);
+  const isSplit = parts.length > 1;
 
   return prisma.$transaction(async (tx) => {
     const targetScheduleId = input.scheduleId ?? await resolveScheduleIdForInstallment(tx, input.installmentId, ctx.tenantId);
@@ -513,19 +553,25 @@ export async function recordPayment(
       const installment = activeInstallments.find((item) => item.id === line.installmentId);
       if (!installment) throw new Error('Target installment not found in this schedule');
 
-      const payment = await tx.installmentPayment.create({
-        data: {
-          tenantId: ctx.tenantId,
-          installmentId: line.installmentId,
-          amount: line.amount,
-          paymentMode: input.paymentMode,
-          paymentDate,
-          collectedBy: input.collectedBy ?? ctx.actorUserId,
-          referenceNumber: input.referenceNumber ?? null,
-          notes: input.notes ?? null,
-        },
-      });
-      paymentIds.push(payment.id);
+      // One row per EMI and mode, so each mode still adds up to what was received.
+      const lineParts = takeFromParts(parts, line.amount);
+      const linePaymentIds: string[] = [];
+      for (const part of lineParts) {
+        const payment = await tx.installmentPayment.create({
+          data: {
+            tenantId: ctx.tenantId,
+            installmentId: line.installmentId,
+            amount: part.amount,
+            paymentMode: part.mode,
+            paymentDate,
+            collectedBy: input.collectedBy ?? ctx.actorUserId,
+            referenceNumber: input.referenceNumber ?? null,
+            notes: input.notes ?? null,
+          },
+        });
+        linePaymentIds.push(payment.id);
+      }
+      paymentIds.push(...linePaymentIds);
 
       const amountPaid = D(installment.amountPaid).plus(line.amount);
       const remainingAmount = D(installment.remainingAmount).minus(line.amount);
@@ -547,8 +593,10 @@ export async function recordPayment(
           installmentId: installment.id,
           eventType: 'payment_recorded',
           eventDate: paymentDate,
-          displayMessage: `Payment of ₹${line.amount.toFixed(2)} recorded for EMI #${installment.installmentNumber}.`,
-          metadata: { paymentId: payment.id, amount: line.amount.toString() },
+          displayMessage:
+            `Payment of ₹${line.amount.toFixed(2)} recorded for EMI #${installment.installmentNumber}` +
+            (isSplit ? ` (${describeParts(lineParts)}).` : '.'),
+          metadata: { paymentId: linePaymentIds[0], paymentIds: linePaymentIds, amount: line.amount.toString() },
           actorUserId: ctx.actorUserId,
         },
       });
@@ -630,8 +678,14 @@ export async function recordPayment(
           scheduleId: schedule.id,
           eventType: 'credit_added',
           eventDate: paymentDate,
-          displayMessage: `Credit balance increased by ₹${allocation.unallocated.toFixed(2)}.`,
-          metadata: { amount: allocation.unallocated.toString() },
+          displayMessage:
+            `Credit balance increased by ₹${allocation.unallocated.toFixed(2)}` +
+            (isSplit ? ` (${describeParts(parts)}).` : '.'),
+          // Credit has no payment row, so the modes it came in are recorded only here.
+          metadata: {
+            amount: allocation.unallocated.toString(),
+            parts: parts.map((part) => ({ mode: part.mode, amount: part.amount.toString() })),
+          },
           actorUserId: ctx.actorUserId,
         },
       });
@@ -673,6 +727,43 @@ export async function recordPayment(
   });
 }
 
+/** Put an early-payment deduction back on the EMI it came off. */
+async function takeBackDeduction(
+  tx: Tx,
+  rebate: Prisma.InstallmentRebateGetPayload<{ include: { installment: true } }>,
+  paymentId: string,
+  cause: 'reverted' | 'corrected',
+  reason: string,
+  ctx: InstallmentEngineContext,
+) {
+  const target = rebate.installment;
+  const remainingAmount = D(target.remainingAmount).plus(rebate.amount);
+  await tx.installment.update({
+    where: { id: target.id },
+    data: {
+      amountDue: D(target.amountDue).plus(rebate.amount),
+      remainingAmount,
+      status: computeInstallmentStatus({ ...target, remainingAmount }, new Date()),
+    },
+  });
+  await tx.installmentRebate.update({
+    where: { id: rebate.id },
+    data: { rolledBackAt: new Date(), rolledBackBy: ctx.actorUserId, rollbackReason: `Payment ${cause}: ${reason}` },
+  });
+  await tx.installmentRollLog.create({
+    data: {
+      tenantId: ctx.tenantId,
+      scheduleId: rebate.scheduleId,
+      installmentId: target.id,
+      eventType: 'early_payment_deduction_reversed',
+      eventDate: new Date(),
+      displayMessage: `Early-payment deduction of ₹${D(rebate.amount).toFixed(2)} put back on EMI #${target.installmentNumber} because its payment was ${cause}.`,
+      metadata: { rebateId: rebate.id, paymentId, amount: rebate.amount.toString() },
+      actorUserId: ctx.actorUserId,
+    },
+  });
+}
+
 export async function revertPayment(
   prisma: PrismaClient,
   paymentId: string,
@@ -705,33 +796,7 @@ export async function revertPayment(
       include: { installment: true },
     });
     for (const rebate of rebates) {
-      const target = rebate.installment;
-      const restoredDue = D(target.amountDue).plus(rebate.amount);
-      const restoredRemaining = D(target.remainingAmount).plus(rebate.amount);
-      await tx.installment.update({
-        where: { id: target.id },
-        data: {
-          amountDue: restoredDue,
-          remainingAmount: restoredRemaining,
-          status: computeInstallmentStatus({ ...target, remainingAmount: restoredRemaining }, new Date()),
-        },
-      });
-      await tx.installmentRebate.update({
-        where: { id: rebate.id },
-        data: { rolledBackAt: new Date(), rolledBackBy: ctx.actorUserId, rollbackReason: `Payment reverted: ${reason}` },
-      });
-      await tx.installmentRollLog.create({
-        data: {
-          tenantId: ctx.tenantId,
-          scheduleId: rebate.scheduleId,
-          installmentId: target.id,
-          eventType: 'early_payment_deduction_reversed',
-          eventDate: new Date(),
-          displayMessage: `Early-payment deduction of ₹${D(rebate.amount).toFixed(2)} put back on EMI #${target.installmentNumber} because its payment was reverted.`,
-          metadata: { rebateId: rebate.id, paymentId: payment.id, amount: rebate.amount.toString() },
-          actorUserId: ctx.actorUserId,
-        },
-      });
+      await takeBackDeduction(tx, rebate, payment.id, 'reverted', reason, ctx);
     }
     // If this payment left its EMI short and the shortfall was spread over
     // later EMIs, take the shares back and put them on the EMI again.
@@ -804,6 +869,114 @@ export async function revertPayment(
     });
 
     return { revertedPaymentId: payment.id };
+  });
+}
+
+/**
+ * Lower a payment that was recorded too high ("Modify"). Only this payment
+ * changes: the EMI's other payments stay, and the missing money is owed on this
+ * EMI again. Shortfalls spread earlier stay spread; an early-payment deduction
+ * this EMI earned is taken back, since it is no longer paid in full.
+ */
+export async function correctPayment(
+  prisma: PrismaClient,
+  paymentId: string,
+  input: { correctAmount: number; reason: string; applyInterest?: { amount: number; notes?: string } },
+  ctx: InstallmentEngineContext,
+) {
+  return prisma.$transaction(async (tx) => {
+    const payment = await tx.installmentPayment.findFirst({
+      where: { id: paymentId, tenantId: ctx.tenantId },
+      include: { installment: { include: { schedule: { select: { sale: { select: { shopId: true } } } } } } },
+    });
+    if (!payment) throw new Error('Payment not found');
+
+    const { schedule, ...installment } = payment.installment;
+    const correctAmount = D(input.correctAmount).toDecimalPlaces(2);
+    if (correctAmount.lte(0)) throw new Error('Correct amount must be positive');
+    if (correctAmount.gte(payment.amount)) {
+      throw new Error(
+        'Correct amount must be less than the recorded amount. To add more payment, use the regular Pay flow.',
+      );
+    }
+
+    const reduction = D(payment.amount).minus(correctAmount);
+    // Money an EMI holds beyond its own amount (a moved payment can cause this)
+    // was never credited to another EMI, so removing it leaves nothing owed.
+    const excess = Prisma.Decimal.max(D(installment.amountPaid).minus(installment.amountDue), 0);
+    const shortfall = Prisma.Decimal.max(reduction.minus(excess), 0);
+    const amountPaid = D(installment.amountPaid).minus(reduction);
+    const remainingAmount = D(installment.remainingAmount).plus(shortfall);
+
+    await tx.installmentPayment.update({ where: { id: payment.id }, data: { amount: correctAmount } });
+    await tx.installment.update({
+      where: { id: installment.id },
+      data: {
+        amountPaid,
+        remainingAmount,
+        status: computeInstallmentStatus({ ...installment, amountPaid, remainingAmount }),
+      },
+    });
+
+    if (remainingAmount.gt(0)) {
+      const rebates = await tx.installmentRebate.findMany({
+        where: { tenantId: ctx.tenantId, rolledBackAt: null, sourceInstallmentId: installment.id },
+        include: { installment: true },
+      });
+      for (const rebate of rebates) {
+        await takeBackDeduction(tx, rebate, payment.id, 'corrected', input.reason, ctx);
+      }
+    }
+
+    if (input.applyInterest) {
+      await applyInterestInTx(tx, installment.id, {
+        amount: input.applyInterest.amount,
+        notes: input.applyInterest.notes ?? null,
+      }, ctx);
+    }
+
+    await tx.installmentRollLog.create({
+      data: {
+        tenantId: ctx.tenantId,
+        scheduleId: installment.scheduleId,
+        installmentId: installment.id,
+        eventType: 'payment_corrected',
+        eventDate: new Date(),
+        displayMessage:
+          `Payment on EMI #${installment.installmentNumber} corrected from ₹${payment.amount.toFixed(2)} to ₹${correctAmount.toFixed(2)}. ` +
+          (shortfall.gt(0) ? `₹${shortfall.toFixed(2)} is owed on this EMI again. ` : '') +
+          `Reason: ${input.reason}`,
+        metadata: {
+          paymentId: payment.id,
+          originalAmount: payment.amount.toString(),
+          correctAmount: correctAmount.toString(),
+          shortfall: shortfall.toString(),
+          reason: input.reason,
+        },
+        actorUserId: ctx.actorUserId,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        tenantId: ctx.tenantId,
+        userId: ctx.actorUserId,
+        shopId: schedule.sale.shopId,
+        entityType: 'installment',
+        entityId: installment.id,
+        action: 'payment_corrected',
+        oldValues: { paymentId: payment.id, paymentAmount: Number(payment.amount), amountPaid: Number(installment.amountPaid) },
+        newValues: { paymentId: payment.id, paymentAmount: correctAmount.toNumber(), amountPaid: amountPaid.toNumber() },
+      },
+    });
+
+    await syncScheduleAndSale(tx, installment.scheduleId, ctx.actorUserId);
+
+    return {
+      installmentId: installment.id,
+      originalAmount: Number(payment.amount),
+      correctAmount: correctAmount.toNumber(),
+      shortfall: shortfall.toNumber(),
+    };
   });
 }
 
