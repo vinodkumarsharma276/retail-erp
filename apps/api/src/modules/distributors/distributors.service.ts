@@ -4,7 +4,7 @@ import { reasonPurchasesCannotBeDeleted } from '../purchases/purchases.service.j
 import type { CandidateDistributor } from '@retailerp/shared-utils';
 import { describeGstin } from '@retailerp/shared-utils';
 import { checkCandidatesForDuplicates } from './distributors.import.js';
-import { advanceBalances, applySupplierAdvances, undoSupplierPayments } from './supplier-advances.js';
+import { advanceBalances, applySupplierAdvances, lockSuppliers, undoSupplierPayments } from './supplier-advances.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -12,8 +12,8 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export class DistributorInUseError extends Error {}
 
 /** Money paid to a supplier is in the books: deleting the supplier would lose it. */
-async function refuseIfAdvancesPaid(distributorIds: string[]) {
-  const paid = await prisma.supplierAdvance.findFirst({
+async function refuseIfAdvancesPaid(distributorIds: string[], db: Prisma.TransactionClient = prisma) {
+  const paid = await db.supplierAdvance.findFirst({
     where: { distributorId: { in: distributorIds } },
     select: { amount: true, distributor: { select: { companyName: true } } },
   });
@@ -483,60 +483,62 @@ export const distributorsService = {
    * refuses to.
    */
   async removeWithHistory(ids: string[]) {
-    const distributors = await prisma.distributor.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, companyName: true },
-    });
-
-    const missing = ids.filter((id) => !distributors.some((d) => d.id === id));
-    if (missing.length > 0) {
-      throw new DistributorInUseError(
-        missing.length === ids.length
-          ? 'That distributor is not here to delete.'
-          : `${missing.length} of those distributors are not here to delete.`,
-      );
-    }
-
-    const distributorIds = distributors.map((d) => d.id);
-
-    const purchases = await prisma.purchase.findMany({
-      where: { distributorId: { in: distributorIds } },
-      select: {
-        id: true,
-        invoiceNumber: true,
-        amountPaid: true,
-        products: { select: { id: true, status: true } },
-      },
-    });
-
-    const blocked = await reasonPurchasesCannotBeDeleted(purchases);
-    if (blocked) throw new DistributorInUseError(blocked);
-    await refuseIfAdvancesPaid(distributorIds);
-
-    // Stock can carry a supplier's name without belonging to one of its
-    // invoices — a transfer makes units that way. Those go too, and face the
-    // same test, or a sold unit could slip out through this door.
-    const loose = await prisma.product.findMany({
-      where: {
-        distributorId: { in: distributorIds },
-        id: { notIn: purchases.flatMap((p) => p.products.map((u) => u.id)) },
-      },
-      select: { id: true, status: true, modelNumber: true },
-    });
-    if (loose.length > 0) {
-      const looseBlocked = await reasonPurchasesCannotBeDeleted([
-        { invoiceNumber: 'Stock held against this supplier', amountPaid: new Prisma.Decimal(0), products: loose },
-      ]);
-      if (looseBlocked) throw new DistributorInUseError(looseBlocked);
-    }
-
-    const purchaseIds = purchases.map((p) => p.id);
-    const productIds = [
-      ...purchases.flatMap((p) => p.products.map((u) => u.id)),
-      ...loose.map((u) => u.id),
-    ];
-
     return prisma.$transaction(async (tx) => {
+      // Checked and deleted in one turn, so money paid in between cannot go with the bills.
+      await lockSuppliers(tx, ids, { removing: true });
+      const distributors = await tx.distributor.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, companyName: true },
+      });
+
+      const missing = ids.filter((id) => !distributors.some((d) => d.id === id));
+      if (missing.length > 0) {
+        throw new DistributorInUseError(
+          missing.length === ids.length
+            ? 'That distributor is not here to delete.'
+            : `${missing.length} of those distributors are not here to delete.`,
+        );
+      }
+
+      const distributorIds = distributors.map((d) => d.id);
+
+      const purchases = await tx.purchase.findMany({
+        where: { distributorId: { in: distributorIds } },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          amountPaid: true,
+          products: { select: { id: true, status: true } },
+        },
+      });
+
+      const blocked = await reasonPurchasesCannotBeDeleted(purchases, tx);
+      if (blocked) throw new DistributorInUseError(blocked);
+      await refuseIfAdvancesPaid(distributorIds, tx);
+
+      // Stock can carry a supplier's name without belonging to one of its
+      // invoices — a transfer makes units that way. Those go too, and face the
+      // same test, or a sold unit could slip out through this door.
+      const loose = await tx.product.findMany({
+        where: {
+          distributorId: { in: distributorIds },
+          id: { notIn: purchases.flatMap((p) => p.products.map((u) => u.id)) },
+        },
+        select: { id: true, status: true, modelNumber: true },
+      });
+      if (loose.length > 0) {
+        const looseBlocked = await reasonPurchasesCannotBeDeleted([
+          { invoiceNumber: 'Stock held against this supplier', amountPaid: new Prisma.Decimal(0), products: loose },
+        ], tx);
+        if (looseBlocked) throw new DistributorInUseError(looseBlocked);
+      }
+
+      const purchaseIds = purchases.map((p) => p.id);
+      const productIds = [
+        ...purchases.flatMap((p) => p.products.map((u) => u.id)),
+        ...loose.map((u) => u.id),
+      ];
+
       await tx.productAuditTrail.deleteMany({ where: { productId: { in: productIds } } });
       await tx.purchasePayment.deleteMany({ where: { purchaseId: { in: purchaseIds } } });
       const units = await tx.product.deleteMany({ where: { id: { in: productIds } } });
@@ -544,7 +546,7 @@ export const distributorsService = {
       await tx.distributorCategory.deleteMany({ where: { distributorId: { in: distributorIds } } });
       const removed = await tx.distributor.deleteMany({ where: { id: { in: distributorIds } } });
       return { distributors: removed.count, purchases: invoices.count, units: units.count };
-    });
+    }, { timeout: 30_000 });
   },
 
   /**
@@ -569,30 +571,31 @@ export const distributorsService = {
     }
 
     const ids = [...sourceIds, targetId];
-    const found = await prisma.distributor.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, companyName: true, shopId: true },
-    });
-
-    const missing = ids.filter((id) => !found.some((d) => d.id === id));
-    if (missing.length > 0) {
-      throw new DistributorInUseError(
-        missing.includes(targetId)
-          ? 'The supplier to keep is not here.'
-          : `${missing.length} of those duplicates ${missing.length === 1 ? 'is' : 'are'} not here.`,
-      );
-    }
-
-    const target = found.find((d) => d.id === targetId)!;
-    // Each shop has its own books: one shop's supplier cannot absorb another's bills.
-    const elsewhere = found.find((d) => d.shopId !== target.shopId);
-    if (elsewhere) {
-      throw new DistributorInUseError(
-        `${elsewhere.companyName} belongs to another shop. Only suppliers of the same shop can be merged.`,
-      );
-    }
-
     return prisma.$transaction(async (tx) => {
+      await lockSuppliers(tx, ids, { removing: true });
+      const found = await tx.distributor.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, companyName: true, shopId: true },
+      });
+
+      const missing = ids.filter((id) => !found.some((d) => d.id === id));
+      if (missing.length > 0) {
+        throw new DistributorInUseError(
+          missing.includes(targetId)
+            ? 'The supplier to keep is not here.'
+            : `${missing.length} of those duplicates ${missing.length === 1 ? 'is' : 'are'} not here.`,
+        );
+      }
+
+      const target = found.find((d) => d.id === targetId)!;
+      // Each shop has its own books: one shop's supplier cannot absorb another's bills.
+      const elsewhere = found.find((d) => d.shopId !== target.shopId);
+      if (elsewhere) {
+        throw new DistributorInUseError(
+          `${elsewhere.companyName} belongs to another shop. Only suppliers of the same shop can be merged.`,
+        );
+      }
+
       const purchases = await tx.purchase.updateMany({
         where: { distributorId: { in: sourceIds } },
         data: { distributorId: targetId },
@@ -740,6 +743,8 @@ export const distributorsService = {
 
     // Use transaction to update distributor and replace category associations
     const distributor = await prisma.$transaction(async (tx) => {
+      // First, as a merge does: it writes to the supplier and its categories too.
+      await lockSuppliers(tx, [id]);
       // If categoryIds provided, replace all associations
       if (categoryIds !== undefined) {
         await tx.distributorCategory.deleteMany({
@@ -873,82 +878,92 @@ export const distributorsService = {
      * `advanceShopId`: keep whatever the open bills don't take as an advance for that shop,
      *   used up by its next bills from this supplier. Without it there must be bills to pay,
      *   and any excess is reported back unrecorded.
+     * `check`: refuse the payment (by throwing) on what the books say once nobody else can
+     *   change this supplier's account.
      */
-    options: { shopId?: string; statementTransactionId?: string; advanceShopId?: string } = {},
+    options: {
+      shopId?: string;
+      statementTransactionId?: string;
+      advanceShopId?: string;
+      check?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ) {
-    // Verify distributor exists
-    const distributor = await prisma.distributor.findUnique({
-      where: { id: distributorId },
-    });
-    if (!distributor) {
-      throw new Error('Distributor not found');
-    }
+    return prisma.$transaction(async (tx) => {
+      await lockSuppliers(tx, [distributorId]);
+      await options.check?.(tx);
 
-    // Find all unpaid/partial purchases, oldest first (FIFO); same-day bills in the order entered.
-    const pendingPurchases = await prisma.purchase.findMany({
-      where: {
-        distributorId,
-        paymentStatus: { notIn: ['paid', 'settled'] },
-        ...(options.shopId ? { shopId: options.shopId } : {}),
-      },
-      orderBy: [{ invoiceDate: 'asc' }, { createdAt: 'asc' }],
-    });
-
-    if (pendingPurchases.length === 0 && !options.advanceShopId) {
-      throw new Error('No pending invoices found for this distributor');
-    }
-
-    /** What each invoice has been paid so far, as this payment proceeds. */
-    const paidSoFar = new Map(
-      pendingPurchases.map((p) => [p.id, Number(p.amountPaid)]),
-    );
-    const rowsToWrite: Array<{
-      purchase: (typeof pendingPurchases)[number];
-      amount: number;
-      paymentMode: string;
-      referenceNumber: string | null;
-      notes: string | null;
-    }> = [];
-
-    let totalDistributed = 0;
-    let unallocated = 0;
-    /** What each tender has left once the bills are paid — kept as advances when allowed. */
-    const leftovers: Array<{ amount: number; paymentMode: string; referenceNumber: string | null; notes: string | null }> = [];
-
-    for (const tender of data.tenders) {
-      // Money is counted in paise: summing rupee floats leaves a bill paid in parts a hair short.
-      let left = round2(tender.amount);
-      for (const purchase of pendingPurchases) {
-        if (left <= 0) break;
-        const pending = round2(Number(purchase.netAmount) - (paidSoFar.get(purchase.id) ?? 0));
-        if (pending <= 0) continue;
-
-        const payAmount = round2(Math.min(left, pending));
-        rowsToWrite.push({
-          purchase,
-          amount: payAmount,
-          paymentMode: tender.paymentMode,
-          referenceNumber: tender.referenceNumber ?? null,
-          notes: tender.notes ?? data.notes ?? null,
-        });
-
-        paidSoFar.set(purchase.id, round2((paidSoFar.get(purchase.id) ?? 0) + payAmount));
-        totalDistributed = round2(totalDistributed + payAmount);
-        left = round2(left - payAmount);
+      // Verify distributor exists
+      const distributor = await tx.distributor.findUnique({
+        where: { id: distributorId },
+      });
+      if (!distributor) {
+        throw new Error('Distributor not found');
       }
-      // More money than there are invoices to put it against.
-      if (left > 0) {
-        unallocated = round2(unallocated + left);
-        leftovers.push({
-          amount: left,
-          paymentMode: tender.paymentMode,
-          referenceNumber: tender.referenceNumber ?? null,
-          notes: tender.notes ?? data.notes ?? null,
-        });
-      }
-    }
 
-    const result = await prisma.$transaction(async (tx) => {
+      // Find all unpaid/partial purchases, oldest first (FIFO); same-day bills in the order entered.
+      const pendingPurchases = await tx.purchase.findMany({
+        where: {
+          distributorId,
+          paymentStatus: { notIn: ['paid', 'settled'] },
+          ...(options.shopId ? { shopId: options.shopId } : {}),
+        },
+        orderBy: [{ invoiceDate: 'asc' }, { createdAt: 'asc' }],
+      });
+
+      if (pendingPurchases.length === 0 && !options.advanceShopId) {
+        throw new Error('No pending invoices found for this distributor');
+      }
+
+      /** What each invoice has been paid so far, as this payment proceeds. */
+      const paidSoFar = new Map(
+        pendingPurchases.map((p) => [p.id, Number(p.amountPaid)]),
+      );
+      const rowsToWrite: Array<{
+        purchase: (typeof pendingPurchases)[number];
+        amount: number;
+        paymentMode: string;
+        referenceNumber: string | null;
+        notes: string | null;
+      }> = [];
+
+      let totalDistributed = 0;
+      let unallocated = 0;
+      /** What each tender has left once the bills are paid — kept as advances when allowed. */
+      const leftovers: Array<{ amount: number; paymentMode: string; referenceNumber: string | null; notes: string | null }> = [];
+
+      for (const tender of data.tenders) {
+        // Money is counted in paise: summing rupee floats leaves a bill paid in parts a hair short.
+        let left = round2(tender.amount);
+        for (const purchase of pendingPurchases) {
+          if (left <= 0) break;
+          const pending = round2(Number(purchase.netAmount) - (paidSoFar.get(purchase.id) ?? 0));
+          if (pending <= 0) continue;
+
+          const payAmount = round2(Math.min(left, pending));
+          rowsToWrite.push({
+            purchase,
+            amount: payAmount,
+            paymentMode: tender.paymentMode,
+            referenceNumber: tender.referenceNumber ?? null,
+            notes: tender.notes ?? data.notes ?? null,
+          });
+
+          paidSoFar.set(purchase.id, round2((paidSoFar.get(purchase.id) ?? 0) + payAmount));
+          totalDistributed = round2(totalDistributed + payAmount);
+          left = round2(left - payAmount);
+        }
+        // More money than there are invoices to put it against.
+        if (left > 0) {
+          unallocated = round2(unallocated + left);
+          leftovers.push({
+            amount: left,
+            paymentMode: tender.paymentMode,
+            referenceNumber: tender.referenceNumber ?? null,
+            notes: tender.notes ?? data.notes ?? null,
+          });
+        }
+      }
+
       for (const row of rowsToWrite) {
         // `tenantId` comes from the parent purchase rather than the request
         // context, so a payment can never land in a different tenant than
@@ -1021,28 +1036,26 @@ export const distributorsService = {
         remainingAmount: options.advanceShopId ? 0 : unallocated,
       };
     });
-
-    return result;
   },
 
   /**
    * What clearing a supplier's payments in these shops would do, per shop: "Total paid" drops by
    * what was paid on bills plus unused advances, and "Pending" by what the open bills still owe.
    */
-  async clearPaymentsImpact(distributorId: string, shopIds: string[]) {
-    const distributor = await prisma.distributor.findUnique({ where: { id: distributorId }, select: { companyName: true } });
+  async clearPaymentsImpact(distributorId: string, shopIds: string[], db: Prisma.TransactionClient = prisma) {
+    const distributor = await db.distributor.findUnique({ where: { id: distributorId }, select: { companyName: true } });
     if (!distributor) return null;
     const open = { distributorId, shopId: { in: shopIds }, paymentStatus: { not: 'settled' } };
     const [bills, advances, payments, shops] = await Promise.all([
-      prisma.purchase.groupBy({ by: ['shopId'], where: open, _sum: { amountPaid: true, netAmount: true }, _count: true }),
-      prisma.supplierAdvance.groupBy({
+      db.purchase.groupBy({ by: ['shopId'], where: open, _sum: { amountPaid: true, netAmount: true }, _count: true }),
+      db.supplierAdvance.groupBy({
         by: ['shopId'],
         where: { distributorId, shopId: { in: shopIds } },
         _sum: { remaining: true },
         _count: true,
       }),
-      prisma.purchasePayment.count({ where: { purchase: { distributorId, shopId: { in: shopIds } }, supplierAdvanceId: null } }),
-      prisma.shop.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
+      db.purchasePayment.count({ where: { purchase: { distributorId, shopId: { in: shopIds } }, supplierAdvanceId: null } }),
+      db.shop.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
     ]);
     const round = (n: number) => Math.round(n * 100) / 100;
     const perShop = shops
@@ -1118,13 +1131,15 @@ export const distributorsService = {
    * recorded as payments again. New bills from the supplier start a fresh balance. Owner-only.
    */
   async clearPayments(distributorId: string, shopIds: string[], userId: string) {
-    const before = await this.clearPaymentsImpact(distributorId, shopIds);
-    if (!before) return null;
-    await prisma.$transaction((tx) => this.clearPaymentsWithin(tx, distributorId, shopIds, userId, before));
-    return before;
+    return prisma.$transaction(async (tx) => {
+      await lockSuppliers(tx, [distributorId]);
+      const before = await this.clearPaymentsImpact(distributorId, shopIds, tx);
+      if (before) await this.clearPaymentsWithin(tx, distributorId, shopIds, userId, before);
+      return before;
+    });
   },
 
-  /** One supplier's clearing, inside the caller's transaction. `before` is what the audit log keeps. */
+  /** One supplier's clearing, inside the caller's transaction (which holds its lock). `before` is what the audit log keeps. */
   async clearPaymentsWithin(
     tx: Prisma.TransactionClient,
     distributorId: string,
@@ -1155,19 +1170,24 @@ export const distributorsService = {
 
   /** Several suppliers at once, all or nothing: a failure part-way clears none of them. */
   async clearPaymentsMany(ids: string[], shopIds: string[], userId: string) {
-    const found = (await Promise.all(ids.map(async (id) => ({ id, before: await this.clearPaymentsImpact(id, shopIds) }))))
-      .filter((x): x is { id: string; before: NonNullable<typeof x.before> } => x.before !== null);
+    const cleared: Array<{ paid: number; pending: number }> = [];
     await prisma.$transaction(
       async (tx) => {
-        for (const { id, before } of found) await this.clearPaymentsWithin(tx, id, shopIds, userId, before);
+        await lockSuppliers(tx, ids);
+        for (const id of new Set(ids)) {
+          const before = await this.clearPaymentsImpact(id, shopIds, tx);
+          if (!before) continue;
+          await this.clearPaymentsWithin(tx, id, shopIds, userId, before);
+          cleared.push(before);
+        }
       },
       // Up to 1,000 suppliers in one go; the default 5 s is meant for single-record writes.
       { timeout: 120_000 },
     );
     return {
-      suppliers: found.length,
-      paid: round2(found.reduce((n, x) => n + x.before.paid, 0)),
-      pending: round2(found.reduce((n, x) => n + x.before.pending, 0)),
+      suppliers: cleared.length,
+      paid: round2(cleared.reduce((n, x) => n + x.paid, 0)),
+      pending: round2(cleared.reduce((n, x) => n + x.pending, 0)),
     };
   },
   async getPayments(distributorId: string) {

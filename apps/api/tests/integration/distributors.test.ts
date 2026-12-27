@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import type { PurchaseImportRow } from '@retailerp/shared-types';
 import { ALL_FEATURE_KEYS, ALL_PERMISSION_KEYS, SYSTEM_ROLES } from '@retailerp/shared-types';
 import { buildApp } from '../../src/app.js';
 import { tenantContext } from '../../src/config/tenant-context.js';
+import { deleteTransactions, recordSupplierPayment } from '../../src/modules/bank-statements/bank-statements.service.js';
 import { distributorsService } from '../../src/modules/distributors/distributors.service.js';
 import { purchaseImportService } from '../../src/modules/purchases/purchases.import.js';
 import { day, prisma, toNumber } from '../helpers/fixtures';
@@ -22,6 +24,8 @@ vi.mock('../../src/modules/distributors/name-adjudicator.js', () => ({
  * Every test builds its own tenant; all names and numbers are made up.
  */
 let app: FastifyInstance;
+/** Its own connections, apart from the app's: holds rows while requests pile up behind them. */
+const holder = new PrismaClient();
 
 beforeAll(async () => {
   app = await buildApp();
@@ -33,6 +37,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
+  await holder.$disconnect();
 });
 
 const CLERK_PERMISSIONS = ['nav.distributors', 'distributors.list', 'distributors.detail'];
@@ -433,6 +438,223 @@ describe('X. Clearing, deleting and merging', () => {
   });
 });
 
+/**
+ * Several requests that really overlap, each on its own database connection. A separate
+ * connection holds the rows `hold` locks; each action is started in turn and must either finish
+ * or be waiting on a lock before the next one starts. Only then are the rows let go, so every
+ * run has the same overlap instead of depending on timing.
+ */
+async function overlapping<T>(hold: (tx: Prisma.TransactionClient) => Promise<unknown>, actions: Array<() => Promise<T>>) {
+  const results: Array<Promise<PromiseSettledResult<T>>> = [];
+  let finished = 0;
+  await holder.$transaction(async (tx) => {
+    await hold(tx);
+    for (const [i, action] of actions.entries()) {
+      results.push(Promise.allSettled([action()]).then(([r]) => { finished += 1; return r; }));
+      for (let tries = 0; ; tries++) {
+        // Asked outside the holding transaction, which would keep seeing its first answer.
+        const [{ waiting }] = await prisma.$queryRaw<[{ waiting: number }]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        if (finished + waiting > i) break;
+        if (tries > 300) throw new Error(`Action ${i + 1} neither finished nor waited for a lock.`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+  }, { timeout: 20_000 });
+  return Promise.all(results);
+}
+
+const holdBill = (id: string) => (tx: Prisma.TransactionClient) => tx.$queryRaw`SELECT id FROM purchases WHERE id = ${id} FOR UPDATE`;
+const statusOf = (r: PromiseSettledResult<{ statusCode: number }>) => (r.status === 'fulfilled' ? r.value.statusCode : String(r.reason));
+
+describe('S. Two people at the same moment', () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const payBy = (w: World, supplierId: string, amount: number, referenceNumber: string) => () =>
+    w.call('POST', `/${supplierId}/payments`, w.owner, pay([{ amount, paymentMode: 'upi', referenceNumber }]), w.shopA).then((r) => r);
+  const purchases = (w: World, method: 'POST' | 'PUT', url: string, payload: object) => () =>
+    app.inject({
+      method, url: `/api/v1/purchases${url}`, payload,
+      headers: { 'x-tenant-slug': w.slug, authorization: `Bearer ${w.owner.token}`, 'x-shop-id': w.shopA },
+    }).then((r) => r);
+  const payInvoice = (w: World, purchaseId: string, amount: number, referenceNumber: string) =>
+    purchases(w, 'POST', `/${purchaseId}/payments`, { amount, paymentMode: 'cash', paymentDate: '2026-10-01', referenceNumber });
+  const bank = (w: World, distributorId: string, rowId: string, asAdvance = false) => () =>
+    tenantContext.runAs(w.tenantId, () =>
+      recordSupplierPayment({ tenantId: w.tenantId, shopIds: [w.shopA] }, rowId, { distributorId, asAdvance }, w.owner.id));
+  const paidOnBill = async (purchaseId: string) =>
+    (await prisma.purchasePayment.findMany({ where: { purchaseId }, orderBy: { createdAt: 'asc' } })).map((p) => toNumber(p.amount));
+  const advanceLeft = async (distributorId: string) =>
+    toNumber((await prisma.supplierAdvance.aggregate({ where: { distributorId }, _sum: { remaining: true } }))._sum.remaining ?? 0);
+
+  it('S1 two supplier payments both count on the bill', async () => {
+    const w = await world();
+    const s = await w.supplier('Both Count');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const done = await overlapping(holdBill(b.id), [payBy(w, s.id, 400, 'ONE'), payBy(w, s.id, 300, 'TWO')]);
+    expect(done.map(statusOf)).toEqual([200, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [700, 'partial'] });
+    expect((await paidOnBill(b.id)).sort()).toEqual([300, 400]);
+  });
+
+  it('S2 two supplier payments that together exceed the bill pay it once and keep the rest as the shop\'s advance', async () => {
+    const w = await world();
+    const s = await w.supplier('Too Much');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const done = await overlapping(holdBill(b.id), [payBy(w, s.id, 700, 'ONE'), payBy(w, s.id, 700, 'TWO')]);
+    expect(done.map(statusOf)).toEqual([200, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [1000, 'paid'] });
+    expect((await paidOnBill(b.id)).sort()).toEqual([300, 700]);
+    expect(await advanceLeft(s.id)).toBe(400);
+  });
+
+  it('S3 a payment on one invoice and a supplier payment both count', async () => {
+    const w = await world();
+    const s = await w.supplier('Two Screens');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const done = await overlapping(holdBill(b.id), [payInvoice(w, b.id, 400, 'ONE'), payBy(w, s.id, 300, 'TWO')]);
+    expect(done.map(statusOf)).toEqual([201, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [700, 'partial'] });
+  });
+
+  it('S4 two payments on one invoice never pay it beyond what it owes; the rest goes to the next bill, then an advance', async () => {
+    const w = await world();
+    const s = await w.supplier('Same Invoice');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const next = await w.bill(w.shopA, s.id, 'B-2', '2026-09-02', 150);
+    const done = await overlapping(holdBill(b.id), [payInvoice(w, b.id, 700, 'ONE'), payInvoice(w, b.id, 700, 'TWO')]);
+    expect(done.map(statusOf)).toEqual([201, 201]);
+    expect(await w.billState(b.id, next.id)).toEqual({ 'B-1': [1000, 'paid'], 'B-2': [150, 'paid'] });
+    expect((await paidOnBill(b.id)).sort()).toEqual([300, 700]);
+    expect(await advanceLeft(s.id)).toBe(250);
+    const advance = await prisma.supplierAdvance.findFirstOrThrow({ where: { distributorId: s.id } });
+    expect([toNumber(advance.amount), advance.shopId, advance.paymentMode]).toEqual([400, w.shopA, 'cash']);
+
+    // Nothing left to pay on the invoice: the money is all advance, with no zero payment on the bill.
+    const late = await payInvoice(w, b.id, 50, 'THREE')();
+    expect([late.statusCode, late.json().data.payment, late.json().data.advanceAmount]).toEqual([201, null, 50]);
+    expect(await paidOnBill(b.id)).toHaveLength(2);
+    expect(await advanceLeft(s.id)).toBe(300);
+  });
+
+  it('S5 one advance is not spent on two bills entered together', async () => {
+    const w = await world();
+    const s = await w.supplier('One Advance');
+    const enter = (invoiceNumber: string) =>
+      purchases(w, 'POST', '', {
+        distributorId: s.id, invoiceNumber, invoiceDate: '2026-09-01', totalAmount: 500,
+        items: [{ categoryId: w.category, brand: 'Testbrand', modelNumber: 'TB-1', mrp: 600, sellingPrice: 600, purchasePrice: 500 }],
+      });
+    // An earlier bill for the same goods, paid off with 500 to spare: the two below then have no
+    // new brand, model or category to save, which would make one wait for the other anyway.
+    await enter('N-0')();
+    await payBy(w, s.id, 1000, 'ADV')();
+    const advance = await prisma.supplierAdvance.findFirstOrThrow({ where: { distributorId: s.id } });
+    const done = await overlapping(
+      (tx) => tx.$queryRaw`SELECT id FROM supplier_advances WHERE id = ${advance.id} FOR UPDATE`,
+      [enter('N-1'), enter('N-2')],
+    );
+    expect(done.map(statusOf)).toEqual([201, 201]);
+    const bills = await prisma.purchase.findMany({ where: { distributorId: s.id, invoiceNumber: { not: 'N-0' } } });
+    expect(bills.map((b) => toNumber(b.amountPaid)).sort()).toEqual([0, 500]);
+    expect(await advanceLeft(s.id)).toBe(0);
+  });
+
+  it('S6 a bank withdrawal and a supplier payment both count; if the bill is meanwhile paid off, the bank entry asks first', async () => {
+    const w = await world();
+    const s = await w.supplier('Bank And Hand');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const row = await w.bankRow(w.shopA, s.id);
+    const both = await overlapping(holdBill(b.id), [payBy(w, s.id, 300, 'HAND'), bank(w, s.id, row.id)]);
+    expect(both.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [800, 'partial'] });
+
+    // The withdrawal fits the bill when both start; once the hand payment is in, 100 of it does not.
+    const second = await w.supplier('Bank Asks');
+    const small = await w.bill(w.shopA, second.id, 'B-2', '2026-09-01', 500);
+    const row2 = await w.bankRow(w.shopA, second.id);
+    const [, asked] = await overlapping(holdBill(small.id), [payBy(w, second.id, 100, 'HAND'), bank(w, second.id, row2.id)]);
+    expect(asked).toMatchObject({ status: 'rejected', reason: { statusCode: 422 } });
+    expect(await w.billState(small.id)).toEqual({ 'B-2': [100, 'partial'] });
+  });
+
+  it('S7 the same bank withdrawal recorded twice at once is recorded once', async () => {
+    const w = await world();
+    const s = await w.supplier('Double Click');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 2000);
+    const row = await w.bankRow(w.shopA, s.id);
+    const done = await overlapping(holdBill(b.id), [bank(w, s.id, row.id), bank(w, s.id, row.id)]);
+    expect(done).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { statusCode: 409 } }]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [500, 'partial'] });
+  });
+
+  it('S8 taking back a bank payment does not take a new payment with it', async () => {
+    const w = await world();
+    const s = await w.supplier('Undo Bank');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const row = await w.bankRow(w.shopA, s.id);
+    await bank(w, s.id, row.id)();
+    const undo = () =>
+      tenantContext.runAs(w.tenantId, () => deleteTransactions({ tenantId: w.tenantId, shopIds: [w.shopA] }, [row.id], { canUndoPayments: true }));
+    const done = await overlapping<unknown>(holdBill(b.id), [undo, payBy(w, s.id, 300, 'NEW')]);
+    expect(done.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [300, 'partial'] });
+    expect(await paidOnBill(b.id)).toEqual([300]);
+  });
+
+  it('S9 merging a duplicate that holds an advance keeps a payment made meanwhile', async () => {
+    const w = await world();
+    const keep = await w.supplier('Keep');
+    const b = await w.bill(w.shopA, keep.id, 'B-1', '2026-09-01', 1000);
+    const dup = await w.supplier('Keep Dup');
+    await payBy(w, dup.id, 400, 'ADV')();
+    const merge = () => w.call('POST', '/merge', w.owner, { sourceIds: [dup.id], targetId: keep.id }).then((r) => r);
+    const done = await overlapping(holdBill(b.id), [merge, payBy(w, keep.id, 300, 'NEW')]);
+    expect(done.map(statusOf)).toEqual([200, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [700, 'partial'] });
+  });
+
+  it('S10 a payment made while the supplier is cleared does not reopen the settled bill', async () => {
+    const w = await world();
+    const s = await w.supplier('Clearing');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const clear = () => w.call('POST', '/clear-payments', w.owner, { ids: [s.id] }).then((r) => r);
+    const done = await overlapping(holdBill(b.id), [clear, payBy(w, s.id, 300, 'NEW')]);
+    expect(done.map(statusOf)).toEqual([200, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [0, 'settled'] });
+    expect(await paidOnBill(b.id)).toEqual([]);
+    expect(await advanceLeft(s.id)).toBe(300);
+  });
+
+  it('S11 correcting a bill\'s amount while it is being paid leaves the right status', async () => {
+    const w = await world();
+    const s = await w.supplier('Correcting');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const correct = purchases(w, 'PUT', `/${b.id}`, { totalAmount: 500 });
+    const done = await overlapping(holdBill(b.id), [payBy(w, s.id, 500, 'NEW'), correct]);
+    expect(done.map(statusOf)).toEqual([200, 200]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [500, 'paid'] });
+  });
+
+  it.each(['purchase', 'supplier'] as const)('S12 deleting a %s never takes a payment made meanwhile with it', async (what) => {
+    const w = await world();
+    const s = await w.supplier('Deleting');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const unit = await w.unit(w.shopA, s.id, b.id);
+    const trail = await prisma.productAuditTrail.create({ data: { tenantId: w.tenantId, productId: unit.id, eventType: 'purchased' } });
+    const remove = what === 'purchase'
+      ? purchases(w, 'POST', '/delete', { ids: [b.id] })
+      : () => w.call('POST', '/delete', w.owner, { ids: [s.id], cascade: true }).then((r) => r);
+    const [removed, paid] = await overlapping(
+      (tx) => tx.$queryRaw`SELECT id FROM product_audit_trail WHERE id = ${trail.id} FOR UPDATE`,
+      [remove, payBy(w, s.id, 300, 'NEW')],
+    );
+    expect(statusOf(removed)).toBe(200);
+    // Whatever was answered, the money is on the books exactly when the payment was accepted.
+    const kept = (await paidOnBill(b.id)).reduce((sum, n) => sum + n, 0) + (await advanceLeft(s.id));
+    expect([statusOf(paid), kept]).toEqual(what === 'purchase' ? [200, 300] : [404, 0]);
+  });
+});
 describe('I. Supplier identity', () => {
   const body = (over: Record<string, unknown> = {}) => ({
     companyName: 'Identity Traders', contactPerson: 'Contact', phone: '9000012345', addressLine1: 'Market Road',

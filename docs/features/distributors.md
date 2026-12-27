@@ -51,6 +51,18 @@ supplier accounting.
   (with no open bills there, the whole payment is an advance). In All Shops, bills in every
   shop are paid oldest first and excess is returned unallocated, not recorded; with no open
   bills anywhere the request is refused (400). Bank settlement already passes its row's shop.
+- **One change to a supplier's account at a time (since 2026-12-27).** Every path that changes a
+  bill's paid amount or an advance takes the supplier's lock with `lockSuppliers`
+  ([supplier-advances.ts](../../apps/api/src/modules/distributors/supplier-advances.ts)) and only
+  then reads the figures: supplier payment, payment on one invoice, bank settlement and its undo,
+  using an advance on a new or edited bill, merge, clear, and deleting a bill or a supplier with
+  its history. Two payments at the same moment therefore both count, a payment never takes a bill
+  beyond what it owes, and the excess follows the advance rules above. **New code that writes
+  `amountPaid`, `paymentStatus`, `PurchasePayment` or `SupplierAdvance` must do the same**: lock
+  first, read after, on the transaction client. The lock is the supplier's row (tenant-filtered
+  raw SQL, several suppliers in id order in one statement); it is `FOR NO KEY UPDATE`, because a
+  bill being entered already holds a key share on that row and `FOR UPDATE` would deadlock two
+  of them. Merge and supplier delete use `FOR UPDATE`.
 - Advances later pay bills for the **same supplier and shop**, oldest advance then oldest
   bill, creating traceable PurchasePayment rows. History identifies advance rows and
   payments originating from advances to distinguish movement from fresh money.
@@ -291,6 +303,17 @@ notifications and background sync are not implemented; legacy Expo is not parity
   pending), Pending Invoices the 2 owed, Make Payment ₹25,000; test data removed.
 - Not run: the web payment/clear dialogs in a browser; Flutter (no implementation).
 
+2026-12-27, payments at the same moment, against a separate local test database:
+
+- [distributors.test.ts](../../apps/api/tests/integration/distributors.test.ts) S1–S12 (13 tests;
+  the file now has 34) overlap two requests on separate connections: a third connection holds a
+  row until both are waiting, so the overlap does not depend on timing. All 13 failed on the old
+  code (S1: payments of ₹400 and ₹300 left ₹300 on the bill) and pass now, five runs in a row.
+- A one-off mixed load (12 rounds, 120 overlapping requests: payments, bills, edits, clearing in
+  opposite orders, merge, delete) had no deadlock or server error, and every bill and advance
+  matched its payment rows. Not kept as a test.
+- Full API suite: 39 files, 512 tests pass. `npx turbo typecheck`: 5/5. No browser run.
+
 Remaining acceptance: browser check of the header-shop payment dialog and the clear dialog's
 "not cleared" list; supplier products tab date filters; payment history ordering.
 
@@ -304,6 +327,13 @@ Remaining acceptance: browser check of the header-shop payment dialog and the cl
   unlike the normalized `check-duplicates`/import rule. Transfer-created suppliers take the
   shop's PAN, which shops always have.
 - Plain delete silently unlinks bank-statement rows from the deleted supplier.
+- Bills hit by the old same-moment bug keep a paid amount lower than their payment rows. A new
+  payment on that invoice corrects it; a supplier-wide payment does not, and nothing repairs
+  them in bulk.
+- A request that waits more than about 5 seconds for the same supplier (e.g. behind a very large
+  clearing) fails with nothing recorded and must be repeated.
+- A bank row deleted at the very moment it is being recorded as a payment can leave the payment
+  on the books without its bank link.
 - Clearing makes settled bills deletable by the purchase deletion guard (owned by
   [purchases](purchases.md)).
 - Older data may hold a supplier's bills in a shop other than its own only if written outside
@@ -312,6 +342,13 @@ Remaining acceptance: browser check of the header-shop payment dialog and the cl
 - No Flutter implementation exists.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (owner asked for the fix and left the choices to the chat): same-moment payments take
+turns per supplier, by a row lock rather than by retrying. An invoice payment that no longer fits
+its bill is accepted, not refused: the bill takes what it owes and the rest becomes the shop's
+advance, used at once on its other open bills. A bank withdrawal that no longer fits still asks
+first (422 `advance_needed`), and the same bank row sent twice is recorded once. The checkpoint
+was not advanced with this change; the coordinator does that.
 
 2026-11-15 (owner): **suppliers belong to one shop** ("fully separate per shop: the same
 supplier is a separate record in each shop it supplies"). Prompted by suppliers added while

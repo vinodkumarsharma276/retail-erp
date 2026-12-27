@@ -37,7 +37,9 @@ Reviewed **2026-11-10**; source-reviewed, **not runtime-certified**.
   Those advances can pay the shop's later supplier bills.
 - Duplicate bank-row posting is refused (409). A supplied/nonempty reference also checks
   existing same-tenant supplier payments/advances on that date (not only the current shop).
-  This is source-level duplicate prevention, not a claim of concurrency certification.
+  Since 2026-12-27 these checks and the surplus check run on the supplier's locked account
+  ([distributors](distributors.md)): a payment made at the same moment is counted first, and one
+  row sent twice at once for the same supplier is recorded once.
 - Posting stamps chosen supplier and human supplier-payment category. Review state remains
   separately governed by the flag/review engine.
 - Deletion is permanent: row, notes and linked accounting provenance are removed. Linked
