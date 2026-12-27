@@ -111,6 +111,28 @@ describe('S. Records reached by their id belong to the shop in view', () => {
   });
 });
 
+describe('L. The stock list\'s search', () => {
+  it('L1 finds units by the invoice they came on, in every category and only in the shop in view', async () => {
+    const w = await world();
+    const other = await w.bill(w.shopA, 'ZZ/26-27/0053');
+    const { productId } = await w.bill(w.shopA, 'ZZ/26-27/0052');
+    await w.bill(w.shopB, 'ZZ/26-27/0052');
+    const { id: battery } = await prisma.productCategory.create({
+      data: { tenantId: w.tenantId, name: 'Battery', slug: `bat-${productId}`, path: `bat-${productId}`, isLeaf: true },
+    });
+    await prisma.product.update({ where: { id: productId }, data: { categoryId: battery, modelNumber: 'BC-1' } });
+
+    const units = async (search: string) =>
+      (await w.call('GET', `/products?search=${encodeURIComponent(search)}`, w.shopA)).json().data.map((p: { id: string }) => p.id);
+    expect(await units('zz/26-27/0052')).toEqual([productId]);
+    expect((await units('ZZ/26-27')).sort()).toEqual([productId, other.productId].sort());
+    const grouped = async (query: string) => (await w.call('GET', `/products/grouped?${query}`, w.shopA)).json().data;
+    expect(await grouped('search=ZZ/26-27/0052')).toMatchObject([{ modelNumber: 'BC-1', quantity: 1 }]);
+    // Asked for one category, it stays in it.
+    expect(await grouped(`search=ZZ/26-27/0052&categoryId=${w.category}`)).toEqual([]);
+  });
+});
+
 describe('H. A unit\'s history', () => {
   it('H1 is only sent to those who may see it', async () => {
     const w = await world();

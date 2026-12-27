@@ -22,6 +22,7 @@ import { useShopStore, isAllShops } from '../../stores/shop-store';
 import { DateInput } from '../../components/DateInput';
 import { PageHeader } from '../../components/PageHeader';
 import { FilterBar, FilterField } from '../../components/FilterBar';
+import { Button } from '../../components/ui/button';
 import { Select } from '../../components/ui/select';
 import { Tabs } from '../../components/ui/tabs';
 import {
@@ -116,8 +117,11 @@ export function ProductListPage() {
   }, [countsQuery.data, categoryTree]);
   const firstStockedRoot = rootCategories.find((c) => (unitsUnder.get(c.id) ?? 0) > 0)?.id ?? '';
   const defaultsReady = !!categoryTree && countsQuery.isFetched;
+  // A search looks through every category unless one was chosen: the one the list opens on was
+  // nobody's choice, and searching only that hid stock filed anywhere else.
+  const searching = debouncedSearch.trim().length >= 3;
   const rootCategoryId =
-    chosenRootCategoryId === ALL_CATEGORIES ? '' : chosenRootCategoryId || firstStockedRoot;
+    chosenRootCategoryId === ALL_CATEGORIES ? '' : chosenRootCategoryId || (searching ? '' : firstStockedRoot);
 
   /** "TV › LED TV": a sub-type on its own reads like a family of its own. */
   const categoryPaths = useMemo(() => {
@@ -171,10 +175,22 @@ export function ProductListPage() {
     pageSize: PAGE_SIZE,
     categoryId: activeCategoryId,
     status: statusFilter || undefined,
-    search: debouncedSearch.length >= 3 ? debouncedSearch : undefined,
+    search: searching ? debouncedSearch.trim() : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
-  }, chosenRootCategoryId !== '' || defaultsReady);
+  }, chosenRootCategoryId !== '' || searching || defaultsReady);
+
+  // Nothing in the chosen category: is it filed under another one?
+  const nothingHere = searching && !!activeCategoryId && groupedQuery.data?.pagination.totalItems === 0;
+  const elsewhereQuery = useProductsGroupedQuery({
+    page: 1,
+    pageSize: 1,
+    status: statusFilter || undefined,
+    search: debouncedSearch.trim(),
+    dateFrom: dateFrom || undefined,
+    dateTo: dateTo || undefined,
+  }, nothingHere);
+  const elsewhere = nothingHere ? elsewhereQuery.data?.pagination.totalItems ?? 0 : 0;
 
   const groups = groupedQuery.data?.data ?? [];
   const pagination = groupedQuery.data?.pagination;
@@ -429,7 +445,7 @@ export function ProductListPage() {
       <FilterBar
         search={searchText}
         onSearchChange={(value) => updateFilters({ searchText: value, page: '1' })}
-        searchPlaceholder="Brand, model, serial or IMEI (min 3 chars)…"
+        searchPlaceholder="Brand, model, serial, IMEI or invoice (min 3 chars)…"
         activeCount={activeFilterCount}
         onClear={hasFilters ? clearFilters : undefined}
         trailing={
@@ -513,6 +529,18 @@ export function ProductListPage() {
       {groupedQuery.isError && (
         <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 mb-6 text-sm text-destructive">
           Failed to load products. Please try again.
+        </div>
+      )}
+
+      {elsewhere > 0 && (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3 text-sm">
+          <span className="mr-auto">
+            Nothing in {categoryPaths.get(activeCategoryId!) ?? 'this category'} matches “{debouncedSearch.trim()}”, but{' '}
+            {elsewhere} model{elsewhere === 1 ? '' : 's'} in other categories {elsewhere === 1 ? 'does' : 'do'}.
+          </span>
+          <Button size="sm" variant="outline" onClick={() => handleRootCategoryChange(ALL_CATEGORIES)}>
+            Search all categories
+          </Button>
         </div>
       )}
 

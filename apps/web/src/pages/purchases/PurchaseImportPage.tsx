@@ -1563,6 +1563,9 @@ function Review(props: {
         — {focused.unitCount} unit{focused.unitCount === 1 ? '' : 's'} in stock, {formatINR(focused.netAmount)}.
       </span>
       <Button size="sm" onClick={openInPurchases}>Open in Purchases</Button>
+      <Button size="sm" variant="outline" onClick={() => navigate(`/products?${new URLSearchParams({ searchText: focused.invoiceNumber, rootCategoryId: 'all' })}`)}>
+        See its products
+      </Button>
       {nextUp && (
         <Button
           size="sm"

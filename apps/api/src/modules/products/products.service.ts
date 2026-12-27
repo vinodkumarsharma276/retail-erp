@@ -28,6 +28,19 @@ async function categoryWithDescendants(categoryId: string): Promise<string[]> {
   return [category.id, ...below.map((c) => c.id)];
 }
 
+/** What the stock list's search box looks through, including the invoice a unit came on. */
+function matchesSearch(search: string): Prisma.ProductWhereInput[] {
+  const contains = { contains: search.trim(), mode: 'insensitive' as const };
+  return [
+    { modelNumber: contains },
+    { brand: contains },
+    { serialNumber: contains },
+    { purchase: { is: { invoiceNumber: contains } } },
+    // A full IMEI, typed or scanned off the box, finds the handset that has it.
+    ...(/^\d{15}$/.test(search) ? [{ dynamicAttributes: { path: ['imeiNumbers'], array_contains: search } as any }] : []),
+  ];
+}
+
 export const productsService = {
   /**
    * List products with pagination/filters.
@@ -70,26 +83,7 @@ export const productsService = {
       where.brand = { contains: filters.brand, mode: 'insensitive' };
     }
 
-    if (filters.search) {
-      const orClauses: Prisma.ProductWhereInput[] = [
-        { modelNumber: { contains: filters.search, mode: 'insensitive' } },
-        { brand: { contains: filters.search, mode: 'insensitive' } },
-        { serialNumber: { contains: filters.search, mode: 'insensitive' } },
-      ];
-      // IMEI search — when the query looks like a full IMEI (15 digits),
-      // also match products whose `dynamicAttributes.imeiNumbers` array
-      // contains that exact value. Used so staff can find a phone in
-      // stock by typing/scanning the IMEI off the box.
-      if (/^\d{15}$/.test(filters.search)) {
-        orClauses.push({
-          dynamicAttributes: {
-            path: ['imeiNumbers'],
-            array_contains: filters.search,
-          } as any,
-        });
-      }
-      where.OR = orClauses;
-    }
+    if (filters.search) where.OR = matchesSearch(filters.search);
 
     // Filter by purchase invoice date (date of purchase). Only matches
     // products that are linked to a Purchase with an invoiceDate in range.
@@ -162,19 +156,7 @@ export const productsService = {
     }
     if (filters.status) where.status = filters.status as any;
     if (filters.brand) where.brand = { contains: filters.brand, mode: 'insensitive' };
-    if (filters.search) {
-      const orClauses: Prisma.ProductWhereInput[] = [
-        { modelNumber: { contains: filters.search, mode: 'insensitive' } },
-        { brand: { contains: filters.search, mode: 'insensitive' } },
-        { serialNumber: { contains: filters.search, mode: 'insensitive' } },
-      ];
-      if (/^\d{15}$/.test(filters.search)) {
-        orClauses.push({
-          dynamicAttributes: { path: ['imeiNumbers'], array_contains: filters.search } as any,
-        });
-      }
-      where.OR = orClauses;
-    }
+    if (filters.search) where.OR = matchesSearch(filters.search);
     if (filters.dateFrom || filters.dateTo) {
       const invoiceDate: Prisma.DateTimeFilter = {};
       if (filters.dateFrom) invoiceDate.gte = new Date(filters.dateFrom);
