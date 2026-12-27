@@ -268,7 +268,7 @@ function BilledPurchaseWizard({
       case 1:
         return !invoiceCheckError && !isCheckingInvoice;
       case 2:
-        return watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.purchasePrice) && serialDuplicateMap.size === 0;
+        return watchedItems.length > 0 && watchedItems.every((item) => (item.dynamicAttributes?.brand || item.brand) && item.modelNumber && item.mrp && item.purchasePrice) && serialDuplicateMap.size === 0;
       default:
         return false;
     }
@@ -998,14 +998,16 @@ function BilledPurchaseWizard({
                     </Field>
 
                     {/* Pricing — grouped so the money fields read as a set. */}
-                    <Field label="MRP" span={2}>
+                    <Field label="MRP" required span={2} error={errors.items?.[index]?.mrp?.message}>
                       <Input
                         type="number"
                         step="0.01"
                         {...register(`items.${index}.mrp`, {
-                          min: { value: 0, message: 'Must be positive' },
+                          required: 'MRP is required',
+                          min: { value: 0.01, message: 'Must be more than 0' },
                         })}
                         placeholder="0.00"
+                        aria-invalid={!!errors.items?.[index]?.mrp || undefined}
                       />
                     </Field>
 
@@ -1386,11 +1388,12 @@ export function PurchaseCreatePage() {
   const [searchParams] = useSearchParams();
   const can = useCanCheck();
   // Buying off the books is kept to the people answerable for it, so the
-  // choice is not offered to anyone else — and with only one kind left to
-  // record, there is nothing to choose.
+  // choice is not offered to anyone else — and with only one kind the person
+  // may record, there is nothing to choose.
   const mayRecordUnbilled = can('purchases.create_unbilled');
+  const mayRecordBilled = can('purchases.create');
   const [kind, setKind] = useState<'billed' | 'unbilled' | null>(
-    mayRecordUnbilled ? null : 'billed',
+    !mayRecordUnbilled ? 'billed' : !mayRecordBilled ? 'unbilled' : null,
   );
 
   // Set when the purchase was started from a supplier's own page.
@@ -1412,7 +1415,7 @@ export function PurchaseCreatePage() {
   if (kind === 'unbilled')
     return (
       <UnbilledPurchaseForm
-        onBack={() => setKind(null)}
+        onBack={() => (mayRecordBilled ? setKind(null) : navigate(-1))}
         presetDistributor={preset.distributor}
       />
     );
@@ -1457,27 +1460,25 @@ export function PurchaseCreatePage() {
           </span>
         </button>
 
-        {mayRecordUnbilled && (
-          <button
-            type="button"
-            onClick={() => setKind('unbilled')}
-            className={cn(
-              'group rounded-lg border bg-card p-6 text-left transition-colors',
-              'hover:border-primary/60 hover:bg-primary-muted/30',
-            )}
-          >
-            <NotebookPen className="h-7 w-7 text-primary" />
-            <h2 className="mt-3 text-lg font-medium">Without a bill</h2>
-            <p className="text-caption mt-1">
-              Goods bought with no invoice at all. No tax, and the invoice number is the next
-              one in the shop's own series.
-            </p>
-            <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary">
-              Continue
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-            </span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setKind('unbilled')}
+          className={cn(
+            'group rounded-lg border bg-card p-6 text-left transition-colors',
+            'hover:border-primary/60 hover:bg-primary-muted/30',
+          )}
+        >
+          <NotebookPen className="h-7 w-7 text-primary" />
+          <h2 className="mt-3 text-lg font-medium">Without a bill</h2>
+          <p className="text-caption mt-1">
+            Goods bought with no invoice at all. No tax, and the invoice number is the next
+            one in the shop's own series.
+          </p>
+          <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary">
+            Continue
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          </span>
+        </button>
       </div>
 
       <p className="text-caption mt-6">

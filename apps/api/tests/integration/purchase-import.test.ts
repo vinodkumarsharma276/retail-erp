@@ -220,7 +220,7 @@ describe('Q. Imports under review (saved drafts)', () => {
     expect(draft).toMatchObject({ stage: 'identify', status: 'open', fileName: 'apr.xlsx', skippedRows: [9] });
     expect(draft.counts.identify).toBe(4);
 
-    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctxOf(f)));
+    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctxOf(f), [true, false]));
     expect(pending.invoices.map((i) => [i.invoiceNumber, i.status, i.draftId])).toEqual([
       ['DL-1', 'identify', draft.id],
       ['GST-1', 'identify', draft.id],
@@ -276,13 +276,13 @@ describe('Q. Imports under review (saved drafts)', () => {
       'DL-1': 'discarded', 'GST-1': 'imported', 'GST-2': 'imported', 'GST-3': 'problems',
     });
     expect(Object.keys(saved.imported)).toHaveLength(2);
-    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctx));
+    const pending = await scoped(f, () => purchaseImportDrafts.pending(ctx, [true, false]));
     expect(pending.invoices.map((i) => i.invoiceNumber)).toEqual(['GST-3']);
 
     // Setting the last one aside leaves nothing to decide: the import is finished.
     await scoped(f, () => purchaseImportDrafts.discardInvoices(draft.id, [keyOf('GST-3')], true, ctx));
     expect((await scoped(f, () => purchaseImportDrafts.load(draft.id, ctx))).status).toBe('completed');
-    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx))).invoices).toEqual([]);
+    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx, [true, false]))).invoices).toEqual([]);
     const purchases = await prisma.purchase.findMany({ where: { tenantId: f.tenantId }, select: { invoiceNumber: true, paymentStatus: true } });
     expect(purchases.map((x) => x.invoiceNumber).sort()).toEqual(['GST-1', 'GST-2']);
   });
@@ -302,10 +302,10 @@ describe('Q. Imports under review (saved drafts)', () => {
     const elsewhere = scoped(f, () => purchaseImportDrafts.load(draft.id, { ...ctx, shopId: other.id }));
     await expect(elsewhere).rejects.toThrow(DraftError);
     await expect(elsewhere).rejects.toThrow(/Test Shop .*Switch to that shop/);
-    expect((await scoped(f, () => purchaseImportDrafts.pending({ ...ctx, shopId: other.id }))).invoices).toEqual([]);
+    expect((await scoped(f, () => purchaseImportDrafts.pending({ ...ctx, shopId: other.id }, [true, false]))).invoices).toEqual([]);
 
     await scoped(f, () => purchaseImportDrafts.discard(draft.id, ctx));
-    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx))).invoices).toEqual([]);
+    expect((await scoped(f, () => purchaseImportDrafts.pending(ctx, [true, false]))).invoices).toEqual([]);
     await expect(scoped(f, () => purchaseImportDrafts.load(draft.id, ctx))).rejects.toThrow(/no longer under review/);
   });
 });

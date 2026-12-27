@@ -1,10 +1,32 @@
 import { prisma } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
+import { formatINR } from '@retailerp/shared-utils';
 import { applySupplierAdvances, lockBill, lockSuppliers, supplierTransaction } from '../distributors/supplier-advances.js';
 import { catalogService } from '../catalog/catalog.service.js';
+import { missingRequiredAttribute } from '../products/required-attributes.js';
 import { unbilledSeriesService } from './unbilled-series.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A bill whose goods value is not what its units cost. */
+export class GoodsValueError extends Error {}
+
+/**
+ * Refuses a goods value the units do not add up to. Unit costs may be from before the discount or
+ * already have it taken off, as an imported bill's do. A rupee is rounding on paper; a paisa a
+ * unit is what sharing a line's amount among its units can leave.
+ */
+function checkGoodsValue(totalAmount: number, discountAmount: number, unitCosts: number[]) {
+  if (unitCosts.length === 0) return;
+  const units = round2(unitCosts.reduce((sum, cost) => sum + cost, 0));
+  const allowed = Math.max(1, unitCosts.length * 0.01) + 0.001;
+  if ([totalAmount, totalAmount - discountAmount].some((total) => Math.abs(total - units) <= allowed)) return;
+  const one = unitCosts.length === 1;
+  throw new GoodsValueError(
+    `The goods value ${formatINR(totalAmount)} does not match the ${unitCosts.length} unit${one ? '' : 's'} on this bill, ` +
+      `which add${one ? 's' : ''} up to ${formatINR(units)}. Correct the total or the unit prices.`,
+  );
+}
 
 /** A purchase that cannot go, because something of it has already moved on. */
 export class PurchaseInUseError extends Error {}
@@ -63,20 +85,9 @@ export async function reasonPurchasesCannotBeDeleted(
 }
 
 export const purchasesService = {
-  /**
-   * List purchases.
-   *
-   * `scope` supports three modes:
-   *  - single shop: `{ shopId: 'x' }` (default)
-   *  - all user-accessible shops: `{ shopId, shopIds: [...] }` — set when
-   *    the user picks "All Shops" in the header dropdown (gated by
-   *    `shops.view_all` in the middleware).
-   *  - completely unscoped: `{ shopId: null }` — legacy escape hatch used
-   *    by the Distributor Detail page when an admin opens a distributor's
-   *    full purchase history across every shop.
-   */
+  /** List purchases of the shops in view. */
   async list(
-    scope: { shopId: string | null; shopIds?: string[] },
+    shopIds: string[],
     filters: {
       skip: number;
       take: number;
@@ -91,13 +102,7 @@ export const purchasesService = {
       source?: string;
     },
   ) {
-    const where: Prisma.PurchaseWhereInput = {};
-
-    if (scope.shopIds && scope.shopIds.length > 0) {
-      where.shopId = { in: scope.shopIds };
-    } else if (scope.shopId) {
-      where.shopId = scope.shopId;
-    }
+    const where: Prisma.PurchaseWhereInput = { shopId: { in: shopIds } };
 
     if (filters.distributorId) {
       where.distributorId = filters.distributorId;
@@ -201,13 +206,13 @@ export const purchasesService = {
    * the user from advancing (and from submitting) when the invoice number
    * has already been recorded for that distributor.
    *
-   * The check is intentionally global: the same invoice number recorded under
+   * It covers the shops in view. The same invoice number recorded there under
    * a *different* distributor (e.g. a duplicate distributor record created by
    * OCR) is still a strong duplicate signal, so we surface it too. The caller
    * can compare `matchedDistributorId` against the distributor it expects to
    * decide whether to block or merely warn.
    */
-  async checkInvoiceExists(invoiceNumber: string, distributorId?: string) {
+  async checkInvoiceExists(invoiceNumber: string, shopIds: string[], distributorId?: string) {
     const trimmed = invoiceNumber.trim();
     if (!trimmed) return { exists: false as const };
 
@@ -216,6 +221,7 @@ export const purchasesService = {
       const sameDistributor = await prisma.purchase.findFirst({
         where: {
           distributorId,
+          shopId: { in: shopIds },
           invoiceNumber: { equals: trimmed, mode: 'insensitive' },
         },
         select: { id: true, invoiceDate: true, totalAmount: true },
@@ -231,7 +237,7 @@ export const purchasesService = {
 
     // 2. Same invoice number under any other distributor (the warning case).
     const anyMatch = await prisma.purchase.findFirst({
-      where: { invoiceNumber: { equals: trimmed, mode: 'insensitive' } },
+      where: { shopId: { in: shopIds }, invoiceNumber: { equals: trimmed, mode: 'insensitive' } },
       select: {
         id: true,
         invoiceDate: true,
@@ -329,19 +335,16 @@ export const purchasesService = {
     // Validate dynamic attributes for each item
     for (const item of data.items) {
       const category = categoryMap.get(item.categoryId)!;
-      const dynamicAttributes = item.dynamicAttributes ?? {};
-      const requiredAttrs = category.attributes.filter((a) => a.isRequired);
-      for (const attr of requiredAttrs) {
-        const value = dynamicAttributes[attr.attributeName];
-        if (value === undefined || value === null || value === '') {
-          throw new Error(`Required attribute "${attr.attributeLabel}" is missing for item "${item.brand} ${item.modelNumber}"`);
-        }
+      const missing = missingRequiredAttribute(category.attributes, item.dynamicAttributes);
+      if (missing) {
+        throw new Error(`Required attribute "${missing}" is missing for item "${item.brand} ${item.modelNumber}"`);
       }
     }
 
     // Calculate net amount
     const gstAmount = data.gstAmount ?? 0;
     const discountAmount = data.discountAmount ?? 0;
+    checkGoodsValue(data.totalAmount, discountAmount, data.items.map((item) => item.purchasePrice));
     const netAmount = data.totalAmount - discountAmount + gstAmount;
 
     // Determine initial payment status
@@ -554,12 +557,9 @@ export const purchasesService = {
 
     for (const item of data.items) {
       const category = categoryMap.get(item.categoryId)!;
-      const dynamicAttributes = item.dynamicAttributes ?? {};
-      for (const attr of category.attributes.filter((a) => a.isRequired)) {
-        const value = dynamicAttributes[attr.attributeName];
-        if (value === undefined || value === null || value === '') {
-          throw new Error(`Required attribute "${attr.attributeLabel}" is missing for item "${item.brand} ${item.modelNumber}"`);
-        }
+      const missing = missingRequiredAttribute(category.attributes, item.dynamicAttributes);
+      if (missing) {
+        throw new Error(`Required attribute "${missing}" is missing for item "${item.brand} ${item.modelNumber}"`);
       }
     }
 
@@ -768,8 +768,16 @@ export const purchasesService = {
     if (data.gstAmount !== undefined) updateData.gstAmount = data.gstAmount;
     if (data.discountAmount !== undefined) updateData.discountAmount = data.discountAmount;
 
-    // Recalculate netAmount if any financial field changed
-    if (data.totalAmount !== undefined || data.gstAmount !== undefined || data.discountAmount !== undefined) {
+    const changed = (value: number, field: 'totalAmount' | 'gstAmount' | 'discountAmount') =>
+      Math.abs(value - Number(existing[field])) >= 0.005;
+    if (changed(totalAmount, 'totalAmount')) {
+      const units = await prisma.product.findMany({ where: { purchaseId: id }, select: { purchasePrice: true } });
+      checkGoodsValue(totalAmount, discountAmount, units.map((unit) => Number(unit.purchasePrice)));
+    }
+
+    // What is owed moves only with a figure that changed: the edit form sends them all, and an
+    // imported bill's printed total can be a few paise off the sum of its parts.
+    if (changed(totalAmount, 'totalAmount') || changed(gstAmount, 'gstAmount') || changed(discountAmount, 'discountAmount')) {
       const newNetAmount = totalAmount - discountAmount + gstAmount;
       updateData.netAmount = newNetAmount;
     }

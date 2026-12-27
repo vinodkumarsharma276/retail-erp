@@ -144,26 +144,20 @@ async function main() {
     };
     const se = shops[0];
     const sm = shops[1];
-    const p1 = await purchasesService.create(se.id, tenantId, {
-      distributorId: awadh.id, invoiceNumber: 'AED/26-27/101', invoiceDate: '2026-06-02', totalAmount: 0, gstAmount: 0,
-      items: [
-        item(cat(ledTv), 'Sony', 'KD-43X74K', 36000, 44990), item(cat(ledTv), 'Sony', 'KD-43X74K', 36000, 44990),
-        item(cat(ledTv), 'LG', '43UR7500', 28000, 34990), item(cat(fridge), 'Samsung', 'RT34C4522', 31000, 38990),
-        item(cat(washer), 'Bosch', 'WAJ2426', 29000, 35990), item(cat(washer), 'Bosch', 'WAJ2426', 29000, 35990),
-      ],
-    }, owner.id);
-    const p2 = await purchasesService.create(sm.id, tenantId, {
-      distributorId: gomti.id, invoiceNumber: 'GMT-2207', invoiceDate: '2026-06-10', totalAmount: 0, gstAmount: 0,
-      items: [
-        item(cat(smartphone), 'Redmi', 'Note 13 Pro', 21000, 25999), item(cat(smartphone), 'Redmi', 'Note 13 Pro', 21000, 25999),
-        item(cat(smartphone), 'Vivo', 'T3 5G', 17000, 20999), item(cat(smartphone), 'Samsung', 'Galaxy A35', 27000, 32999),
-      ],
-    }, owner.id);
-    // Purchase totals: the service takes them as given; set them from the units.
-    for (const p of [p1, p2]) {
-      const total = (await prisma.product.aggregate({ where: { purchaseId: p!.id }, _sum: { purchasePrice: true } }))._sum.purchasePrice;
-      await prisma.purchase.update({ where: { id: p!.id }, data: { totalAmount: total ?? 0, netAmount: total ?? 0 } });
-    }
+    const purchase = (shopId: string, distributorId: string, invoiceNumber: string, invoiceDate: string, items: ReturnType<typeof item>[]) =>
+      purchasesService.create(shopId, tenantId, {
+        distributorId, invoiceNumber, invoiceDate, gstAmount: 0, items,
+        totalAmount: items.reduce((sum, i) => sum + i.purchasePrice, 0),
+      }, owner.id);
+    const p1 = await purchase(se.id, awadh.id, 'AED/26-27/101', '2026-06-02', [
+      item(cat(ledTv), 'Sony', 'KD-43X74K', 36000, 44990), item(cat(ledTv), 'Sony', 'KD-43X74K', 36000, 44990),
+      item(cat(ledTv), 'LG', '43UR7500', 28000, 34990), item(cat(fridge), 'Samsung', 'RT34C4522', 31000, 38990),
+      item(cat(washer), 'Bosch', 'WAJ2426', 29000, 35990), item(cat(washer), 'Bosch', 'WAJ2426', 29000, 35990),
+    ]);
+    const p2 = await purchase(sm.id, gomti.id, 'GMT-2207', '2026-06-10', [
+      item(cat(smartphone), 'Redmi', 'Note 13 Pro', 21000, 25999), item(cat(smartphone), 'Redmi', 'Note 13 Pro', 21000, 25999),
+      item(cat(smartphone), 'Vivo', 'T3 5G', 17000, 20999), item(cat(smartphone), 'Samsung', 'Galaxy A35', 27000, 32999),
+    ]);
 
     // --- Customers -------------------------------------------------------------
     const names = ['Pooja Srivastava', 'Mohd. Arif', 'Sanjay Tripathi', 'Neha Kushwaha', 'Ramesh Yadav', 'Farha Naaz', 'Anil Kanaujia', 'Shweta Mishra'];

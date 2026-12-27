@@ -5,7 +5,7 @@ import type {
   PaginatedResponse,
   Purchase,
   RecordPurchasePaymentRequest,
-  PurchasePayment,
+  RecordPurchasePaymentResult,
   PurchaseImportRequest,
   PurchaseImportPreview,
   PurchaseImportResult,
@@ -45,7 +45,6 @@ export interface PurchaseFilters {
   dateFrom?: string;
   dateTo?: string;
   paymentStatus?: string;
-  allShops?: boolean;
   search?: string;
   /** 'manual' or 'excel_import' — where the purchase came from. */
   source?: string;
@@ -65,7 +64,6 @@ export function usePurchasesQuery(filters: PurchaseFilters) {
       if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
       if (filters.dateTo) params.set('dateTo', filters.dateTo);
       if (filters.paymentStatus) params.set('paymentStatus', filters.paymentStatus);
-      if (filters.allShops) params.set('allShops', 'true');
       if (filters.search?.trim()) params.set('search', filters.search.trim());
       if (filters.source) params.set('source', filters.source);
 
@@ -217,7 +215,7 @@ export function useRecordPurchasePaymentMutation() {
       purchaseId: string;
       payload: RecordPurchasePaymentRequest;
     }) => {
-      const { data } = await apiClient.post<ApiResponse<PurchasePayment>>(
+      const { data } = await apiClient.post<ApiResponse<RecordPurchasePaymentResult>>(
         `/purchases/${purchaseId}/payments`,
         payload,
       );

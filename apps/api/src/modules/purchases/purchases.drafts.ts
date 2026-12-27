@@ -195,8 +195,11 @@ export const purchaseImportDrafts = {
     return toDraft(row);
   },
 
-  /** A saved import in the shop being worked in. Another shop's is refused by name. */
-  async load(id: string, ctx: ShopContext): Promise<PurchaseImportDraft> {
+  /**
+   * A saved import in the shop being worked in. Another shop's is refused by name, and so is
+   * one asked for as the other kind (`billed`), which has a permission of its own.
+   */
+  async load(id: string, ctx: ShopContext, billed?: boolean): Promise<PurchaseImportDraft> {
     const row = await prisma.purchaseImportDraft.findFirst({ where: { id, tenantId: ctx.tenantId }, select: fullSelect });
     if (!row || row.status === 'discarded') throw new DraftError('This import is no longer under review.', 404);
     if (ctx.allShops || row.shopId !== ctx.shopId) {
@@ -205,14 +208,17 @@ export const purchaseImportDrafts = {
         409,
       );
     }
+    if (billed !== undefined && row.billed !== billed) {
+      throw new DraftError(`This sheet was saved as goods bought ${row.billed ? 'with' : 'without'} a bill.`, 409);
+    }
     return toDraft(row);
   },
 
-  /** Every invoice still waiting, across the open imports of the shops in view. */
-  async pending(ctx: ShopContext): Promise<{ invoices: PendingImportInvoice[]; drafts: ImportDraftSummary[] }> {
+  /** Every invoice still waiting, across the open imports of the shops in view and the kinds the person may import. */
+  async pending(ctx: ShopContext, billedKinds: boolean[]): Promise<{ invoices: PendingImportInvoice[]; drafts: ImportDraftSummary[] }> {
     const shopIds = ctx.allShops && ctx.shopIds?.length ? ctx.shopIds : [ctx.shopId];
     const rows = await prisma.purchaseImportDraft.findMany({
-      where: { tenantId: ctx.tenantId, shopId: { in: shopIds }, status: 'open' },
+      where: { tenantId: ctx.tenantId, shopId: { in: shopIds }, status: 'open', OR: billedKinds.map((billed) => ({ billed })) },
       select: summarySelect,
       orderBy: { createdAt: 'desc' },
     });

@@ -1,6 +1,7 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { catalogService } from '../catalog/catalog.service.js';
+import { missingRequiredAttribute } from './required-attributes.js';
 import { describeChanges } from './products.changes.js';
 import { summariseSpecs } from './products.specs.js';
 
@@ -424,6 +425,7 @@ export const productsService = {
     return products;
   },
 
+  /** One unit. Its history has a permission of its own, so it is only given by `getHistory`. */
   async getById(id: string) {
     const product = await prisma.product.findUnique({
       where: { id },
@@ -444,14 +446,6 @@ export const productsService = {
         },
         creator: {
           select: { id: true, username: true, fullName: true },
-        },
-        auditTrail: {
-          orderBy: { createdAt: 'desc' },
-          include: {
-            performer: {
-              select: { id: true, username: true, fullName: true },
-            },
-          },
         },
       },
     });
@@ -500,12 +494,9 @@ export const productsService = {
     const priced = data.sellingPrice != null && data.sellingPrice > 0;
     const sellingPrice = priced ? data.sellingPrice! : data.mrp || data.purchasePrice;
     if (!priced) dynamicAttributes.priceNotSet = true;
-    const requiredAttrs = category.attributes.filter((a) => a.isRequired);
-    for (const attr of requiredAttrs) {
-      const value = dynamicAttributes[attr.attributeName];
-      if (value === undefined || value === null || value === '') {
-        throw new Error(`Required attribute "${attr.attributeLabel}" is missing`);
-      }
+    const missing = missingRequiredAttribute(category.attributes, dynamicAttributes);
+    if (missing) {
+      throw new Error(`Required attribute "${missing}" is missing`);
     }
 
     // The supplier has to be this shop's: each shop keeps its own.

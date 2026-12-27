@@ -144,6 +144,7 @@ export const productsController = {
     reply: FastifyReply,
   ) {
     try {
+      if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to add a product', 400);
       const shopId = request.shopFilter!.shopId;
       const userId = request.currentUser!.userId;
 

@@ -14,7 +14,8 @@ Stock normally enters through [purchases](purchases.md), not a standalone catalo
 | Web | Implemented for browsing/editing | [List](../../apps/web/src/pages/products/ProductListPage.tsx), detail and edit routes; standalone create code exists but no `/products/new` route is registered. |
 | Flutter | Planned, not implemented | Approved new target for all authorized tenant roles, eventual full web parity; Expo is legacy. |
 
-Reviewed **2026-11-10**; source-reviewed, not runtime tested. API business rules remain shared
+Reviewed **2026-11-10**; by-ID access, history and the specification fields re-reviewed and tried in a
+browser **2026-12-27**. API business rules remain shared
 source of truth, including for future Flutter clients.
 
 ## Business rules and invariants
@@ -41,7 +42,8 @@ source of truth, including for future Flutter clients.
   not columns. Each grouped row carries `specs`
   ([products.specs](../../apps/api/src/modules/products/products.specs.ts)): the value its units
   share, or the variants ("6 GB / 8 GB", then "+N more"). Tests: unit `product-specs.test.ts` (AA).
-- Direct creation validates category and required active category attributes, optional
+- Direct creation needs one shop chosen (400 in All Shops). It validates category and required active
+  category attributes (never `brand`, which is a field of the unit), optional
   supplier (it must be **the product's shop's** supplier — suppliers are per shop since
   2026-11-15) and positive prices. Missing selling price falls back to MRP/cost
   and sets `dynamicAttributes.priceNotSet`.
@@ -158,8 +160,10 @@ plan, changes nothing without `--apply`, and is safe to re-run.
   `sales.create_self_finance`, `sales.create_company_finance` permissions.
 - All product routes run authentication and `shopScope`. List/group/search and enrichment
   explicitly honor accessible single/all-shop scopes; creation uses the active shop.
-  **By-ID detail/update/history/can-sell services query by ID only**, without applying
-  shopFilter. Middleware validates the selected shop, not record ownership.
+  Detail, update, history, can-sell and enrich use `requireInView` (2026-12-27): a unit of a shop
+  outside the view is 404. Re-filing a model still covers every shop the person works in.
+- A unit's history is only given by `GET /:id/history` (`products.audit_trail`); until 2026-12-27
+  the detail response carried it too, whoever asked.
 - Tenant isolation is provided by the Prisma extension, separately from shop checks.
   Effective permissions and feature prerequisites, not role names, decide access.
 
@@ -213,8 +217,7 @@ as strings; UI code converts for arithmetic/formatting.
   **or** lacks a required, non-checkbox attribute of its category (brand and IMEIs excluded;
   computed at read time, 2026-11-15, so filling the field clears it)
   before selling/transferring. All Shops adds shop context.
-- Detail requests history even when the caller lacks its separate permission. Server
-  denial remains authoritative; a permission-restricted timeline is not proof of no history.
+- Detail asks for the history, and shows its panel, only with `products.audit_trail`.
 - [useProducts.ts](../../apps/web/src/hooks/useProducts.ts) also fetches category tree and
   attribute definitions. Category administration belongs to Settings, not this stock list.
 - Brand and Model on the edit form are type-or-pick dropdowns
@@ -271,6 +274,11 @@ caching are open; offline writes/background synchronization are not implemented 
 
 ## Verification and acceptance
 
+2026-12-27: [purchases-access.test.ts](../../apps/api/tests/integration/purchases-access.test.ts)
+covers by-ID shop view, history permission and required details (S2, S5, H1, R1). In a browser with
+made-up data, the new Iron and Wardrobe fields were shown on the purchase forms; an Iron's were
+saved, edited on the product form and written to the unit's history.
+
 2026-12-06 (taxonomy): `npx vitest run tests/unit` — 24 files, 304 tests passed, including the
 new `category-synonyms.test.ts` (two-way matching, synonyms carrying extra words, near-misses
 kept separate, acronyms left in capitals) and the existing `category-placement.test.ts`, which
@@ -286,8 +294,7 @@ are not product types. `check-category-synonyms.ts` reports no remaining same-me
 either tenant, reuses all 22 probe spellings and still proposes Pressure Cooker, OTG and Air
 Fryer as new.
 
-Not verified: the attribute sets were not exercised through the Add Product form in a browser,
-and no product has yet been saved with one of the new fields.
+The fields were first saved through the forms on 2026-12-27 (above).
 
 2026-11-13 (catalog): `npm run test --workspace=apps/api` — 25 files, 352 tests passed,
 including unit `brand-names.test.ts` (aliases, several-make cells, W/M kept whole, catalog
@@ -310,17 +317,24 @@ refusing sale/transfer; purchase-date filters excluding unlinked stock.
 - Product serial is indexed, not uniquely constrained in schema. Direct create lacks the
   duplicate check present in update/purchase creation.
 - Update accepts arbitrary allowed inventory statuses and does not repeat required-attribute
-  validation or add a general edit audit entry. Initial create and audit are separate writes.
-- By-ID shop ownership is not enforced by the inspected service paths. Field stripping is
+  validation. (Every edit does write a history row.) Initial create and audit are separate writes.
+- Field stripping is
   API-prefix-specific: the product rule does not automatically protect nested product costs
   returned from other modules.
 - Not all detail actions share the grouped list's All Shops write guard. Flutter is absent.
 - Five categories came off invoice lines and are not product types the shop stocks — Scissors,
-  Handbag, Dinner Set, Security Kit, Information Technology Software. They hold no products and
-  are deliberately left alone, awaiting an owner decision to remove them; they are the only
-  leaf categories still asking for nothing.
-- **Open owner decision:** whether `Small Appliances` stays a family or its sub-types are
-  promoted. The taxonomy is currently mixed depth — some types two levels down, others one.
+  Handbag, Dinner Set, Security Kit, Information Technology Software. They are the only leaf
+  categories asking for no details. **They are not all unused** (development database,
+  2026-12-27): Scissors holds 24 units in stock, and Security Kit, Dinner Set and Handbag are the
+  types of 14 lines on invoices waiting under review. Only Information Technology Software looks
+  free to remove, awaiting an owner decision.
+- **`Small Appliances`: decided, but not what the data shows.** On 2026-11-11 the owner decided its
+  types belong at the top level, and `flatten-small-appliances.ts` moves them and switches the
+  family off. On 2026-12-27 the main tenant's development database has the family active, with Iron
+  (519 units), Mixer Grinder (345) and Water Purifier (4) under it and one unit filed on the family
+  itself; `category-attributes.ts` (2026-12-06) also names the types under it. How it came back is
+  not established. Nothing was moved; the owner needs to confirm which shape stands.
+  The taxonomy is mixed depth meanwhile — some types two levels down, others one.
   The alternative put to the owner was departments that match how the shop reports (Kitchen,
   Cooling, Laundry, Audio, Computing, Power). Nothing was changed pending that answer.
 - The specification fields for thin categories (Earbuds, Microphone, Water Jug, Home Theatre —
@@ -348,5 +362,5 @@ survivor keeps the clearer retail name (Air Cooler over Desert/Evaporative, Cook
 Induction/Infrared, Water Dispenser over Water Cooler, Furniture › Wardrobe over Almirah);
 Deep Freezer belongs under Refrigerator. Synonyms are recognised so the merge does not have to
 be repeated after each import. Specification fields were taken from the shop's own supplier
-wording rather than from generic product knowledge, and left optional. Deleting the five
-non-product categories and the shape of `Small Appliances` are still open.
+wording rather than from generic product knowledge, and left optional. Removing non-product
+categories and the shape of `Small Appliances` are still open (see Known gaps for what each holds).

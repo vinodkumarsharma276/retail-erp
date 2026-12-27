@@ -35,11 +35,12 @@ export function ProductDetailPage() {
   const navigate = useNavigate();
 
   const { data: product, isLoading, isError } = useProductDetailQuery(id);
-  const { data: history, isLoading: isHistoryLoading } = useProductHistoryQuery(id);
+  const can = useCanCheck();
+  const canSeeHistory = can('products.audit_trail');
+  const { data: history, isLoading: isHistoryLoading } = useProductHistoryQuery(canSeeHistory ? id : undefined);
   const { data: categoryTree } = useCategoryTreeQuery();
   const enrich = useEnrichProductMutation();
 
-  const can = useCanCheck();
   const canEdit = can('products.edit');
   const canSell = ['sales.create_full_payment', 'sales.create_partial_with_promise', 'sales.create_self_finance', 'sales.create_company_finance'].some(can);
   const canTransfer = can('transfers.initiate');
@@ -60,7 +61,7 @@ export function ProductDetailPage() {
         <AlertCircle className="h-12 w-12 text-destructive mb-4" />
         <h2 className="text-lg font-medium mb-2">Product Not Found</h2>
         <p className="text-sm text-muted-foreground mb-4">
-          The product you are looking for does not exist or has been removed.
+          It may have been removed, or belong to another shop. Choose that shop in the header to open it.
         </p>
         <button
           onClick={() => navigate(-1)}
@@ -169,7 +170,7 @@ export function ProductDetailPage() {
       {/* Two-column layout */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         {/* Left: Product info (60%) */}
-        <div className="lg:col-span-3 space-y-6">
+        <div className={cn('space-y-6', canSeeHistory ? 'lg:col-span-3' : 'lg:col-span-5')}>
           {/* Main info card */}
           <div className="rounded-lg border bg-card p-6">
             <h2 className="text-lg font-medium mb-4">Product Information</h2>
@@ -304,33 +305,35 @@ export function ProductDetailPage() {
         </div>
 
         {/* Right: Audit Trail (40%) */}
-        <div className="lg:col-span-2">
-          <div className="rounded-lg border bg-card p-6">
-            <h2 className="text-lg font-medium mb-4">Audit Trail</h2>
+        {canSeeHistory && (
+          <div className="lg:col-span-2">
+            <div className="rounded-lg border bg-card p-6">
+              <h2 className="text-lg font-medium mb-4">Audit Trail</h2>
 
-            {isHistoryLoading ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Loading history...
-              </div>
-            ) : !history || history.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">
-                No history recorded yet.
-              </p>
-            ) : (
-              <div className="relative">
-                {/* Timeline line */}
-                <div className="absolute left-4 top-2 bottom-2 w-px bg-border" />
-
-                <div className="space-y-6">
-                  {history.map((entry, idx) => (
-                    <TimelineNode key={entry.id} entry={entry} isFirst={idx === 0} />
-                  ))}
+              {isHistoryLoading ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading history...
                 </div>
-              </div>
-            )}
+              ) : !history || history.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">
+                  No history recorded yet.
+                </p>
+              ) : (
+                <div className="relative">
+                  {/* Timeline line */}
+                  <div className="absolute left-4 top-2 bottom-2 w-px bg-border" />
+
+                  <div className="space-y-6">
+                    {history.map((entry, idx) => (
+                      <TimelineNode key={entry.id} entry={entry} isFirst={idx === 0} />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

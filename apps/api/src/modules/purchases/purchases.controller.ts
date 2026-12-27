@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { purchasesService, PurchaseInUseError } from './purchases.service.js';
+import { GoodsValueError, purchasesService, PurchaseInUseError } from './purchases.service.js';
 import { purchaseImportService } from './purchases.import.js';
 import { DraftError, purchaseImportDrafts } from './purchases.drafts.js';
 import { itemClassifier } from './item-classifier.js';
@@ -13,6 +13,8 @@ import type {
   SaveClassificationsRequest,
 } from '@retailerp/shared-types';
 import { SupplierBusyError } from '../distributors/supplier-advances.js';
+import { getCurrentUserPermissions } from '../../middleware/permissions.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 
@@ -26,7 +28,6 @@ export const purchasesController = {
         dateFrom?: string;
         dateTo?: string;
         paymentStatus?: string;
-        allShops?: string;
         search?: string;
         source?: string;
       };
@@ -35,29 +36,9 @@ export const purchasesController = {
   ) {
     try {
       const { page, pageSize, skip, take } = parsePagination(request.query);
-      const { distributorId, dateFrom, dateTo, paymentStatus, allShops, search, source } = request.query;
+      const { distributorId, dateFrom, dateTo, paymentStatus, search, source } = request.query;
 
-      // Two ways to get a cross-shop view:
-      //   1. Legacy: ?allShops=true with distributorId on the Distributor
-      //      Detail page (admin-only escape hatch — lets the page show a
-      //      distributor's full purchase history across every shop).
-      //   2. Header-driven: middleware sets shopFilter.allShops=true when
-      //      the user has the `shops.view_all` permission and picks
-      //      "All Shops" in the dropdown.
-      const legacyAllShops =
-        allShops === 'true' &&
-        request.currentUser?.role === 'admin' &&
-        !!distributorId;
-
-      const { shopId, shopIds, allShops: scopeAllShops } = request.shopFilter!;
-
-      const scope = legacyAllShops
-        ? { shopId: null }
-        : scopeAllShops
-          ? { shopId, shopIds }
-          : { shopId };
-
-      const { purchases, totalItems } = await purchasesService.list(scope, {
+      const { purchases, totalItems } = await purchasesService.list(shopsInView(request.shopFilter!), {
         page,
         pageSize,
         skip,
@@ -104,7 +85,7 @@ export const purchasesController = {
       if (!invoiceNumber) {
         return sendError(reply, 'invoiceNumber is required', 400);
       }
-      const result = await purchasesService.checkInvoiceExists(invoiceNumber, distributorId);
+      const result = await purchasesService.checkInvoiceExists(invoiceNumber, shopsInView(request.shopFilter!), distributorId);
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to check invoice';
@@ -117,7 +98,7 @@ export const purchasesController = {
     try {
       if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to import purchases', 400);
       const ctx = { tenantId: request.currentUser!.tenantId, shopId: request.shopFilter!.shopId };
-      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx) : null;
+      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx, request.body.billed !== false) : null;
       const preview = await purchaseImportService.preview(request.body, ctx);
       // Each check saves the rows and answers it ran with, so nothing is lost.
       if (draft) await purchaseImportDrafts.recordPreview(draft, request.body, preview);
@@ -134,7 +115,7 @@ export const purchasesController = {
     try {
       if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to import purchases', 400);
       const ctx = { tenantId: request.currentUser!.tenantId, shopId: request.shopFilter!.shopId };
-      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx) : null;
+      const draft = request.body.draftId ? await purchaseImportDrafts.load(request.body.draftId, ctx, request.body.billed !== false) : null;
       const body = draft ? { ...request.body, batchId: draft.batchId ?? undefined } : request.body;
       const result = await purchaseImportService.commit(body, {
         ...ctx,
@@ -167,7 +148,12 @@ export const purchasesController = {
   /** GET /purchases/import/drafts/pending — invoices under review in the shops in view. */
   async pendingImports(request: FastifyRequest, reply: FastifyReply) {
     try {
-      return sendSuccess(reply, await purchaseImportDrafts.pending(request.shopFilter!));
+      const held = await getCurrentUserPermissions(request);
+      const kinds = [
+        ...(held.includes('purchases.create') ? [true] : []),
+        ...(held.includes('purchases.create_unbilled') ? [false] : []),
+      ];
+      return sendSuccess(reply, await purchaseImportDrafts.pending(request.shopFilter!, kinds));
     } catch (error) {
       return sendError(reply, error instanceof Error ? error.message : 'Failed to list imports under review', 500);
     }
@@ -318,7 +304,7 @@ export const purchasesController = {
       const batches = await purchaseImportService.listBatches(
         {
           tenantId: request.currentUser!.tenantId,
-          shopId: request.shopFilter!.allShops ? null : request.shopFilter!.shopId,
+          shopIds: shopsInView(request.shopFilter!),
         },
         Number(request.query.limit) || 20,
       );
@@ -358,6 +344,9 @@ export const purchasesController = {
     reply: FastifyReply,
   ) {
     try {
+      if (request.shopFilter!.allShops) {
+        return sendError(reply, 'Switch to a single shop to record a purchase', 400);
+      }
       const shopId = request.shopFilter!.shopId;
       const userId = request.currentUser!.userId;
       const tenantId = request.currentUser!.tenantId;
@@ -365,6 +354,7 @@ export const purchasesController = {
       const purchase = await purchasesService.create(shopId, tenantId, request.body, userId);
       return sendSuccess(reply, purchase, 201);
     } catch (error) {
+      if (error instanceof GoodsValueError) return sendError(reply, error.message, 400);
       const message = error instanceof Error ? error.message : 'Failed to create purchase';
       if (message === 'Distributor not found') {
         return sendError(reply, message, 404);
@@ -378,7 +368,7 @@ export const purchasesController = {
       if (message.includes('already exists')) {
         return sendError(reply, message, 409);
       }
-      return sendError(reply, message, 500);
+      return sendError(reply, message, error instanceof SupplierBusyError ? 409 : 500);
     }
   },
 
@@ -437,7 +427,7 @@ export const purchasesController = {
       if (message.includes('already exists')) {
         return sendError(reply, message, 409);
       }
-      return sendError(reply, message, 500);
+      return sendError(reply, message, error instanceof SupplierBusyError ? 409 : 500);
     }
   },
 
@@ -462,11 +452,12 @@ export const purchasesController = {
       }
       return sendSuccess(reply, updated);
     } catch (error) {
+      if (error instanceof GoodsValueError) return sendError(reply, error.message, 400);
       const message = error instanceof Error ? error.message : 'Failed to update purchase';
       if (message.includes('already exists')) {
         return sendError(reply, message, 409);
       }
-      return sendError(reply, message, 500);
+      return sendError(reply, message, error instanceof SupplierBusyError ? 409 : 500);
     }
   },
 

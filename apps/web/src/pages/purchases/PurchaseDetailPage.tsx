@@ -94,7 +94,7 @@ export function PurchaseDetailPage() {
         <AlertCircle className="h-12 w-12 text-destructive mb-4" />
         <h2 className="text-lg font-medium mb-2">Purchase Not Found</h2>
         <p className="text-sm text-muted-foreground mb-4">
-          The purchase you are looking for does not exist or has been removed.
+          It may have been removed, or belong to another shop. Choose that shop in the header to open it.
         </p>
         <button
           onClick={() => navigate(-1)}
@@ -419,9 +419,12 @@ function RecordPaymentDialog({
 
   const recordPaymentMutation = useRecordPurchasePaymentMutation();
 
+  const toast = useToast();
+
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors },
   } = useForm<PaymentFormValues>({
     defaultValues: {
@@ -439,6 +442,8 @@ function RecordPaymentDialog({
   const showFieldErrors = (formErrors: Record<string, unknown>) =>
     validation.show(issuesFromFormErrors(formErrors));
 
+  const extra = Math.round((Number(watch('amount')) - pendingAmount) * 100) / 100;
+
   const onSubmit = (formData: PaymentFormValues) => {
     recordPaymentMutation.mutate(
       {
@@ -452,7 +457,14 @@ function RecordPaymentDialog({
         },
       },
       {
-        onSuccess: () => {
+        // What was owed can have changed since the dialog opened, so this says where the money went.
+        onSuccess: ({ payment, advanceAmount }) => {
+          const paid = payment ? `${formatINR(payment.amount)} recorded on this bill.` : 'This bill was already paid.';
+          toast.success(
+            advanceAmount > 0
+              ? `${paid} ${formatINR(advanceAmount)} kept as an advance to the supplier, used first on their other unpaid bills.`
+              : paid,
+          );
           onClose();
         },
       },
@@ -503,10 +515,6 @@ function RecordPaymentDialog({
               {...register('amount', {
                 required: 'Amount is required',
                 min: { value: 0.01, message: 'Amount must be greater than 0' },
-                max: {
-                  value: pendingAmount,
-                  message: `Amount cannot exceed pending amount (${formatINR(pendingAmount)})`,
-                },
               })}
               placeholder="0.00"
               className={cn(
@@ -519,6 +527,12 @@ function RecordPaymentDialog({
             {errors.amount && (
               <p className="mt-1 text-xs text-destructive">
                 {errors.amount.message}
+              </p>
+            )}
+            {extra > 0 && (
+              <p role="status" className="mt-1.5 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                This is {formatINR(extra)} more than the bill owes. The extra will be kept as an advance to the
+                supplier and used on their other unpaid bills.
               </p>
             )}
           </div>
@@ -692,7 +706,7 @@ function EditPurchaseDialog({
   onClose,
   onSaved,
 }: {
-  purchase: { id: string; invoiceNumber: string; invoiceDate: string; totalAmount: number | string; gstAmount: number | string; discountAmount: number | string; notes?: string | null };
+  purchase: { id: string; invoiceNumber: string; invoiceDate: string; totalAmount: number | string; gstAmount: number | string; discountAmount: number | string; netAmount: number | string; notes?: string | null };
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -706,7 +720,14 @@ function EditPurchaseDialog({
   const [error, setError] = useState<string | null>(null);
   useEscapeKey(true, onClose);
 
-  const net = Number(totalAmount || 0) + Number(gstAmount || 0) - Number(discountAmount || 0);
+  // With no figure changed the bill keeps its own net, which can include the supplier's rounding.
+  const changed =
+    Number(totalAmount || 0) !== Number(purchase.totalAmount) ||
+    Number(gstAmount || 0) !== Number(purchase.gstAmount) ||
+    Number(discountAmount || 0) !== Number(purchase.discountAmount);
+  const net = changed
+    ? Number(totalAmount || 0) + Number(gstAmount || 0) - Number(discountAmount || 0)
+    : Number(purchase.netAmount);
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();

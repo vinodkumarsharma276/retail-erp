@@ -153,7 +153,7 @@ export function DistributorDetailPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          {can('purchases.create') && (
+          {(can('purchases.create') || can('purchases.create_unbilled')) && (
             allShopsMode ? (
               <button
                 disabled
@@ -626,7 +626,6 @@ function InvoicesTab({ distributorId, pendingOnly }: { distributorId: string; pe
     distributorId,
     // Filtered by the server, so every page is full and the count is right.
     paymentStatus: pendingOnly ? 'pending,partial' : '',
-    allShops: true, // Show invoices across all shops for this distributor
   });
 
   const purchases = purchasesQuery.data?.data ?? [];
