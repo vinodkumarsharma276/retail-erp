@@ -3,9 +3,11 @@
  *
  * Two different questions, with two different answers:
  *
- *   - A GSTIN, PAN or phone that already belongs to somebody is not a
- *     near-miss, it is the same party twice. That is an error, and the fix
- *     is to go and look at the record that already exists.
+ *   - A GSTIN, PAN, phone or bank account that already belongs to somebody is
+ *     not a near-miss, it is the same party twice. That is an error, and the
+ *     fix is to go and look at the record that already exists. The exception
+ *     is one business registered in two states: it has one PAN (and often one
+ *     phone and one account) but two GSTINs, and each is billed separately.
  *
  *   - A name that merely *looks* like one already there might be the same
  *     supplier spelled twice, or might be two real businesses on the same
@@ -73,6 +75,17 @@ export function provablyDifferentBusinesses(
   return left !== '' && right !== '' && left !== right;
 }
 
+/**
+ * Whether two records are one business's separate GST registrations: the same
+ * PAN inside two different, valid GSTINs. Both are needed on file, because
+ * each is billed under its own GSTIN.
+ */
+export function separateRegistrations(a: { gstNumber?: string | null }, b: { gstNumber?: string | null }): boolean {
+  const left = describeGstin(a.gstNumber);
+  const right = describeGstin(b.gstNumber);
+  return left !== null && right !== null && left.pan === right.pan && left.gstin !== right.gstin;
+}
+
 function trigrams(value: string): Set<string> {
   const padded = `  ${value} `;
   const out = new Set<string>();
@@ -116,6 +129,7 @@ export interface ExistingDistributor {
   phone?: string | null;
   gstNumber?: string | null;
   panNumber?: string | null;
+  bankAccountNumber?: string | null;
 }
 
 /** A supplier about to be added, as the checker needs to see it. */
@@ -126,11 +140,16 @@ export interface CandidateDistributor {
   phone?: string | null;
   gstNumber?: string | null;
   panNumber?: string | null;
-  /** The record being edited, which is never its own duplicate. */
+  bankAccountNumber?: string | null;
+  /**
+   * The record being edited, which is never its own duplicate. Details left
+   * out are taken as they are on file, and nothing it already shares with
+   * another record is held against the edit.
+   */
   excludeId?: string;
 }
 
-export type DuplicateField = 'gstNumber' | 'panNumber' | 'phone';
+export type DuplicateField = 'gstNumber' | 'panNumber' | 'phone' | 'bankAccountNumber';
 
 export interface DuplicateClash {
   field: DuplicateField;
@@ -164,9 +183,23 @@ const FIELD_LABEL: Record<DuplicateField, string> = {
   gstNumber: 'GSTIN',
   panNumber: 'PAN',
   phone: 'phone number',
+  bankAccountNumber: 'bank account',
 };
 
 export const duplicateFieldLabel = (field: DuplicateField) => FIELD_LABEL[field];
+
+type Identity = Omit<ExistingDistributor, 'id'>;
+
+/** Each identifying detail as it is compared, so spelling never matters. */
+const comparable = (record: Identity): Record<DuplicateField, string> => ({
+  gstNumber: normalizeTaxId(record.gstNumber),
+  // The GSTIN carries the PAN, so a record with only a GSTIN still has one.
+  panNumber: normalizeTaxId(record.panNumber) || (describeGstin(record.gstNumber)?.pan ?? ''),
+  phone: normalizePhone(record.phone),
+  bankAccountNumber: normalizeTaxId(record.bankAccountNumber),
+});
+
+const FIELDS = Object.keys(FIELD_LABEL) as DuplicateField[];
 
 /**
  * Check candidates against what is on file, and against each other.
@@ -180,50 +213,50 @@ export function findDuplicateDistributors(
   candidates: CandidateDistributor[],
   existing: ExistingDistributor[],
 ): DuplicateReport[] {
-  const byGst = new Map<string, ExistingDistributor>();
-  const byPan = new Map<string, ExistingDistributor>();
-  const byPhone = new Map<string, ExistingDistributor>();
+  const byValue: Record<DuplicateField, Map<string, ExistingDistributor[]>> = {
+    gstNumber: new Map(), panNumber: new Map(), phone: new Map(), bankAccountNumber: new Map(),
+  };
+  const remember = (row: ExistingDistributor) => {
+    const values = comparable(row);
+    for (const field of FIELDS) {
+      if (!values[field]) continue;
+      const known = byValue[field].get(values[field]);
+      if (known) known.push(row);
+      else byValue[field].set(values[field], [row]);
+    }
+  };
+  existing.forEach(remember);
+  const byId = new Map(existing.map((row) => [row.id, row]));
 
-  for (const row of existing) {
-    const gst = normalizeTaxId(row.gstNumber);
-    const pan = normalizeTaxId(row.panNumber);
-    const phone = normalizePhone(row.phone);
-    if (gst && !byGst.has(gst)) byGst.set(gst, row);
-    if (pan && !byPan.has(pan)) byPan.set(pan, row);
-    if (phone && !byPhone.has(phone)) byPhone.set(phone, row);
-  }
+  const clashesOf = (record: Identity, ownId?: string): DuplicateClash[] => {
+    const values = comparable(record);
+    const clashes = FIELDS.flatMap((field) => {
+      if (!values[field]) return [];
+      const hit = byValue[field].get(values[field])?.find((row) => row.id !== ownId && !separateRegistrations(record, row));
+      return hit ? [{ field, value: values[field], existingId: hit.id, existingName: hit.companyName }] : [];
+    });
+    // A PAN read out of a GSTIN that already clashes is the same fact told twice.
+    return !record.panNumber && clashes.some((c) => c.field === 'gstNumber') ? clashes.filter((c) => c.field !== 'panNumber') : clashes;
+  };
 
   // Earlier rows of this same batch count as "already there" for later ones.
   const seenInBatch: ExistingDistributor[] = [];
 
-  return candidates.map((candidate) => {
-    const clashes: DuplicateClash[] = [];
+  return candidates.map((given) => {
+    const self = given.excludeId ? byId.get(given.excludeId) : undefined;
+    const candidate: CandidateDistributor = { ...self, ...given };
+    if (self) {
+      for (const field of FIELDS) if (given[field] === undefined) candidate[field] = self[field];
+    }
 
-    const check = (field: DuplicateField, value: string, index: Map<string, ExistingDistributor>) => {
-      if (!value) return;
-      const hit = index.get(value);
-      if (hit && hit.id !== candidate.excludeId) {
-        clashes.push({
-          field,
-          value,
-          existingId: hit.id,
-          existingName: hit.companyName,
-        });
-      }
-    };
-
-    const gst = normalizeTaxId(candidate.gstNumber);
-    const pan = normalizeTaxId(candidate.panNumber);
-    const phone = normalizePhone(candidate.phone);
-
-    check('gstNumber', gst, byGst);
-    check('panNumber', pan, byPan);
-    check('phone', phone, byPhone);
+    const already = new Set(self ? clashesOf(self, self.id).map((c) => `${c.field}|${c.existingId}`) : []);
+    const clashes = clashesOf(candidate, given.excludeId).filter((c) => !already.has(`${c.field}|${c.existingId}`));
 
     // Names close enough to be the same supplier written twice.
     const similar: SimilarName[] = [];
-    for (const row of [...existing, ...seenInBatch]) {
-      if (row.id === candidate.excludeId) continue;
+    const renamed = !self || normalizeCompanyName(self.companyName) !== normalizeCompanyName(candidate.companyName);
+    for (const row of renamed ? [...existing, ...seenInBatch] : []) {
+      if (row.id === given.excludeId) continue;
       // A hard clash already says more than a similar name would.
       if (clashes.some((c) => c.existingId === row.id)) continue;
       // Registered as different businesses: a shared word is not a match.
@@ -242,10 +275,9 @@ export function findDuplicateDistributors(
       phone: candidate.phone,
       gstNumber: candidate.gstNumber,
       panNumber: candidate.panNumber,
+      bankAccountNumber: candidate.bankAccountNumber,
     };
-    if (gst && !byGst.has(gst)) byGst.set(gst, asExisting);
-    if (pan && !byPan.has(pan)) byPan.set(pan, asExisting);
-    if (phone && !byPhone.has(phone)) byPhone.set(phone, asExisting);
+    remember(asExisting);
     seenInBatch.push(asExisting);
 
     return {

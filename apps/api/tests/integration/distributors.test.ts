@@ -212,19 +212,19 @@ describe('P. Paying a supplier', () => {
     expect(await w.billState(first.id, second.id)).toEqual({ FIRST: [1000, 'paid'], SECOND: [0, 'pending'] });
   });
 
-  it('P4 All Shops pays every shop\'s bills and reports the excess without recording it', async () => {
+  it('P4 All Shops pays every shop\'s bills and keeps the excess as an advance in the supplier\'s own shop', async () => {
     const w = await world();
     const s = await w.supplier('Everywhere Traders');
     const b = await w.bill(w.shopB, s.id, 'B-1', '2026-08-01', 1000);
     const a = await w.bill(w.shopA, s.id, 'A-1', '2026-09-01', 1000);
     const res = await w.call('POST', `/${s.id}/payments`, w.owner, pay([{ amount: 2500, paymentMode: 'bank_transfer' }]), 'all');
-    expect(res.json().data).toMatchObject({ totalDistributed: 2000, advanceAmount: 0, remainingAmount: 500 });
+    expect(res.json().data).toMatchObject({ totalDistributed: 2000, advanceAmount: 500, remainingAmount: 0 });
     expect(await w.billState(a.id, b.id)).toEqual({ 'B-1': [1000, 'paid'], 'A-1': [1000, 'paid'] });
-    expect(await prisma.supplierAdvance.count({ where: { distributorId: s.id } })).toBe(0);
-
-    // Nothing owed anywhere and no shop to hold an advance: refused.
-    const none = await w.call('POST', `/${s.id}/payments`, w.owner, pay([{ amount: 10, paymentMode: 'cash' }]), 'all');
-    expect(none.statusCode).toBe(400);
+    // Nothing owed anywhere: the whole payment is an advance, as with one shop selected.
+    const more = await w.call('POST', `/${s.id}/payments`, w.owner, pay([{ amount: 10, paymentMode: 'cash' }]), 'all');
+    expect([more.statusCode, more.json().data.advanceAmount]).toEqual([200, 10]);
+    const held = await prisma.supplierAdvance.findMany({ where: { distributorId: s.id }, orderBy: { amount: 'desc' } });
+    expect(held.map((x) => [x.shopId, toNumber(x.remaining), x.paymentMode])).toEqual([[w.shopA, 500, 'bank_transfer'], [w.shopA, 10, 'cash']]);
   });
 
   it('P5 a header shop with nothing owed keeps the whole payment as its advance; the old one-amount request still works', async () => {
@@ -293,6 +293,22 @@ describe('P. Paying a supplier', () => {
     expect(await invoices('pending,partial')).toEqual(['I-PARTIAL', 'I-PENDING']);
     expect(await invoices('paid')).toEqual(['I-PAID']);
   });
+
+  it('P9 what is owed counts every open bill, however many, of the shops a payment would reach', async () => {
+    const w = await world();
+    const s = await w.supplier('Many Bills');
+    await prisma.purchase.createMany({
+      data: Array.from({ length: 130 }, (_, i) => ({
+        tenantId: w.tenantId, shopId: w.shopA, distributorId: s.id, invoiceNumber: `M-${i}`, invoiceDate: day('2026-09-01'),
+        totalAmount: 100.1, netAmount: 100.1, ...(i === 0 ? { amountPaid: 0.1, paymentStatus: 'partial' } : {}),
+      })),
+    });
+    await w.bill(w.shopB, s.id, 'B-1', '2026-09-01', 50);
+    await w.bill(w.shopA, s.id, 'DONE', '2026-09-01', 999, { paymentStatus: 'settled' });
+    const owed = async (shop: string) => (await w.call('GET', `/${s.id}`, w.owner, undefined, shop)).json().data.openBills;
+    expect(await owed(w.shopA)).toEqual({ count: 130, due: 13012.9 });
+    expect(await owed('all')).toEqual({ count: 131, due: 13062.9 });
+  });
 });
 
 describe('X. Clearing, deleting and merging', () => {
@@ -354,8 +370,8 @@ describe('X. Clearing, deleting and merging', () => {
 
     expect((await w.call('POST', '/deletion-impact', w.owner, { ids: [traded.id, stocked.id] })).json().data).toEqual(
       expect.arrayContaining([
-        { id: traded.id, companyName: 'Traded', purchases: 1, products: 0 },
-        { id: stocked.id, companyName: 'Stocked', purchases: 0, products: 1 },
+        { id: traded.id, companyName: 'Traded', purchases: 1, products: 0, bankRows: 0 },
+        { id: stocked.id, companyName: 'Stocked', purchases: 0, products: 1, bankRows: 0 },
       ]),
     );
     const refused = await w.call('POST', '/delete', w.owner, { ids: [clean.id, traded.id] });
@@ -655,6 +671,39 @@ describe('S. Two people at the same moment', () => {
     expect([statusOf(paid), kept]).toEqual(what === 'purchase' ? [200, 300] : [404, 0]);
   });
 });
+describe('W. Waiting too long for a supplier', () => {
+  it.each(['supplier payment', 'invoice payment', 'bank entry'] as const)('W1 a %s says so, records nothing and can be sent again', async (what) => {
+    const w = await world();
+    const s = await w.supplier('Busy Traders');
+    const b = await w.bill(w.shopA, s.id, 'B-1', '2026-09-01', 1000);
+    const row = await w.bankRow(w.shopA, s.id);
+    const send = async (): Promise<[number, string]> => {
+      if (what === 'bank entry') {
+        return tenantContext.runAs(w.tenantId, () =>
+          recordSupplierPayment({ tenantId: w.tenantId, shopIds: [w.shopA] }, row.id, { distributorId: s.id, asAdvance: false }, w.owner.id))
+          .then(() => [200, ''] as [number, string], (e) => [e.statusCode, e.message] as [number, string]);
+      }
+      const res = what === 'supplier payment'
+        ? await w.call('POST', `/${s.id}/payments`, w.owner, pay([{ amount: 500, paymentMode: 'cash' }]), w.shopA)
+        : await app.inject({
+            method: 'POST', url: `/api/v1/purchases/${b.id}/payments`, payload: { amount: 500, paymentMode: 'cash', paymentDate: '2026-10-01' },
+            headers: { 'x-tenant-slug': w.slug, authorization: `Bearer ${w.owner.token}`, 'x-shop-id': w.shopA },
+          });
+      return [res.statusCode, res.json().error ?? ''];
+    };
+    const [status, message] = await holder.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM distributors WHERE id = ${s.id} FOR UPDATE`;
+      return send();
+    }, { timeout: 20_000 });
+    expect([status, message]).toEqual([409, expect.stringMatching(/nothing was saved.*try again/i)]);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [0, 'pending'] });
+    expect(await prisma.purchasePayment.count({ where: { purchaseId: b.id } })).toBe(0);
+
+    expect((await send())[0]).toBeLessThan(300);
+    expect(await w.billState(b.id)).toEqual({ 'B-1': [500, 'partial'] });
+  });
+});
+
 describe('I. Supplier identity', () => {
   const body = (over: Record<string, unknown> = {}) => ({
     companyName: 'Identity Traders', contactPerson: 'Contact', phone: '9000012345', addressLine1: 'Market Road',
@@ -708,20 +757,91 @@ describe('I. Supplier identity', () => {
     const first = created.json().data;
     expect(first.categories.map((c: any) => c.category.id)).toEqual([w.category]);
 
-    expect((await w.call('POST', '/', w.owner, body({ companyName: 'Bad Cat', categoryIds: [randomUUID()] }))).statusCode).toBe(400);
+    expect((await w.call('POST', '/', w.owner, body({ companyName: 'Bad Cat', phone: '9000033333', categoryIds: [randomUUID()] }))).statusCode).toBe(400);
     for (const clash of [{ gstNumber: '09AAACI1234A1Z5' }, { panNumber: 'AAACI1234A' }, { bankAccountNumber: '000111222333' }]) {
       expect((await w.call('POST', '/', w.owner, body({ companyName: 'Clash', ...clash }))).statusCode).toBe(409);
     }
     expect((await w.call('POST', '/', w.owner, body({ pincode: '123' }))).statusCode).toBe(400);
     expect((await w.call('POST', '/', w.clerk, body({ companyName: 'Clerk Made' }))).statusCode).toBe(403);
 
-    const other = (await w.call('POST', '/', w.owner, body({ companyName: 'Second Traders' }))).json().data;
+    const other = (await w.call('POST', '/', w.owner, body({ companyName: 'Second Traders', phone: '9000022222' }))).json().data;
     expect((await w.call('PUT', `/${other.id}`, w.owner, { gstNumber: '09AAACI1234A1Z5' })).statusCode).toBe(409);
     const self = await w.call('PUT', `/${first.id}`, w.owner, { gstNumber: '09AAACI1234A1Z5', city: 'Newtown', categoryIds: [w.category2] });
     expect(self.statusCode).toBe(200);
     expect(self.json().data).toMatchObject({ city: 'Newtown' });
     expect(self.json().data.categories.map((c: any) => c.category.id)).toEqual([w.category2]);
     expect((await w.call('PUT', `/${randomUUID()}`, w.owner, { city: 'X' })).statusCode).toBe(404);
+  });
+
+  it('I8 saving refuses what the import would: another spelling of the GSTIN or bank account, or the same phone', async () => {
+    const w = await world();
+    const first = (await w.call('POST', '/', w.owner, body({ gstNumber: '09AAACI1234A1Z5', bankAccountNumber: '000111222333' }))).json().data;
+    const spellings = [{ gstNumber: '09aaaci1234a1z5' }, { panNumber: 'aaaci1234a' }, { bankAccountNumber: '000 111 222 333' }, { phone: '+91 9000012345' }];
+    for (const same of spellings) {
+      const res = await w.call('POST', '/', w.owner, body({ companyName: 'Clash', phone: '9000022222', ...same }));
+      expect([res.statusCode, res.json().error]).toEqual([409, expect.stringMatching(/already exists \(Identity Traders\)/)]);
+    }
+    const other = (await w.call('POST', '/', w.owner, body({ companyName: 'Second Traders', phone: '9000022222' }))).json().data;
+    for (const same of spellings) expect((await w.call('PUT', `/${other.id}`, w.owner, same)).statusCode).toBe(409);
+    // Stored the way it is written on a bill, whatever was typed.
+    const typed = await w.call('PUT', `/${first.id}`, w.owner, { gstNumber: '09aaaci1234a1z5', bankIfsc: 'test0000001' });
+    expect(typed.json().data).toMatchObject({ gstNumber: '09AAACI1234A1Z5', bankIfsc: 'TEST0000001' });
+  });
+
+  it('I9 one business registered in two states: both can be edited, and both come in from a Tally sheet', async () => {
+    const w = await world();
+    const up = await w.supplier('Kaveri Sales', { gstNumber: '09AAACK5555K1Z5', panNumber: 'AAACK5555K', phone: '9811100009' });
+    const delhi = await w.supplier('Kaveri Sales Delhi', { gstNumber: '07AAACK5555K1Z5', panNumber: 'AAACK5555K', phone: '9811100009' });
+    for (const [s, gstNumber] of [[up, '09AAACK5555K1Z5'], [delhi, '07AAACK5555K1Z5']] as const) {
+      const identity = { gstNumber, panNumber: 'AAACK5555K', phone: '9811100009' };
+      const saved = await w.call('PUT', `/${s.id}`, w.owner, { ...identity, city: 'Newtown' });
+      expect([saved.statusCode, saved.json().data?.city]).toEqual([200, 'Newtown']);
+      const check = await w.call('POST', '/check-duplicates', w.owner, { candidates: [{ companyName: s.companyName, excludeId: s.id, ...identity }] });
+      expect(check.json().data[0]).toMatchObject({ clashes: [], similar: [] });
+      // In All Shops the supplier's own shop is the one checked.
+      expect((await w.call('POST', '/check-duplicates', w.owner, { candidates: [{ companyName: s.companyName, excludeId: s.id }] }, 'all')).statusCode).toBe(200);
+    }
+
+    const row = (rowNumber: number, companyName: string, gstNumber: string, phone: string) => ({
+      rowNumber, companyName, contactPerson: companyName, phone, altPhone: null, email: null, gstNumber, panNumber: gstNumber.slice(2, 12),
+      addressLine1: 'Main Road', city: 'Testpur', state: 'Uttar Pradesh', pincode: '201001', balances: { closingCr: 0, closingDr: 0, net: 0, group: 'Sundry Creditors' }, rejected: [],
+    });
+    const rows = [
+      row(2, 'Godavari Agency', '09AAACG6666G1Z5', '9811100008'), row(3, 'Godavari Agency', '07AAACG6666G1Z5', '9811100008'),
+      // The same name as a supplier on file, but its registration in a third state.
+      row(4, 'Kaveri Sales', '06AAACK5555K1Z5', '9811100009'),
+    ];
+    const res = await w.call('POST', '/import', w.owner, { rows }, w.shopA);
+    expect([res.statusCode, res.json().data]).toEqual([200, { created: 3, filled: 0, unchanged: 0 }]);
+    // Importing the same sheet again changes nothing.
+    expect((await w.call('POST', '/import', w.owner, { rows }, w.shopA)).json().data).toEqual({ created: 0, filled: 0, unchanged: 3 });
+  });
+
+  it('I10 optional details can be emptied, and details a person cannot see survive their save', async () => {
+    const w = await world();
+    const hidden = { gstNumber: '09AAACS1234A1Z5', panNumber: 'AAACS1234A', bankName: 'Test Bank', bankAccountNumber: '999888777', bankIfsc: 'TEST0000001', bankBranch: 'Main', creditLimit: 50000 };
+    const s = await w.supplier('Guarded Traders', { ...hidden, email: 'a@example.com', altPhone: '9000000000', paymentTerms: 'Net 30' });
+    const edit = await prisma.permission.findUniqueOrThrow({ where: { key: 'distributors.edit' } });
+    await prisma.userPermission.create({ data: { tenantId: w.tenantId, userId: w.clerk.id, permissionId: edit.id, effect: 'grant' } });
+    // What the old form sent for someone who sees none of it: the limit as 0.
+    const res = await w.call('PUT', `/${s.id}`, w.clerk, { city: 'Newtown', creditLimit: 0, gstNumber: null, panNumber: null, bankName: null, bankAccountNumber: null });
+    expect(res.statusCode).toBe(200);
+    const after = await prisma.distributor.findUniqueOrThrow({ where: { id: s.id } });
+    expect({ ...after, creditLimit: toNumber(after.creditLimit) }).toMatchObject({ ...hidden, city: 'Newtown' });
+
+    const cleared = { email: null, altPhone: null, paymentTerms: null, gstNumber: null, panNumber: null, bankName: null, bankAccountNumber: null, bankIfsc: null, bankBranch: null };
+    expect((await w.call('PUT', `/${s.id}`, w.owner, { ...cleared, creditLimit: 0 })).json().data).toMatchObject(cleared);
+  });
+
+  it('I11 before a delete, says how many bank entries would lose their supplier', async () => {
+    const w = await world();
+    const linked = await w.supplier('Bank Linked');
+    const rows = [await w.bankRow(w.shopA, linked.id), await w.bankRow(w.shopA, linked.id)];
+    const clean = await w.supplier('Not Linked');
+    const impact = (await w.call('POST', '/deletion-impact', w.owner, { ids: [linked.id, clean.id] })).json().data as Array<{ id: string; bankRows: number }>;
+    expect(Object.fromEntries(impact.map((d) => [d.id, d.bankRows]))).toEqual({ [linked.id]: 2, [clean.id]: 0 });
+    expect((await w.call('POST', '/delete', w.owner, { ids: [linked.id] })).statusCode).toBe(200);
+    expect(await prisma.statementTransaction.count({ where: { id: { in: rows.map((r) => r.id) }, distributorId: null } })).toBe(2);
   });
 
   it('I1b a supplier can be added or edited without a phone (flagged on the web as missing it); a short one is refused', async () => {

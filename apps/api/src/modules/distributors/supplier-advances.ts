@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { prisma } from '../../config/database.js';
 import { tenantContext } from '../../config/tenant-context.js';
 
 /**
@@ -16,8 +17,34 @@ type Tx = Prisma.TransactionClient;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** Somebody else held the supplier's account too long. The request saved nothing and can be sent again. */
+export class SupplierBusyError extends Error {
+  readonly statusCode = 409;
+  constructor() {
+    super("Someone else is changing this supplier's account right now. Nothing was saved — please try again in a few seconds.");
+  }
+}
+
+/** How long to wait for a supplier's account; below Prisma's 5 s limit for a transaction, which cannot stop a waiting query. */
+const LOCK_WAIT = '4s';
+
+const failedWith = (error: unknown, ...codes: string[]) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && codes.includes(error.code === 'P2010' ? String(error.meta?.code) : error.code);
+
+/** A transaction on suppliers' accounts, with room for the work after waiting for them. */
+export async function supplierTransaction<T>(work: (tx: Tx) => Promise<T>, timeout = 15_000): Promise<T> {
+  try {
+    return await prisma.$transaction(work, { timeout });
+  } catch (error) {
+    // P2028: the transaction could not start, or ran out of time and was rolled back.
+    if (failedWith(error, 'P2028')) throw new SupplierBusyError();
+    throw error;
+  }
+}
+
 /**
- * Take turns on these suppliers' accounts, until the transaction ends.
+ * Take turns on these suppliers' accounts, until the transaction ends. Waits a few seconds at
+ * most, then gives up with a SupplierBusyError.
  *
  * A bill's paid amount and an advance's remainder are read, worked out and written back, so two
  * people paying one supplier at the same moment would each start from the same figure and the
@@ -36,10 +63,17 @@ export async function lockSuppliers(tx: Tx, distributorIds: string[], options: {
   if (!ids.length) return;
   // Raw SQL is not limited to the tenant for us; outside a tenant (scripts) nothing else is either.
   const tenantId = tenantContext.currentTenantId();
-  await tx.$queryRaw`
-    SELECT id FROM distributors
-     WHERE id = ANY(${ids}::text[]) ${tenantId ? Prisma.sql`AND tenant_id = ${tenantId}` : Prisma.empty}
-     ORDER BY id ${options.removing ? Prisma.sql`FOR UPDATE` : Prisma.sql`FOR NO KEY UPDATE`}`;
+  await tx.$queryRaw`SELECT set_config('lock_timeout', ${LOCK_WAIT}, true)`;
+  try {
+    await tx.$queryRaw`
+      SELECT id FROM distributors
+       WHERE id = ANY(${ids}::text[]) ${tenantId ? Prisma.sql`AND tenant_id = ${tenantId}` : Prisma.empty}
+       ORDER BY id ${options.removing ? Prisma.sql`FOR UPDATE` : Prisma.sql`FOR NO KEY UPDATE`}`;
+  } catch (error) {
+    if (failedWith(error, '55P03')) throw new SupplierBusyError(); // lock_not_available
+    throw error;
+  }
+  await tx.$executeRaw`SET LOCAL lock_timeout TO DEFAULT`;
 }
 
 /** A bill as it stands once its supplier's account is ours; null when it is not there (any more). */

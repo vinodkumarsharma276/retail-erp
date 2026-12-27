@@ -53,7 +53,8 @@ function strip(value: unknown, fields: Set<string>, depth = 0): unknown {
   return value;
 }
 
-async function hiddenFieldsFor(request: FastifyRequest): Promise<Set<string> | null> {
+/** The fields this request's user may not see here; null when there are none. */
+export async function hiddenFieldsFor(request: FastifyRequest): Promise<Set<string> | null> {
   // The matched route, not the address as typed: `/api/v1/%63ustomers` reaches
   // the same handler but wouldn't match a prefix.
   const url = request.routeOptions?.url ?? request.url ?? '';

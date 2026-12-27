@@ -75,3 +75,55 @@ describe('flagging a supplier as similar to one already there', () => {
     expect(report.similar.map((s) => s.existingName)).toEqual(['JAGDAMBE ELECTRONICS']);
   });
 });
+
+describe('one business with two GST registrations', () => {
+  const UP = { companyName: 'KAVERI SALES', gstNumber: '09AATFB1523C1ZO', panNumber: 'AATFB1523C', phone: '9811100001', bankAccountNumber: '111222333' };
+  const DELHI = { ...UP, gstNumber: '07AATFB1523C1ZO' };
+
+  it('is not a clash, though the PAN, phone and bank account are the same', () => {
+    const [report] = findDuplicateDistributors([DELHI], [{ id: 'up', ...UP }]);
+    expect(report.clashes).toEqual([]);
+    // Still said once: the person decides whether it is the branch or a slip.
+    expect(report.similar.map((s) => s.existingId)).toEqual(['up']);
+  });
+
+  it('is not a clash between two rows of one sheet either', () => {
+    const [, second] = findDuplicateDistributors([{ ...UP, rowNumber: 1 }, { ...DELHI, rowNumber: 2 }], []);
+    expect(second.clashes).toEqual([]);
+  });
+
+  it('is a clash when one of the two has no GSTIN to tell them apart', () => {
+    const [report] = findDuplicateDistributors([{ companyName: 'KAVERI', gstNumber: '07AATFB1523C1ZO' }], [{ id: 'up', companyName: 'KAVERI SALES', panNumber: 'AATFB1523C' }]);
+    expect(report.clashes).toMatchObject([{ field: 'panNumber', existingId: 'up' }]);
+  });
+
+  it('does not hide a real clash with a third record', () => {
+    const [report] = findDuplicateDistributors([DELHI], [{ id: 'up', ...UP }, { id: 'again', ...DELHI, phone: null }]);
+    expect(report.clashes.map((c) => [c.field, c.existingId])).toEqual([
+      ['gstNumber', 'again'], ['panNumber', 'again'], ['bankAccountNumber', 'again'],
+    ]);
+  });
+});
+
+describe('editing a supplier', () => {
+  const onFile = [
+    { id: 'a', companyName: 'MOHAN TRADERS', phone: '9811100001', gstNumber: '09AATFB1523C1ZO' },
+    { id: 'b', companyName: 'MOHAN TRADER', phone: '9811100001', gstNumber: '07AATFB1523C1ZO', bankAccountNumber: '111 222' },
+    { id: 'c', companyName: 'SOHAN', phone: '9811100001', bankAccountNumber: '999' },
+  ];
+
+  it('is not stopped by what is already on file and not being changed', () => {
+    const [report] = findDuplicateDistributors([{ excludeId: 'c', companyName: 'SOHAN', phone: '+91 98111 00001' }], onFile);
+    expect([report.clashes, report.similar]).toEqual([[], []]);
+    const [branch] = findDuplicateDistributors([{ excludeId: 'a', companyName: 'MOHAN TRADERS' }], onFile);
+    expect([branch.clashes, branch.similar]).toEqual([[], []]);
+  });
+
+  it('is stopped by a clash the edit itself would make', () => {
+    const [bank] = findDuplicateDistributors([{ excludeId: 'c', companyName: 'SOHAN', bankAccountNumber: '111-222' }], onFile);
+    expect(bank.clashes).toMatchObject([{ field: 'bankAccountNumber', existingId: 'b' }]);
+    // Taking the GSTIN off leaves two records of one PAN with nothing to tell them apart.
+    const [gst] = findDuplicateDistributors([{ excludeId: 'a', companyName: 'MOHAN TRADERS', gstNumber: null, panNumber: 'AATFB1523C' }], onFile);
+    expect(gst.clashes.map((c) => c.field)).toContain('panNumber');
+  });
+});

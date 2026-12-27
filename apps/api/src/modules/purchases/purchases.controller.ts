@@ -12,6 +12,7 @@ import type {
   LookupItemRequest,
   SaveClassificationsRequest,
 } from '@retailerp/shared-types';
+import { SupplierBusyError } from '../distributors/supplier-advances.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 
@@ -513,7 +514,7 @@ export const purchasesController = {
       if (message === 'Purchase not found') {
         return sendError(reply, message, 404);
       }
-      if (message.startsWith('This bill was settled')) {
+      if (message.startsWith('This bill was settled') || error instanceof SupplierBusyError) {
         return sendError(reply, message, 409);
       }
       return sendError(reply, message, 500);

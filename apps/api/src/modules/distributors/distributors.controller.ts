@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import {
   distributorsService,
+  DistributorClashError,
   DistributorInUseError,
   DISTRIBUTOR_SORT_KEYS,
   type DistributorSortKey,
@@ -14,6 +15,8 @@ import type { ParsedCreditor, CandidateDistributor } from '@retailerp/shared-uti
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { prisma } from '../../config/database.js';
+import { hiddenFieldsFor } from '../../middleware/field-access.js';
+import { SupplierBusyError } from './supplier-advances.js';
 import { CHOOSE_SHOP_MESSAGE, singleShop } from './distributor-scope.js';
 import { shopsInView } from '../../middleware/shop-view.js';
 
@@ -66,7 +69,10 @@ export const distributorsController = {
     reply: FastifyReply,
   ) {
     try {
-      const distributor = await distributorsService.getById(request.params.id);
+      const distributor = await distributorsService.getById(
+        request.params.id,
+        request.shopFilter!.allShops ? undefined : request.shopFilter!.shopId,
+      );
       if (!distributor) {
         return sendError(reply, 'Distributor not found', 404);
       }
@@ -115,7 +121,7 @@ export const distributorsController = {
       if (message === 'One or more category IDs are invalid') {
         return sendError(reply, message, 400);
       }
-      if (message.includes('already exists')) {
+      if (error instanceof DistributorClashError || error instanceof SupplierBusyError) {
         return sendError(reply, message, 409);
       }
       return sendError(reply, message, 500);
@@ -151,7 +157,11 @@ export const distributorsController = {
     reply: FastifyReply,
   ) {
     try {
-      const updated = await distributorsService.update(request.params.id, request.body);
+      // A form cannot show what this person may not see, so whatever it sent for those fields is a
+      // blank or a zero standing in for the real value.
+      const body = { ...request.body };
+      for (const field of (await hiddenFieldsFor(request)) ?? []) delete body[field as keyof typeof body];
+      const updated = await distributorsService.update(request.params.id, body);
       if (!updated) {
         return sendError(reply, 'Distributor not found', 404);
       }
@@ -161,7 +171,7 @@ export const distributorsController = {
       if (message === 'One or more category IDs are invalid') {
         return sendError(reply, message, 400);
       }
-      if (message.includes('already exists')) {
+      if (error instanceof DistributorClashError || error instanceof SupplierBusyError) {
         return sendError(reply, message, 409);
       }
       return sendError(reply, message, 500);
@@ -224,14 +234,14 @@ export const distributorsController = {
     try {
       const userId = request.currentUser!.userId;
       // One shop in the header: that shop's bills are paid and it holds any excess as an advance.
-      // "All Shops" pays every shop's bills, and has no single shop to hold an advance.
+      // "All Shops" pays every shop's bills, and the supplier's own shop holds the excess.
       const sf = request.shopFilter;
       const single = sf && !sf.allShops ? sf.shopId : undefined;
       const result = await distributorsService.recordLumpsumPayment(
         request.params.id,
         request.body,
         userId,
-        { shopId: single, advanceShopId: single },
+        { shopId: single, advanceShopId: single ?? 'own' },
       );
       return sendSuccess(reply, result);
     } catch (error) {
@@ -239,8 +249,8 @@ export const distributorsController = {
       if (message === 'Distributor not found') {
         return sendError(reply, message, 404);
       }
-      if (message === 'No pending invoices found for this distributor') {
-        return sendError(reply, message, 400);
+      if (error instanceof SupplierBusyError) {
+        return sendError(reply, message, 409);
       }
       return sendError(reply, message, 500);
     }
@@ -296,9 +306,16 @@ export const distributorsController = {
     reply: FastifyReply,
   ) {
     try {
-      const shopId = singleShop(request.shopFilter!);
+      const { candidates } = request.body;
+      // A supplier being edited is checked in its own shop, so All Shops can be checked too.
+      const editing = candidates.length === 1 ? candidates[0].excludeId : undefined;
+      const shopId = singleShop(request.shopFilter!)
+        ?? (editing && (await prisma.distributor.findFirst({
+          where: { id: editing, shopId: { in: shopsInView(request.shopFilter!) } },
+          select: { shopId: true },
+        }))?.shopId);
       if (!shopId) return sendError(reply, CHOOSE_SHOP_MESSAGE, 400);
-      const reports = await distributorsService.checkDuplicates(request.body.candidates, shopId);
+      const reports = await distributorsService.checkDuplicates(candidates, shopId);
       return sendSuccess(reply, reports);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to check for duplicates';
@@ -373,7 +390,7 @@ export const distributorsController = {
         : await distributorsService.remove(ids);
       return sendSuccess(reply, result);
     } catch (error) {
-      if (error instanceof DistributorInUseError) {
+      if (error instanceof DistributorInUseError || error instanceof SupplierBusyError) {
         return sendError(reply, error.message, 409);
       }
       const message = error instanceof Error ? error.message : 'Failed to delete distributors';
@@ -391,7 +408,7 @@ export const distributorsController = {
       const result = await distributorsService.merge(sourceIds, targetId);
       return sendSuccess(reply, result);
     } catch (error) {
-      if (error instanceof DistributorInUseError) {
+      if (error instanceof DistributorInUseError || error instanceof SupplierBusyError) {
         return sendError(reply, error.message, 409);
       }
       const message = error instanceof Error ? error.message : 'Failed to merge distributors';
