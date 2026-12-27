@@ -21,7 +21,7 @@ and tried in a browser on **2026-12-27**. The shared API remains the business/da
 ## Business rules and invariants
 
 - Billed create writes Purchase, one Product per item, purchase audit entries and supplied
-  category links in one transaction. Duplicate supplier/invoice and serials are checked.
+  category links in one transaction. A bill already on file (next rule) and repeated serials are refused.
   Required category attributes must be populated, except `brand`: some types list it among
   their details to feed the brand dropdown, but the brand itself is a field of the unit
   ([required-attributes](../../apps/api/src/modules/products/required-attributes.ts), shared by
@@ -36,14 +36,29 @@ and tried in a browser on **2026-12-27**. The shared API remains the business/da
 - **Billed header arithmetic is `netAmount = totalAmount - discountAmount + gstAmount`.**
   Do not add tax again to an already tax-inclusive UI total. This header contract differs
   from per-unit GST-inclusive prices and must be preserved when building another client.
-- The invoice-number check covers the shops in view (suppliers belong to one shop); it is an
-  application check, not a unique database invoice constraint.
+- **One supplier invoice is recorded once, and never changed by a second copy of it** (owner,
+  2026-12-27). One rule, [purchases.duplicates](../../apps/api/src/modules/purchases/purchases.duplicates.ts),
+  serves a bill typed in, scanned, imported or renumbered:
+  - Same supplier + same number + same financial year (April–March) = **duplicate**, refused: 409 with
+    the recorded bill as `duplicate`, or `skipped` with `duplicateOf` in an import. The recorded bill,
+    its units and its supplier are untouched.
+  - Same supplier and number in **another financial year**, or the same number and date under **another
+    supplier**, is only **possible**: it is pointed out and can be saved. Many suppliers restart their
+    numbers each April. For goods without a bill the number is the shop's own, so another supplier's
+    counts whatever the date.
+  - Numbers are compared by `invoiceNumberKey` (shared-utils): capitals, separators and leading
+    zeros are ignored (`GST/0045` = `gst-45`; Excel drops the zeros), but not where one part ends
+    (`1/11` ≠ `11/1`).
+  - Only the shop's own bills count. The supplier is locked before the last check, so two people
+    saving one bill at the same moment record it once. It is not a database constraint: merging two
+    suppliers can still bring two bills with one number together.
 - Unbilled purchases are real supplier stock with `billed=false`, zero GST, total from unit
   costs and a generated type-series invoice. MRP/selling price can be omitted; placeholder
   values and `priceNotSet` track unpriced goods.
 - Invoice numbering is **tenant + category**, despite “shop” wording in some comments:
   `PurchaseInvoiceSeries` has no shopId. Prefixes are unique per tenant, numbering advances
-  inside the purchase transaction and must first be started/corrected.
+  inside the purchase transaction and must first be started/corrected. A number already on a
+  purchase without a bill (an imported sheet's `FURN1`) is passed over.
 - Supplier advances for the same shop/supplier are consumed oldest-first against oldest open
   bills by ordinary create/unbilled/import paths. Settled bills are excluded.
 - A payment on one invoice adds to what is already paid and sets paid/partial/pending. Since
@@ -119,7 +134,7 @@ Prefix `/api/v1/purchases`; success/error and paginated envelopes follow shared 
 | Method/path | Purpose / permission |
 |---|---|
 | `GET /` | Paginated list: distributorId, dates, paymentStatus (one, or several comma-separated, e.g. `pending,partial`), search, source; `purchases.list`. |
-| `GET /check-invoice` | Invoice existence in the shops in view, optional supplier; create **or** edit. |
+| `GET /check-invoice` | `invoiceNumber`, optional `distributorId`, `invoiceDate` → `{ duplicate, possible }`, each a recorded bill (id, number, date, supplier, net, units, who entered it and when) or null; shops in view; create **or** edit. |
 | `POST /` | Billed header and nonempty items; create. |
 | `POST /unbilled` | Supplier, seriesCategoryId, date, nonempty items; create_unbilled. No client invoice number. |
 | `GET /unbilled-types`, `GET /unbilled-series`, `PUT /unbilled-series` | Type/series state and `{ categoryId, prefix, startNumber }`; create_unbilled. |
@@ -146,6 +161,12 @@ still show `distributorsCreated`; new runs leave it at 0 and the commit result n
 Preview writes no purchases; **commit is per-invoice transactional**, not whole-file atomic.
 Suppliers are matched among **the importing shop's own** distributors only (each shop keeps its
 own — see [Distributors](distributors.md)), so "Already recorded" means recorded in this shop.
+
+Duplicates in the preview (2026-12-27): `duplicateOf` and `possibleDuplicate` carry the recorded bill
+and `differs` (`date`, `total` beyond ₹1, `units`). A possible duplicate is left out of `summary.ready`,
+counts as a problem under review, and is imported only when its key is in `invoiceKeys`. The same
+bill twice in one sheet (another date, the number written another way, one supplier under two
+names) blocks both until one is discarded. A bill also waiting in another open sheet gets a warning.
 
 Preview additions (2026-11-15): per invoice, `distributor.sheetKey` (name + GSTIN, the key
 for choices), `lookAlikes` for an unmatched supplier — up to three on file sharing its PAN
@@ -355,6 +376,17 @@ Models: `Purchase`, `Product`, `ProductAuditTrail`, `PurchasePayment`, `Supplier
   duplicate until the word is added to `CATEGORY_ALIASES`.
   The categories already fragmented before this landed were merged as a data cleanup; see
   [products](products.md) for the scripts and what they did.
+- **A bill already on file is pointed out in the same way everywhere** (2026-12-27,
+  [RecordedInvoice](../../apps/web/src/components/RecordedInvoice.tsx)): what is recorded, by whom and
+  when, what happens because of it, and **Review existing invoice**, which opens the recorded bill
+  beside the new one with the differences highlighted, without leaving the entry. It changes
+  nothing; its products need `purchases.detail`.
+  - *New purchase*: checked as the number, date or supplier is typed. A duplicate stops the wizard;
+    a possible one is repeated in the final confirmation. If someone else saves the bill meanwhile,
+    the person is taken back to the invoice step with it shown.
+  - *Scan invoice*: a duplicate cannot be used. *Edit purchase*: the change is refused.
+  - *Import review*: a banner counts the invoices already recorded and how many differ; they are
+    under **Already recorded**, possible ones under **Possible duplicates** and out of "Import all".
 - Review step invoices carry a status-coloured left rail (ready / problems / already recorded)
   through their item card, with a gap after an open invoice; the Identify step heads each
   invoice with a tinted band, receipt icon and boxed invoice number.
@@ -407,6 +439,15 @@ implemented by these sources; reuse API contracts rather than duplicate accounti
 
 ## Verification and acceptance
 
+2026-12-27 (duplicate invoices): [duplicate-invoices.test.ts](../../apps/api/tests/integration/duplicate-invoices.test.ts),
+18 tests through the HTTP app: overlapping sheets (A), what counts as the same (B), typed in versus
+imported, four saves at once and renumbering (C), possible duplicates (D), repeats inside a sheet (E),
+goods without a bill (F). 16 of them fail on the code before. In a browser with made-up data in a
+separate database: two overlapping sheets, typing a recorded number, another year, someone saving
+first, renumbering, and a scan (the scanner's reply was faked; no API key). The main tenant's open
+sheet, checked read-only, gives the same 349 recorded / 89 with problems / 4 ready, with no difference
+from what is on file and no false duplicate.
+
 2026-12-27 (access, totals, payment dialog, supplier search): new integration file
 [purchases-access.test.ts](../../apps/api/tests/integration/purchases-access.test.ts) goes through
 the HTTP app — S1–S5 shop view and All Shops, H1 unit history, T1–T2 goods value, R1 required
@@ -449,6 +490,10 @@ settled bills; denied pending amounts; by-ID scope; deletion guards and All Shop
   lines). Web lookups are not cached server-side — repeating one costs another search.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (owner): an invoice already entered is never updated by a later sheet or entry; the person
+is told and can review the recorded one. Chosen by the purchases chat: the same number in another
+financial year is a warning, not a refusal (before, it was refused outright).
 
 2026-12-27 (owner asked for every reported gap to be fixed; details chosen by the purchases chat):
 a goods value off by more than rounding is **refused**, not warned about; an unbilled sheet needs
