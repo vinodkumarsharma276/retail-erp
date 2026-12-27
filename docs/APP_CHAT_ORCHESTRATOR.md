@@ -16,6 +16,25 @@ rationale in [ADRs](adr/), and the maintenance rules in the
 | **Coordinator** (this document) | Cross-feature priorities, shared architecture (auth, tenancy, permissions, sync pattern, Flutter foundation), dependency ordering, bounded handoffs, this file | Feature business logic beyond what a shared contract requires |
 | **Feature chat** (one per left-rail item or supporting capability) | Its API, web and Flutter workflow end to end; its feature doc, source mapping and checkpoint | Shared contracts without telling the coordinator; other features' files |
 
+Chats in the GitHub Copilot app (since 2026-12-27), each in its own worktree:
+
+| Chat | Features |
+|---|---|
+| RetailERP Master (coordinator) | This document, cross-feature work |
+| Distributor | `distributors` |
+| Purchases & Products | `purchases`, `products` |
+| Customer & Guarantor | `customers`, `customer-searching` |
+| Bank Statement Parser | the six `bank-*` features |
+| Sales & Installment | `sales`, up to and including creating the EMI schedule |
+| Installment | `installment`: everything collected after the sale |
+| Employees | `employees` |
+| Settings & Users & Roles | `settings`, `authentication-and-access` |
+
+When several chats test at once, each sets its own `TEST_DATABASE_URL` (a local name ending in
+`_test`), because a run empties its database. Customer Searching sync tests can still fail then:
+they wait on open transactions in every database on the server. Rerun that file alone.
+`git stash` is shared by all worktrees, so do not use it.
+
 - Repository files are the only handoff between chats. Chats do not see each other's history,
   so an important decision only "exists" once it is written into a feature doc, ADR or here.
 - Feature IDs and owned sources are in [manifest.json](features/manifest.json); the
@@ -51,6 +70,7 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
 | Flutter Customer Searching | First release implemented and Android-verified: encrypted cache, snapshot + delta + tombstone sync, background updates, online create/edit. Not release-ready (see open items) |
 | Other Flutter modules | Placeholders only ("Coming soon to the mobile app") |
 | Authentication & access | Implemented on API/web/Flutter; tenant `vn` has 19 real staff accounts locally (roles and shops in [authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)). A dedicated chat owns it from 2026-11-15 |
+| 2026-12-27 fixes | Owner account protection, customer sales privacy, payment correction and split payments, and simultaneous supplier payments: fixed and tested together on one branch, not yet merged to `main` |
 | Deployment | Not deployed. Phase 1 done and verified locally ([deployment and release](features/deployment-and-release.md)). Phase 2: `retailerpai.com` active on Cloudflare; Oracle account created but the free server is blocked by Mumbai capacity — paused by the owner at runbook step 3 |
 
 ## Open cross-feature items
@@ -65,6 +85,10 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
   the phone) needs the owner and explicit approval at each step.
 - Customer Searching leftovers: background run timings on Wi-Fi/release builds (compression is
   now handled by the hosted proxy; see its [handoff](mobile/customer-searching-handoff.md)).
+- `/api/v1/sales` still sends `purchaseGstAmount` to users without the cost permission, so the cost price
+  can be worked out ([sales](features/sales.md)).
+- After an installment account is opened, the sale page can offer its own payment button; money
+  entered there is added to the down payment and the EMIs stay unpaid ([installments](features/installment.md)).
 - `movePayment` passes stale arguments to `distributeOverpayment`, so moved excess is not
   redistributed ([installments](features/installment.md)) — needs an owner decision.
 - Default employee roles do not get Customer Searching; mobile audience is not a permission grant.
@@ -171,7 +195,7 @@ Replace `<feature>` with the feature ID from [manifest.json](features/manifest.j
 > with the `star` tenant or the placeholder logins; never copy real supplier, bank or staff data
 > into the repository, docs or chat. For Flutter, reuse apps/mobile-flutter (shell, login, API
 > client, session store); do not scaffold another app.
-> First task: there are no distributor API tests. Propose integration tests for CRUD, duplicate
+> First task (done 2026-11-15, kept for reference): there are no distributor API tests. Propose integration tests for CRUD, duplicate
 > checks/import, multi-tender FIFO payment and advances (including All Shops excess), merge,
 > delete cascade and clearing, and review the doc's "Known gaps" (header shop not limiting bill
 > allocation, clearing covering only the user's shops, tender mode validation, non-atomic
@@ -208,7 +232,11 @@ Dates are when the change landed in a commit (or the edit date for uncommitted w
 
 | Date | Decision |
 |---|---|
-| 2026-11-15 | Distributors gets its own chat; its doc now has role access, purchase prerequisites and supplier code outside the module. No distributor tests exist yet. |
+| 2026-12-27 | Only an Owner can manage Owner accounts or make someone an Owner; the last active Owner cannot be removed; Owner-level permissions can be handed out only by an Owner or someone who holds them. |
+| 2026-12-27 | Customer responses follow the restricted sales view; restricted sales viewers get no installment summaries. Field rules match the route reached, not the typed URL. |
+| 2026-12-27 | A corrected payment leaves the EMI's other payments alone and the difference is owed on that EMI. A split payment is stored as one row per mode. |
+| 2026-12-27 | Anything that changes a supplier's bills or advances locks the supplier first (`lockSuppliers`/`lockBill`). An invoice payment beyond what is owed becomes the shop's advance. |
+| 2026-11-15 | Distributors gets its own chat; its doc now has role access, purchase prerequisites and supplier code outside the module. (Its tests were added later that day.) |
 | 2026-11-15 | Local `vn` test logins (42 seeded users) permanently deleted at the owner's request; `vn` has only the 19 real staff. Feature chats test with tenant `star` (`1234`). `set-dev-password.ts` now only touches seed-default passwords. |
 | 2026-11-15 | Shared auth middleware tightened (auth chat): tenant/platform token kinds refused both ways, switched-off users refused per request and on refresh, inactive roles grant nothing, resets need 8+ chars; API-wide rate limit off locally (hosted keeps `RATE_LIMIT_MAX`). `vn` accountants got the all-shops view. |
 | 2026-11-15 | Authentication and authorization gets its own chat; the auth doc now lists roles and the `vn` account roster (counts only — names/passwords stay outside the repo). |
