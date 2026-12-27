@@ -111,8 +111,8 @@ Searching and Installments (still subject to their permissions and plan) via
 shell receives platform services (`RegisterServices`: encrypted file opener/remover, sync
 setting, background scheduler) from `main.dart`, so widget tests can pass fakes. `mobile_app`
 must be enabled for module navigation. Otherwise API effective permissions are used directly, not
-reimplemented from role names. Server-side checks remain authoritative; the existing
-switch-shop endpoint's legacy role restriction can still return 403.
+reimplemented from role names. Server-side checks remain authoritative; switching
+shops needs `shop.switch` and an active shop the user has.
 
 On start, foreground/resume and explicit refresh, access is revalidated. If the server **cannot
 be reached**, the app continues with the last server-confirmed identity and shows an offline

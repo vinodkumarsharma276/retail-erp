@@ -60,7 +60,7 @@ they wait on open transactions in every database on the server. Rerun that file 
 
 ## Current state
 
-As of 2026-11-14. The [feature index](features/README.md) is authoritative per feature.
+As of 2026-12-27. The [feature index](features/README.md) is authoritative per feature.
 
 | Area | State |
 |---|---|
@@ -70,7 +70,7 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
 | Flutter Customer Searching | First release implemented and Android-verified: encrypted cache, snapshot + delta + tombstone sync, background updates, online create/edit. Not release-ready (see open items) |
 | Other Flutter modules | Placeholders only ("Coming soon to the mobile app") |
 | Authentication & access | Implemented on API/web/Flutter; tenant `vn` has 19 real staff accounts locally (roles and shops in [authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)). A dedicated chat owns it from 2026-11-15 |
-| 2026-12-27 fixes | Owner account protection, customer sales privacy, payment correction and split payments, and simultaneous supplier payments: fixed, tested together and merged to `main` |
+| 2026-12-27 fixes | Round 1 (Owner accounts, customer privacy, payment correction, supplier payments) is in `main`. Round 2 (every fault the feature chats reported, plus expenses and transfers) was combined and tested together the same day. After updating to it, apply its three migrations: run `npx prisma migrate deploy` and `npx prisma generate` in `apps/api`, or sign-in fails |
 | Deployment | Not deployed. Phase 1 done and verified locally ([deployment and release](features/deployment-and-release.md)). Phase 2: `retailerpai.com` active on Cloudflare; Oracle account created but the free server is blocked by Mumbai capacity — paused by the owner at runbook step 3 |
 
 ## Open cross-feature items
@@ -85,12 +85,13 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
   the phone) needs the owner and explicit approval at each step.
 - Customer Searching leftovers: background run timings on Wi-Fi/release builds (compression is
   now handled by the hosted proxy; see its [handoff](mobile/customer-searching-handoff.md)).
-- `/api/v1/sales` still sends `purchaseGstAmount` to users without the cost permission, so the cost price
-  can be worked out ([sales](features/sales.md)).
-- After an installment account is opened, the sale page can offer its own payment button; money
-  entered there is added to the down payment and the EMIs stay unpaid ([installments](features/installment.md)).
-- `movePayment` passes stale arguments to `distributeOverpayment`, so moved excess is not
-  redistributed ([installments](features/installment.md)) — needs an owner decision.
+- **Owner to confirm** (chosen by the coordinator on 2026-12-27): a moved payment's extra goes to the
+  oldest unpaid EMI; a customer who promised a later date leaves Today's Calls until then (ADR-0001
+  amendment pending); the first EMI falls one month after the sale and the last absorbs rounding.
+- **Owner to decide**: how collectors get work (no assigning screen exists, so the built-in Employee
+  role sees no scheduled collections); whether `Small Appliances` stays a family; deleting the empty
+  Information Technology Software category.
+- 89 purchase invoices from the Home Appliances sheet wait in review because 143 lines name no brand.
 - Default employee roles do not get Customer Searching; mobile audience is not a permission grant.
   (Tenant `vn` uses a custom **Collector** role with Customer Searching instead — see
   [settings](features/settings.md); shared defaults unchanged.)
@@ -232,6 +233,12 @@ Dates are when the change landed in a commit (or the edit date for uncommitted w
 
 | Date | Decision |
 |---|---|
+| 2026-12-27 | A record addressed by ID is reachable only from its own shop or All Shops (`requireInView`), and adding one needs a single shop. Customers are the exception: found and opened across shops, edited only by someone who has the customer's shop. |
+| 2026-12-27 | An EMI sale's `pendingAmount` is always 0; its balance is on its EMIs and `completedAt` says whether it is paid. Money for it is recorded only on the installment account. |
+| 2026-12-27 | A sign-in is a session: signing out, a password change or a reset ends its access tokens at once. Current role and permissions decide, never the old role label. A non-Owner can hand out only shops they have. |
+| 2026-12-27 | New permissions are granted to existing roles in a migration as well as `NEW_DEFAULTS`. Employee salary and Aadhaar need `employees.view_private`; Employees no longer depends on `mobile_app`. |
+| 2026-12-27 | "Today" is the date in India (`businessToday()` in the API, `dateInIndia()` on screen). |
+| 2026-12-27 | Merging feature branches needs a typecheck and the full suite even when git reports no conflict: one branch had removed a helper another had begun to use. |
 | 2026-12-27 | Only an Owner can manage Owner accounts or make someone an Owner; the last active Owner cannot be removed; Owner-level permissions can be handed out only by an Owner or someone who holds them. |
 | 2026-12-27 | Customer responses follow the restricted sales view; restricted sales viewers get no installment summaries. Field rules match the route reached, not the typed URL. |
 | 2026-12-27 | A corrected payment leaves the EMI's other payments alone and the difference is owed on that EMI. A split payment is stored as one row per mode. |

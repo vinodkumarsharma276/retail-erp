@@ -58,7 +58,9 @@
         "apps/api/tests/integration/purchases-access.test.ts",
         "apps/api/prisma/seed/merge-duplicate-categories.ts",
         "apps/api/prisma/seed/category-attributes.ts",
-        "apps/api/prisma/seed/check-category-synonyms.ts"
+        "apps/api/prisma/seed/check-category-synonyms.ts",
+        "apps/api/tests/integration/category-duplicates.test.ts",
+        "apps/web/src/hooks/useTablePreferences.ts"
       ]
     },
     {
@@ -135,7 +137,8 @@
         "apps/web/src/pages/transfers",
         "apps/web/src/hooks/useTransfers.ts",
         "apps/api/prisma/seed/backfill-transfer-purchases.ts",
-        "apps/api/prisma/seed/backfill-transfer-sales.ts"
+        "apps/api/prisma/seed/backfill-transfer-sales.ts",
+        "apps/api/tests/integration/shop-view.test.ts"
       ]
     },
     {
@@ -151,7 +154,10 @@
         "apps/web/src/pages/sales",
         "apps/web/src/hooks/useSales.ts",
         "apps/web/src/components/invoice",
-        "docs/ADD_SALE_FORM_REDESIGN.md"
+        "docs/ADD_SALE_FORM_REDESIGN.md",
+        "apps/api/tests/integration/sales.test.ts",
+        "apps/api/tests/unit/emi-schedule.test.ts",
+        "apps/api/tests/helpers/overlapping.ts"
       ]
     },
     {
@@ -192,7 +198,9 @@
         "apps/api/src/modules/customers",
         "apps/api/src/modules/customer-search",
         "apps/web/src/pages/customers",
-        "apps/web/src/hooks/useCustomers.ts"
+        "apps/web/src/hooks/useCustomers.ts",
+        "apps/api/tests/integration/customers-privacy.test.ts",
+        "apps/api/tests/integration/customers.test.ts"
       ]
     },
     {
@@ -220,7 +228,8 @@
         "apps/api/prisma/migrations/20261112202605_customer_search_second_mobiles",
         "apps/api/prisma/migrations/20261113134508_customer_search_purchase_date_order",
         "apps/api/prisma/migrations/20261113135513_customer_search_more_addresses",
-        "docs/mobile/customer-searching-handoff.md"
+        "docs/mobile/customer-searching-handoff.md",
+        "apps/api/tests/unit/merge-edits.test.ts"
       ]
     },
     {
@@ -233,7 +242,8 @@
       "sources": [
         "apps/api/src/modules/expenses",
         "apps/web/src/pages/expenses",
-        "apps/web/src/hooks/useExpenses.ts"
+        "apps/web/src/hooks/useExpenses.ts",
+        "apps/api/tests/integration/shop-view.test.ts"
       ]
     },
     {
@@ -358,7 +368,9 @@
         "apps/web/src/hooks/useUsers.ts",
         "apps/web/src/hooks/useRoles.ts",
         "apps/web/src/hooks/useShops.ts",
-        "apps/api/tests/integration/category-move.test.ts"
+        "apps/api/tests/integration/category-move.test.ts",
+        "apps/api/tests/integration/owner-protection.test.ts",
+        "apps/web/src/lib/api-error.ts"
       ]
     },
     {
@@ -383,7 +395,12 @@
         "apps/mobile-flutter/lib/features/auth",
         "apps/mobile-flutter/test",
         "apps/mobile-flutter/pubspec.yaml",
-        "apps/mobile-flutter/pubspec.lock"
+        "apps/mobile-flutter/pubspec.lock",
+        "apps/api/prisma/seed/roles-permissions.seed.ts",
+        "apps/api/src/types/express.d.ts",
+        "apps/api/tests/helpers/api.ts",
+        "apps/api/tests/integration/owner-protection.test.ts",
+        "apps/api/tests/unit/access-rules.test.ts"
       ]
     },
     {
@@ -409,7 +426,8 @@
         "apps/web/src/PlatformApp.tsx",
         "apps/web/src/pages/platform",
         "apps/web/src/hooks/usePlatform.ts",
-        "apps/web/src/stores/platform-auth-store.ts"
+        "apps/web/src/stores/platform-auth-store.ts",
+        "apps/api/tests/integration/platform-onboarding.test.ts"
       ]
     },
     {
@@ -453,7 +471,8 @@
         "apps/mobile-flutter/pubspec.yaml",
         "apps/mobile-flutter/lib/core/api_config.dart",
         "docker-compose.yml",
-        "docs/DEPLOYMENT_PLAN.md"
+        "docs/DEPLOYMENT_PLAN.md",
+        "apps/web/src/pages/marketing/MarketingPage.tsx"
       ]
     }
   ]
