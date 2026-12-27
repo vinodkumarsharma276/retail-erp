@@ -49,10 +49,14 @@ export interface Completeness {
   fromImport: boolean;
 }
 
+/** The API leaves a field out when this person may not see it: not missing, just not theirs to know. */
+const isShown = (distributor: Distributor, field: keyof Distributor) => distributor[field] !== undefined;
+
 const isBlank = (value: unknown) => value == null || String(value).trim() === '';
 
 export function distributorCompleteness(distributor: Distributor): Completeness {
-  const missing = CHECKS.filter((check) => isBlank(distributor[check.field]));
+  const checks = CHECKS.filter((check) => isShown(distributor, check.field));
+  const missing = checks.filter((check) => isBlank(distributor[check.field]));
   const groups: CompletenessGroup[] = ['Contact', 'Address', 'Tax', 'Bank'];
 
   return {
@@ -61,7 +65,7 @@ export function distributorCompleteness(distributor: Distributor): Completeness 
     byGroup: groups
       .map((group) => ({ group, fields: missing.filter((detail) => detail.group === group) }))
       .filter((entry) => entry.fields.length > 0),
-    percent: Math.round(((CHECKS.length - missing.length) / CHECKS.length) * 100),
+    percent: checks.length ? Math.round(((checks.length - missing.length) / checks.length) * 100) : 100,
     isComplete: missing.length === 0,
     fromImport:
       (distributor.dynamicAttributes as Record<string, unknown> | undefined)?.importedFrom === 'excel',

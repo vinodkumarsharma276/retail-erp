@@ -42,6 +42,7 @@ export function DeleteDistributorsDialog({
   const cascade = withHistory.length > 0;
   const invoices = withHistory.reduce((n, d) => n + d.purchases, 0);
   const units = withHistory.reduce((n, d) => n + d.products, 0);
+  const bankRows = (impact ?? []).reduce((n, d) => n + d.bankRows, 0);
   const canConfirm = !cascade || typed.trim().toUpperCase() === CONFIRM_WORD;
 
   return (
@@ -65,7 +66,9 @@ export function DeleteDistributorsDialog({
                 {(impact?.length ?? 0) === 1 ? '' : 's'}?
               </h2>
               <p className="mt-0.5 text-sm text-muted-foreground">
-                {cascade
+                {impact === null
+                  ? 'Checking what is attached first.'
+                  : cascade
                   ? 'Their invoices and the stock those brought in go too.'
                   : 'Nothing was ever bought from these, so only the records go.'}
               </p>
@@ -92,13 +95,31 @@ export function DeleteDistributorsDialog({
                   >
                     <span className="font-medium">{d.companyName}</span>
                     <span className="text-xs text-muted-foreground">
-                      {d.purchases === 0 && d.products === 0
-                        ? 'nothing attached'
-                        : `${d.purchases} invoice${d.purchases === 1 ? '' : 's'} · ${d.products} unit${d.products === 1 ? '' : 's'}`}
+                      {[
+                        d.purchases > 0 || d.products > 0
+                          ? `${d.purchases} invoice${d.purchases === 1 ? '' : 's'} · ${d.products} unit${d.products === 1 ? '' : 's'}`
+                          : null,
+                        d.bankRows > 0 ? `${d.bankRows} bank entr${d.bankRows === 1 ? 'y' : 'ies'}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'nothing attached'}
                     </span>
                   </li>
                 ))}
               </ul>
+
+              {bankRows > 0 && (
+                <div className="mt-4 rounded-lg border border-warning/40 bg-warning/5 px-4 py-3 text-sm">
+                  <p className="font-medium">
+                    {bankRows} bank statement entr{bankRows === 1 ? 'y' : 'ies'} will no longer say who
+                    was paid.
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    The entries stay in Bank Statements, without a supplier. To keep them linked,
+                    merge into the right supplier instead.
+                  </p>
+                </div>
+              )}
 
               {cascade && (
                 <div className="mt-4 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">

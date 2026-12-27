@@ -75,7 +75,11 @@ export function useDistributorDetailQuery(id: string | undefined) {
   return useQuery({
     queryKey: keys.distributorDetail(id ?? ''),
     queryFn: async () => {
-      const { data } = await apiClient.get<ApiResponse<Distributor & { categories?: Array<{ id: string; name: string }> }>>(
+      const { data } = await apiClient.get<ApiResponse<Distributor & {
+        categories?: Array<{ id: string; name: string }>;
+        /** What a payment made now would find owed: the header shop's open bills, or every shop's. */
+        openBills?: { count: number; due: number };
+      }>>(
         `/distributors/${id}`,
       );
       return data.data!;
@@ -254,6 +258,7 @@ export function useDeleteDistributorsMutation() {
       queryClient.invalidateQueries({ queryKey: ['distributors'] });
       queryClient.invalidateQueries({ queryKey: ['purchases'] });
       queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['bank-transactions'] });
     },
   });
 }
@@ -398,6 +403,8 @@ export interface DistributorDeletionImpact {
   companyName: string;
   purchases: number;
   products: number;
+  /** Bank entries naming it: they stay, but no longer say who was paid. */
+  bankRows: number;
 }
 
 /**
@@ -480,9 +487,9 @@ export interface LumpsumPaymentResult {
   totalDistributed: number;
   invoicesPaidFull: number;
   invoicesPaidPartial: number;
-  /** Kept as an advance for the header shop, used up by the supplier's next bills there. */
+  /** Kept as an advance for the header shop (the supplier's own in "All Shops"), used up by its next bills there. */
   advanceAmount: number;
-  /** Neither used on a bill nor kept (only when "All Shops" is selected). */
+  /** Neither used on a bill nor kept: always 0 from the supplier page. */
   remainingAmount: number;
 }
 
