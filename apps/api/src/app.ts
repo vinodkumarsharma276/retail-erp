@@ -173,7 +173,7 @@ export async function buildApp() {
   await registerGated(app, bankStatementRoutes, '/api/v1/bank-statements', FeatureKey.BANK_RECONCILIATION);
   await registerGated(app, dashboardRoutes, '/api/v1/dashboard', FeatureKey.DASHBOARD_ANALYTICS);
   await registerGated(app, formRoutes, '/api/v1/forms', FeatureKey.DYNAMIC_FORMS, { writesOnly: true });
-  await registerGated(app, employeeRoutes, '/api/v1/employees', FeatureKey.MOBILE_APP);
+  await app.register(employeeRoutes, { prefix: '/api/v1/employees' });
   await app.register(notificationRoutes, { prefix: '/api/v1/notifications' });
   await registerGated(app, rolesRoutes, '/api/v1/roles', FeatureKey.CUSTOM_ROLES, { writesOnly: true });
   await registerGated(app, ocrRoutes, '/api/v1/ocr', FeatureKey.OCR_INVOICE_PARSING);

@@ -2,6 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { employeesService } from './employees.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 
 export const employeesController = {
   async list(
@@ -10,26 +11,34 @@ export const employeesController = {
         page?: string;
         pageSize?: string;
         search?: string;
+        status?: string;
       };
     }>,
     reply: FastifyReply,
   ) {
     try {
       const { page, pageSize, skip, take } = parsePagination(request.query);
-      const { search } = request.query;
-      const shopId = request.shopFilter!.shopId;
+      const { search, status } = request.query;
 
-      const { employees, totalItems } = await employeesService.list(shopId, {
-        page,
-        pageSize,
+      const { employees, totalItems } = await employeesService.list(shopsInView(request.shopFilter!), {
         skip,
         take,
         search,
+        status: status === 'inactive' || status === 'all' ? status : 'active',
       });
 
       return sendPaginated(reply, employees, { page, pageSize, totalItems });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch employees';
+      return sendError(reply, message, 500);
+    }
+  },
+
+  async availableUsers(_request: FastifyRequest, reply: FastifyReply) {
+    try {
+      return sendSuccess(reply, await employeesService.availableUsers());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to fetch users';
       return sendError(reply, message, 500);
     }
   },
@@ -65,6 +74,7 @@ export const employeesController = {
     reply: FastifyReply,
   ) {
     try {
+      if (request.shopFilter!.allShops) return sendError(reply, 'Switch to a single shop to add an employee', 400);
       const shopId = request.shopFilter!.shopId;
       const employee = await employeesService.create(shopId, request.body);
       return sendSuccess(reply, employee, 201);

@@ -81,4 +81,13 @@ describe('P. Permission rules', () => {
   it('P11 sale sections showing real terms need the real sale', () => {
     expect(prerequisitesFor('sales.section.self_finance')).toEqual(expect.arrayContaining(['sales.detail', 'sales.view_real']));
   });
+
+  it('P12 a plan without the mobile app keeps employee profiles and loses only field collection', () => {
+    const admin = SYSTEM_ROLES.find((r) => r.code === 'admin')!.permissions;
+    const eff = effectivePermissions(admin, allBut(FeatureKey.MOBILE_APP));
+    expect(admin.filter((k) => !eff.has(k)).sort()).toEqual([
+      'employees.assign_collection_route', 'employees.view_collection_history', 'employees.view_location',
+    ]);
+    expect(eff.has('nav.employees') && eff.has('employees.view_private')).toBe(true);
+  });
 });

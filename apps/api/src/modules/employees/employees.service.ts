@@ -1,17 +1,23 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 
+/** The digits to look for when the search is a phone number (or part of one), else null. */
+function phoneDigits(search: string): string | null {
+  if (!/^[\d\s+()-]+$/.test(search)) return null;
+  const digits = search.replace(/\D/g, '');
+  return digits.length >= 3 ? digits.slice(-10) : null;
+}
+
 export const employeesService = {
-  async list(shopId: string, filters: {
+  async list(shopIds: string[], filters: {
     skip: number;
     take: number;
-    page: number;
-    pageSize: number;
     search?: string;
+    status: 'active' | 'inactive' | 'all';
   }) {
     const where: Prisma.EmployeeWhereInput = {
-      shopId,
-      isActive: true,
+      shopId: { in: shopIds },
+      ...(filters.status === 'all' ? {} : { isActive: filters.status === 'active' }),
     };
 
     if (filters.search) {
@@ -20,6 +26,8 @@ export const employeesService = {
         { user: { fullName: { contains: filters.search, mode: 'insensitive' } } },
         { user: { username: { contains: filters.search, mode: 'insensitive' } } },
       ];
+      const digits = phoneDigits(filters.search);
+      if (digits) where.OR.push({ user: { phone: { contains: digits } } });
     }
 
     const [employees, totalItems] = await Promise.all([
@@ -36,6 +44,9 @@ export const employeesService = {
               isActive: true,
             },
           },
+          shop: {
+            select: { id: true, name: true, code: true },
+          },
         },
         orderBy: { createdAt: 'desc' },
         skip: filters.skip,
@@ -45,6 +56,20 @@ export const employeesService = {
     ]);
 
     return { employees, totalItems };
+  },
+
+  /** How many of `id` are in these shops: 0 or 1. */
+  countInShops(id: string, shopIds: string[]) {
+    return prisma.employee.count({ where: { id, shopId: { in: shopIds } } });
+  },
+
+  /** Active logins that can still be given a profile. */
+  availableUsers() {
+    return prisma.user.findMany({
+      where: { isActive: true, employee: { is: null } },
+      select: { id: true, username: true, fullName: true, role: true },
+      orderBy: { fullName: 'asc' },
+    });
   },
 
   async getById(id: string) {

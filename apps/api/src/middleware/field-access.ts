@@ -35,6 +35,7 @@ const RULES: FieldRule[] = [
   { prefix: '/api/v1/sales', permission: 'sales.section.profit', fields: ['profit', 'profitAmount', 'profitPct', 'margin'] },
   { prefix: '/api/v1/installments', permission: 'installments.view_interest_rate', fields: ['interestRate', 'effectiveRate'] },
   { prefix: '/api/v1/transfers', permission: 'transfers.view_transfer_price', fields: ['transferPrice'] },
+  { prefix: '/api/v1/employees', permission: 'employees.view_private', fields: ['salary', 'aadhaarNumber'] },
   { prefix: '/api/v1/shops', permission: 'shops.view_bank_details', fields: ['bankName', 'bankAccountNumber', 'bankIfsc', 'bankBranch'] },
 ];
 

@@ -208,6 +208,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ['employees.create', 'Create employee'],
     ['employees.edit', 'Edit employee'],
     ['employees.deactivate', 'Deactivate employee'],
+    ['employees.view_private', 'See and edit employee salary and Aadhaar'],
     ['employees.view_collection_history', 'See employee collection history'],
     ['employees.assign_collection_route', 'Assign collection route'],
     ['employees.view_location', 'See employee location'],
