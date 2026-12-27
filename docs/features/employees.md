@@ -155,8 +155,8 @@ location capture and background sync remain open; catalog permissions are not de
 - [Shared permissions](../../packages/shared-types/src/permissions.ts) contain assignment,
   history and location keys, but those names alone establish no endpoint or workflow. Only these
   three still depend on the `mobile_app` plan switch.
-- [Permission catalog sync](../../apps/api/prisma/seed/sync-permission-catalog.ts) must run once on
-  each existing database, or nobody (owners included) sees salary and Aadhaar.
+- A migration grants `employees.view_private` to existing Owner and Admin roles; other roles need it
+  given in Settings to see salary and Aadhaar.
 - All-role Flutter planning must not perpetuate role-name authorization assumptions or falsely
   promise every collection endpoint enforces assignment ownership.
 

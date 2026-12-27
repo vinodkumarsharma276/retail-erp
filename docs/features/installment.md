@@ -155,8 +155,8 @@ permissions; a field collector with no sales-view access can retain authorized c
 - Read lists pass selected-shop or accessible `shopIds` through the sale relation.
 - **Scheduled today/date/range** show an Employee only the accounts assigned to them
   (`limitedToOwnCollections`). The role is read from the database on each request, not from the
-  login token. A built-in role decides by itself; someone on a custom role keeps the label they had
-  before it, so moving there never shows them more. Other callers may request `employeeId`.
+  login token. Only the built-in Employee role is limited; people on a custom role, such as
+  `vn`'s Collector, see the whole shop. Other callers may request `employeeId`.
   Call-list, overdue, paid-range, search and opening an account by ID are not assignment-filtered.
 - **By ID:** every route naming an account, EMI, payment, penalty charge or promise returns 404
   outside the shop in view ([installments.access.ts](../../apps/api/src/modules/installments/installments.access.ts),
@@ -355,8 +355,7 @@ Confirmed source discrepancies needing coordinated decisions/fixes:
 - Modify is offered only on a paid EMI. Undo, Move and Modify do not re-judge promises already marked
   kept.
 - Move and Modify suggest overdue interest from the loan's monthly rate, not the flat ₹/day penalty.
-- Someone moved from Employee to a custom role keeps seeing only their own scheduled collections.
-  There is no screen for assigning collectors, so an Employee without assignments sees none.
+- There is no screen for assigning collectors, so an Employee without assignments sees none.
 - Permission-based field redaction is incomplete. UI penalty permission gating is stricter than the
   payment flag's API guard.
 - "Today" is the UTC date: between midnight and 5:30 am in India the lists still show yesterday.

@@ -128,7 +128,8 @@ npm run docs:test                             # context-checker regression tests
   responses unless the caller has permission.
 - New permission keys go in `packages/shared-types/src/permissions.ts`; to grant them to existing
   tenants' roles, add them to `NEW_DEFAULTS` in `apps/api/prisma/seed/sync-permission-catalog.ts`
-  (run it with `npx tsx prisma/seed/sync-permission-catalog.ts` in `apps/api`). `ROLE_ADMIN_PERMISSIONS`
+  and grant them in a migration too, so updating needs no extra step (see
+  `20261227160200_employee_private_permission`). `ROLE_ADMIN_PERMISSIONS`
   is "everything except …", so an owner-only key must be excluded there explicitly.
 - The API caches each user's effective permissions in memory for 60 s (`CACHE_TTL_MS`). Changes
   made through the app clear it at once; changes made by a script take up to a minute to show.

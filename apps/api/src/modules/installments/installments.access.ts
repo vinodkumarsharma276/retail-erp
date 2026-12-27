@@ -43,13 +43,13 @@ export async function bodyAccountInView(request: FastifyRequest, reply: FastifyR
 /**
  * Whether a person's scheduled collections are only the accounts assigned to
  * them. Read from the database, not the login token, so a new role counts at
- * once. A built-in role decides by itself; someone on a custom role keeps the
- * label they had before it, so moving there never shows them more.
+ * once. Only the built-in Employee role is limited; the old `role` label counts
+ * only for someone never given a role.
  */
 export async function limitedToOwnCollections(userId: string): Promise<boolean> {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
-    select: { role: true, customRole: { select: { code: true, isSystem: true } } },
+    select: { role: true, customRole: { select: { code: true } } },
   });
-  return (user.customRole?.isSystem ? user.customRole.code : user.role) === 'employee';
+  return (user.customRole?.code ?? user.role) === 'employee';
 }

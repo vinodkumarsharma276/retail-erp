@@ -238,8 +238,8 @@ describe('R. Whose scheduled collections a person sees', () => {
     expect(await seen(collector)).toEqual([1, 1, 1]);
     // No longer an Employee, still signed in with the old label.
     expect(await seen(await person('was-employee', 'others', staffRole, 'employee'))).toEqual([1, 1, 1]);
-    // A custom role keeps the label it had, so nobody gains access.
-    expect(await seen(await person('custom-field', 'employee', customRole, 'employee'))).toEqual([0, 0, 0]);
+    // The role held now decides, not a label left from an earlier one.
+    expect(await seen(await person('custom-field', 'employee', customRole, 'employee'))).toEqual([1, 1, 1]);
     expect(await seen(await person('custom-staff', 'others', customRole, 'others'))).toEqual([1, 1, 1]);
   });
 
