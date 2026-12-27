@@ -4,6 +4,7 @@ import { prisma } from '../../config/database.js';
 import {
   applyInterest,
   buildPaymentPreview,
+  correctPayment,
   recordPayment as recordPatternBPayment,
   revertPayment as revertPatternBPayment,
   rollbackInterest,
@@ -281,6 +282,8 @@ export const installmentsController = {
         amount?: number;
         amountPaid?: number;
         paymentMode?: string;
+        /** One payment in several modes; must add up to the amount. */
+        paymentBreakdown?: Array<{ mode: PaymentMode; amount: number }>;
         explicitInstallmentId?: string;
         paymentDate?: string;
         newDate?: string;
@@ -316,6 +319,7 @@ export const installmentsController = {
         installmentId: request.params.installmentId,
         amount,
         paymentMode: request.body.paymentMode as PaymentMode,
+        paymentBreakdown: request.body.paymentBreakdown,
         paymentDate: request.body.paymentDate ? new Date(request.body.paymentDate) : undefined,
         explicitInstallmentId: request.body.explicitInstallmentId,
         referenceNumber: request.body.referenceNumber,
@@ -347,6 +351,7 @@ export const installmentsController = {
         message === 'Installment has been rescheduled. Pay the rescheduled installment instead.' ||
         message.startsWith('Amount') ||
         message.startsWith('Partial amount') ||
+        message.startsWith('The payment modes add up') ||
         message.startsWith('Early-payment deduction') ||
         message.startsWith('The early-payment deduction') ||
         message === 'Schedule is already fully paid' ||
@@ -718,13 +723,10 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const result = await installmentsService.correctPayment(
-        request.params.paymentId,
-        request.body.correctAmount,
-        request.body.reason,
-        request.currentUser?.userId ?? '',
-        { applyInterest: request.body.applyInterest },
-      );
+      const result = await correctPayment(prisma, request.params.paymentId, request.body, {
+        tenantId: request.tenant!.id,
+        actorUserId: request.currentUser?.userId ?? '',
+      });
       return sendSuccess(reply, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to correct payment';

@@ -63,6 +63,7 @@ export function InstallmentDetailPage() {
   const [revertTarget, setRevertTarget] = useState<{
     paymentId: string;
     amount: number;
+    paymentMode: string;
     installmentLabel: string;
     installmentId: string;
     installmentNumber: number | null;
@@ -98,7 +99,10 @@ export function InstallmentDetailPage() {
     installmentId: string;
     installmentLabel: string;
     recordedAmount: number;
+    /** Every payment on this EMI, newest first, so the wrong one can be picked. */
+    payments: Array<{ id: string; amount: number; label: string }>;
     amountDue: number;
+    amountPaid: number;
     /** Installment due date in YYYY-MM-DD — used for interest suggestion. */
     dueDate: string | null;
   } | null>(null);
@@ -205,7 +209,7 @@ export function InstallmentDetailPage() {
 
   const { schedule, installments, sale, customer, product } = data;
 
-  // Compute distribution preview for Undo / Modify dialogs.
+  // Compute distribution preview for the Undo dialog.
   // Returns how the given amount will be spread across upcoming installments
   // (or that a new installment will be created).
   const computeDistributionPreview = (amount: number, excludeId: string) => {
@@ -460,10 +464,8 @@ export function InstallmentDetailPage() {
                 const statusActionable = actionableStatuses.includes(inst.status);
                 const isAbsorbed = statusActionable && remNum <= 0;
                 const canPay = canCollect && statusActionable && (remNum > 0 || manuallyEnabled.has(inst.id));
-                const lastPayment =
-                  inst.payments?.length > 0
-                    ? inst.payments[inst.payments.length - 1]
-                    : null;
+                // Payments come newest first.
+                const lastPayment = inst.payments?.[0] ?? null;
                 const activePromises = promisesByInstallmentId.get(inst.id) ?? [];
 
                 return (
@@ -523,10 +525,8 @@ export function InstallmentDetailPage() {
                         ? formatDateIN(lastPayment.paymentDate)
                         : '--'}
                     </td>
-                    <td className="px-3 py-2.5 capitalize text-muted-foreground">
-                      {lastPayment
-                        ? lastPayment.paymentMode.replace(/_/g, ' ')
-                        : '--'}
+                    <td className="px-3 py-2.5 text-muted-foreground">
+                      {lastPayment ? <PaymentModes payments={inst.payments} /> : '--'}
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-1.5">
@@ -621,6 +621,7 @@ export function InstallmentDetailPage() {
                               setRevertTarget({
                                 paymentId: lastPayment.id,
                                 amount: Number(lastPayment.amount),
+                                paymentMode: lastPayment.paymentMode,
                                 installmentLabel: formatInstallmentLabel(inst),
                                 installmentId: inst.id,
                                 installmentNumber: inst.installmentNumber ?? null,
@@ -661,7 +662,13 @@ export function InstallmentDetailPage() {
                                 installmentId: inst.id,
                                 installmentLabel: formatInstallmentLabel(inst),
                                 recordedAmount: Number(lastPayment.amount),
+                                payments: inst.payments.map((p) => ({
+                                  id: p.id,
+                                  amount: Number(p.amount),
+                                  label: `${formatINR(p.amount)} · ${paymentModeLabel(p.paymentMode)} · ${formatDateIN(p.paymentDate)}`,
+                                })),
                                 amountDue: Number(inst.amountDue),
+                                amountPaid: Number(inst.amountPaid),
                                 dueDate: inst.dueDate
                                   ? typeof inst.dueDate === 'string'
                                     ? inst.dueDate.split('T')[0]
@@ -1212,7 +1219,9 @@ export function InstallmentDetailPage() {
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-muted-foreground">Payment recorded</dt>
-                      <dd className="font-medium">{formatINR(revertTarget.amount)}</dd>
+                      <dd className="font-medium">
+                        {formatINR(revertTarget.amount)} · {paymentModeLabel(revertTarget.paymentMode)}
+                      </dd>
                     </div>
                     {revertTarget.dueDate && (
                       <div className="flex justify-between">
@@ -1276,10 +1285,9 @@ export function InstallmentDetailPage() {
         }
 
         const interestAmt = modifyApplyInterest ? Number(modifyInterestAmount) || 0 : 0;
-        const totalToDistribute = shortfall + interestAmt;
-        const preview = hasValidCorrect
-          ? computeDistributionPreview(totalToDistribute, modifyTarget.installmentId)
-          : null;
+        // The EMI's other payments stay; the difference is owed on this EMI again.
+        const paidAfter = modifyTarget.amountPaid - shortfall;
+        const owedAfter = Math.max(0, modifyTarget.amountDue - paidAfter) + interestAmt;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -1303,6 +1311,31 @@ export function InstallmentDetailPage() {
                   <span className="font-semibold text-foreground">{formatINR(modifyTarget.recordedAmount)}</span>
                 </div>
               </div>
+
+              {modifyTarget.payments.length > 1 && (
+                <div className="mb-4">
+                  <label htmlFor="modify-payment" className="block text-sm font-medium mb-1.5">
+                    Which payment is wrong?
+                  </label>
+                  <select
+                    id="modify-payment"
+                    value={modifyTarget.paymentId}
+                    onChange={(e) => {
+                      const picked = modifyTarget.payments.find((p) => p.id === e.target.value);
+                      if (!picked) return;
+                      setModifyTarget({ ...modifyTarget, paymentId: picked.id, recordedAmount: picked.amount });
+                      setModifyCorrectAmount('');
+                      setModifyApplyInterest(false);
+                      setModifyInterestAmount('');
+                    }}
+                    className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  >
+                    {modifyTarget.payments.map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Correct amount input */}
               <div className="mb-4">
@@ -1334,37 +1367,18 @@ export function InstallmentDetailPage() {
                 )}
               </div>
 
-              {/* Distribution preview */}
-              {hasValidCorrect && (() => {
-                const isPartial = Number(modifyCorrectAmount) < modifyTarget.amountDue;
-                if (isPartial) {
-                  const interestAmt2 = modifyApplyInterest ? Number(modifyInterestAmount) || 0 : 0;
-                  const newAmountDue = modifyTarget.amountDue + interestAmt2;
-                  const newRemaining = newAmountDue - Number(modifyCorrectAmount);
-                  return (
-                    <div className="mb-4 flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
-                      <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
-                      <div>
-                        <span className="font-medium">Shortfall stays here:</span>{' '}
-                        {formatINR(newRemaining)} will remain on installment {modifyTarget.installmentLabel} (status → Partially Paid).
-                      </div>
-                    </div>
-                  );
-                }
-                if (!preview) return null;
-                return (
-                  <div className="mb-4 flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
-                    <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
-                    <div>
-                      <span className="font-medium">Distribution:</span>{' '}
-                      {formatINR(totalToDistribute)} will be{' '}
-                      {preview.createNew
-                        ? 'placed in a new installment (due today) — no upcoming installments remain.'
-                        : `split across ${preview.count} upcoming installment${preview.count !== 1 ? 's' : ''} (+${formatINR(preview.perRow)} each).`}
-                    </div>
+              {/* What the EMI will look like */}
+              {hasValidCorrect && (
+                <div className="mb-4 flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/30 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300">
+                  <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
+                  <div>
+                    <span className="font-medium">After correction:</span>{' '}
+                    {formatINR(paidAfter)} paid and {formatINR(owedAfter)} still owed on installment{' '}
+                    {modifyTarget.installmentLabel}. Other payments are not changed. If paying this EMI early earned a
+                    deduction, it is taken back while anything is still owed.
                   </div>
-                );
-              })()}
+                </div>
+              )}
 
               {/* Optional interest on shortfall */}
               {hasValidCorrect && suggestedInterestOnShortfall > 0 && (
@@ -1389,7 +1403,7 @@ export function InstallmentDetailPage() {
                       }}
                       className="mt-0.5 rounded border-amber-300"
                     />
-                    <span>Include interest in the distributed amount</span>
+                    <span>Add this interest to the EMI</span>
                   </label>
                   {modifyApplyInterest && (
                     <div className="space-y-1.5 pl-6">
@@ -1817,6 +1831,25 @@ function InfoRow({ label, value }: { label: string; value: string }) {
       <dt className="text-sm font-medium text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 text-sm">{value}</dd>
     </div>
+  );
+}
+
+const paymentModeLabel = (mode: string) =>
+  mode === 'upi' ? 'UPI' : mode.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
+/** How an EMI was paid: one mode by name, several with what came in each. */
+function PaymentModes({ payments }: { payments: Array<{ paymentMode: string; amount: number }> }) {
+  const totals = new Map<string, number>();
+  for (const p of payments) totals.set(p.paymentMode, (totals.get(p.paymentMode) ?? 0) + Number(p.amount));
+  if (totals.size === 1) return <>{paymentModeLabel(payments[0].paymentMode)}</>;
+  return (
+    <>
+      {[...totals].map(([mode, amount]) => (
+        <div key={mode} className="whitespace-nowrap">
+          {paymentModeLabel(mode)} {formatINR(amount)}
+        </div>
+      ))}
+    </>
   );
 }
 

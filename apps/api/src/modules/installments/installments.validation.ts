@@ -16,6 +16,16 @@ export const recordPaymentSchema = z.object({
   amount: z.number().positive('Amount must be positive').optional(),
   amountPaid: z.number().positive('Amount must be positive').optional(),
   paymentMode: z.enum(['cash', 'credit_card', 'debit_card', 'upi', 'bank_transfer', 'cheque']),
+  /** One payment in several modes. The engine checks they add up to the amount. */
+  paymentBreakdown: z
+    .array(
+      z.object({
+        mode: z.enum(['cash', 'credit_card', 'debit_card', 'upi', 'bank_transfer', 'cheque']),
+        amount: z.number().min(0.01, 'Each payment mode needs an amount'),
+      }),
+    )
+    .max(3, 'A payment can be split into at most 3 modes')
+    .optional(),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format').optional(),
   newDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format').optional(),
   explicitInstallmentId: z.string().uuid().optional(),
@@ -105,15 +115,15 @@ export const rollbackInterestSchema = z.object({
 /**
  * Body for `POST /installments/payments/:paymentId/correct`.
  * Corrects a payment that was recorded with the wrong amount (usually higher
- * than what the customer actually paid). The shortfall is distributed equally
- * across upcoming installments; a new installment is created if none remain.
+ * than what the customer actually paid). The difference is owed again on the
+ * same EMI; its other payments are not touched.
  */
 export const correctPaymentSchema = z.object({
   /** The amount the customer actually paid (must be > 0 and < recorded amount). */
   correctAmount: z.number().positive('Correct amount must be positive'),
   /** Human-readable reason for the correction. */
   reason: z.string().min(1, 'Reason is required'),
-  /** Optional overdue interest on the shortfall to distribute alongside the correction. */
+  /** Optional overdue interest on the shortfall, added to the same EMI. */
   applyInterest: z
     .object({
       amount: z.number().positive('Interest amount must be positive'),

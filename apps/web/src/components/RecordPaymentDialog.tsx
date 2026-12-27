@@ -87,17 +87,9 @@ function daysBetweenIso(fromIso: string, toIso: string): number {
   return Math.round((b - a) / 86_400_000);
 }
 
-/** Last split takes the residue so the parts always sum to the total exactly. */
-function buildBreakdown(
-  splits: Split[],
-  total: number,
-): Array<{ mode: string; amount: number }> | undefined {
+function buildBreakdown(splits: Split[]): Array<{ mode: string; amount: number }> | undefined {
   if (splits.length <= 1) return undefined;
-  const others = splits.slice(0, -1).reduce((acc, x) => acc + (Number(x.amount) || 0), 0);
-  return splits.map((s, i) => ({
-    mode: s.mode,
-    amount: i === splits.length - 1 ? round2(total - others) : Number(s.amount),
-  }));
+  return splits.map((s) => ({ mode: s.mode, amount: Number(s.amount) }));
 }
 
 interface Row {
@@ -269,13 +261,13 @@ export function RecordPaymentDialog({
 
   const splitsValid =
     splits.length === 1 ||
-    (splits.every((s) => Number(s.amount) > 0) && Math.abs(sumSplits(splits) - amountNum) <= 0.5);
+    (splits.every((s) => Number(s.amount) > 0) && Math.abs(sumSplits(splits) - amountNum) < 0.005);
   const promiseValid = !promiseDate || (promiseDate >= today && covered.length > 0);
   const isValid =
     !!preview && !!paymentDate && amountNum > 0 && splitsValid && promiseValid && !deductionNeedsFull;
 
   const handleSubmit = () => {
-    const breakdown = buildBreakdown(splits, amountNum);
+    const breakdown = buildBreakdown(splits);
     mutation.mutate(
       {
         installmentId,
@@ -893,14 +885,14 @@ function PaymentSplitsEditor({
         <span
           className={cn(
             'text-xs',
-            Math.abs(remaining) <= 0.5
+            Math.abs(remaining) < 0.005
               ? 'text-emerald-700 dark:text-emerald-400'
               : remaining > 0
                 ? 'text-muted-foreground'
                 : 'text-destructive',
           )}
         >
-          {Math.abs(remaining) <= 0.5
+          {Math.abs(remaining) < 0.005
             ? '✓ Splits match total'
             : remaining > 0
               ? `Remaining ${formatINR(remaining)}`
