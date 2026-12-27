@@ -72,8 +72,13 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
   list may refresh stored EMI statuses but never changes the sale.
 - **One change at a time per account:** each change locks the schedule row first and reads after
   that, so two payments sent together are both counted.
+- **Today** is the shops' calendar day, whatever timezone the server or PC uses:
+  [businessToday](../../apps/api/src/utils/business-date.ts) (`SCHEDULER_TZ`, default Asia/Kolkata) for
+  lists, statuses, default payment/settlement dates, penalty days, promise checks, the nightly
+  promise job and roll-log dates. The screens use `dateInIndia` from shared-utils, which that helper
+  is built on. Dates are stored and compared as UTC midnight of that day.
 - [Status derivation](../../apps/api/src/modules/installments/installments.derivations.ts) uses
-  UTC date-only days: nonpositive remaining → paid; otherwise any paid amount → partially paid;
+  date-only days: nonpositive remaining → paid; otherwise any paid amount → partially paid;
   otherwise past/today/future → overdue/due_today/upcoming. Thus partially paid can also be late;
   status alone is not a days-past-due calculation. Stored statuses are not universally refreshed
   by a daily rollover job.
@@ -168,9 +173,9 @@ permissions; a field collector with no sales-view access can retain authorized c
   on the installment prefix without `.view_interest_rate`. It does not generally strip all finance
   amounts or guarantor contacts there, nor does the customer phone-prefix rule apply to this prefix.
   UI/contact permission names are not evidence of full server field filtering.
-- Payment flag `applyPenalty` is accepted on the record-payment permission path; the engine does
-  not additionally require `.interest.apply` for that flag even though the web hides its penalty
-  control without that permission. Distinguish standalone action guards from payment options.
+- A payment (`applyPenalty`, `applyInterest`), move (`applyInterestOnTarget`) or correction
+  (`applyInterest`) that carries a charge also needs `.interest.apply`; without it the whole request
+  is refused (403). The screens hide those options from people who lack it.
 
 ## User workflows
 
@@ -312,20 +317,23 @@ background sync and device PII retention are open decisions; none is implied by 
   [call-list/preview](../../apps/api/tests/integration/call-list.test.ts),
   [recording/undoing payments](../../apps/api/tests/integration/payments.test.ts),
   [corrections and split modes over HTTP](../../apps/api/tests/integration/installment-corrections.test.ts),
-  [move, undo, settlement, sale status and access over HTTP](../../apps/api/tests/integration/installment-accounts.test.ts).
+  [move, undo, settlement, sale status and access over HTTP](../../apps/api/tests/integration/installment-accounts.test.ts),
+  [late-night dates and penalty permission](../../apps/api/tests/integration/installment-dates-and-charges.test.ts),
+  [calendar day](../../apps/api/tests/unit/business-date.test.ts).
 - [ADR/amendments](../adr/0001-per-emi-overdue-installment-model.md),
   [historical implementation plan](../adr/0001-implementation-plan.md),
   [preserved redistribution reference](../legacy/installment-redistribution.md).
 
 ## Verification and acceptance
 
-2026-12-27: the commands below and the full API suite passed. Splitting, Modify, Move, Undo of an
+2026-12-27: the commands below and the full API suite passed; the installment tests also passed with
+the computer set to India, UTC and Los Angeles time. Splitting, Modify, Move, Undo of an
 overpayment, the sale page's status and the result of a settlement (made through the API) were also
 checked in a browser with made-up data. The rest of this document is source inspection only.
 
 ```text
 npm run test --workspace=apps/api -- tests/unit/allocator.test.ts tests/unit/penalty-rules.test.ts tests/unit/access-rules.test.ts
-npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts tests/integration/installment-accounts.test.ts
+npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts tests/integration/installment-accounts.test.ts tests/integration/installment-dates-and-charges.test.ts tests/unit/business-date.test.ts
 ```
 
 Integration commands require PostgreSQL and the isolated test database. Acceptance should cover:
@@ -357,9 +365,8 @@ Confirmed source discrepancies needing coordinated decisions/fixes:
 - Move and Modify suggest overdue interest from the loan's monthly rate, not the flat ₹/day penalty.
 - Someone moved from Employee to a custom role keeps seeing only their own scheduled collections.
   There is no screen for assigning collectors, so an Employee without assignments sees none.
-- Permission-based field redaction is incomplete. UI penalty permission gating is stricter than the
-  payment flag's API guard.
-- "Today" is the UTC date: between midnight and 5:30 am in India the lists still show yesterday.
+- Permission-based field redaction is incomplete.
+- The screens always use India's date; a different `SCHEDULER_TZ` changes only the API.
 - Schedule dates and rounding at sale creation belong to [Sales](sales.md).
 - Expo partial-payment promise omission is known; new Flutter planning must use current contracts,
   not copy legacy inputs. No Flutter delivery or runtime certification is claimed.

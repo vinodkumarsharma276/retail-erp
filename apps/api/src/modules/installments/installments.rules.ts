@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { businessToday } from '../../utils/business-date.js';
 import { toDateOnly } from './installments.derivations.js';
 
 type Tx = Prisma.TransactionClient | PrismaClient;
@@ -42,7 +43,7 @@ export async function syncScheduleAndSale(tx: Tx, scheduleId: string, actorUserI
         tenantId: schedule.tenantId,
         scheduleId,
         eventType: 'schedule_completed',
-        eventDate: toDateOnly(new Date()),
+        eventDate: businessToday(),
         actorUserId: actorUserId ?? null,
         displayMessage: `All installments settled. Sale ${schedule.sale.saleNumber} marked as completed.`,
         metadata: { scheduleId, saleId: schedule.saleId },

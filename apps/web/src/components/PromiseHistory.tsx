@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CalendarClock, X } from 'lucide-react';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN } from '@retailerp/shared-utils';
 import type { InstallmentPromiseRecord, InstallmentPromiseStatus } from '@retailerp/shared-types';
 import { cn } from '../lib/utils';
 import { promiseLabel } from '../lib/promise-labels';
@@ -18,18 +18,12 @@ export const PROMISE_STATUS: Record<InstallmentPromiseStatus, { label: string; c
   cancelled: { label: 'Cancelled', className: 'border-border bg-muted text-muted-foreground line-through' },
 };
 
-function localTodayIso(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 /**
  * A pending promise whose date has gone by is already broken in practice —
  * the nightly job just hasn't marked it yet. Show it that way.
  */
 export function effectivePromiseStatus(promise: InstallmentPromiseRecord): InstallmentPromiseStatus {
-  if (promise.status === 'pending' && promise.promisedDate.slice(0, 10) < localTodayIso()) return 'broken';
+  if (promise.status === 'pending' && promise.promisedDate.slice(0, 10) < dateInIndia()) return 'broken';
   return promise.status;
 }
 

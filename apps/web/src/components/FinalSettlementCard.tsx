@@ -4,7 +4,7 @@ import {
   useSettlementQuoteQuery,
   useRecordFinalSettlementMutation,
 } from '../hooks/useInstallments';
-import { formatINR } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR } from '@retailerp/shared-utils';
 import { useToastStore } from '../stores/toast-store';
 import { cn } from '../lib/utils';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -37,9 +37,7 @@ export function FinalSettlementCard({ scheduleId, canSettle }: Props) {
 
   useEscapeKey(confirmOpen, () => setConfirmOpen(false));
   const [paymentMode, setPaymentMode] = useState('cash');
-  const [paymentDate, setPaymentDate] = useState(() =>
-    new Date().toISOString().split('T')[0],
-  );
+  const [paymentDate, setPaymentDate] = useState(() => dateInIndia());
   const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
 
@@ -165,7 +163,7 @@ export function FinalSettlementCard({ scheduleId, canSettle }: Props) {
                 <input
                   type="date"
                   value={paymentDate}
-                  max={new Date().toISOString().split('T')[0]}
+                  max={dateInIndia()}
                   onChange={(e) => setPaymentDate(e.target.value)}
                   className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                 />

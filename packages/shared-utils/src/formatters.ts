@@ -56,6 +56,15 @@ export function formatINR(amount: number): string {
   return `${formatPreferences.currencySymbol}${formatted}`;
 }
 
+/**
+ * The calendar date (YYYY-MM-DD) in India at a moment, by default now. Use this
+ * for "today": `toISOString()` gives the UTC date, which is yesterday in India
+ * until 5:30 am, and local getters follow whatever timezone the device is set to.
+ */
+export function dateInIndia(at: Date = new Date(), timeZone = 'Asia/Kolkata'): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
+}
+
 /** Format date according to user-preferred date format (default DD/MM/YYYY). */
 export function formatDateIN(dateStr: string | Date): string {
   const date = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;

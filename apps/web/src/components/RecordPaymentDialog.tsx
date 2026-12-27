@@ -18,7 +18,7 @@ import {
   usePaymentPreviewQuery,
   useInstallmentPromisesQuery,
 } from '../hooks/useInstallments';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { PaymentMode } from '@retailerp/shared-types';
 import { useCanCheck } from '../hooks/usePermission';
 import { useToastStore } from '../stores/toast-store';
@@ -70,17 +70,6 @@ function sumSplits(splits: Split[]): number {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/**
- * Today in the user's own timezone. `toISOString()` is UTC, which in India
- * reports yesterday's date until 5:30 am — and a payment date one day off
- * changes the penalty.
- */
-function localTodayIso(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 function daysBetweenIso(fromIso: string, toIso: string): number {
   const a = Date.UTC(+fromIso.slice(0, 4), +fromIso.slice(5, 7) - 1, +fromIso.slice(8, 10));
   const b = Date.UTC(+toIso.slice(0, 4), +toIso.slice(5, 7) - 1, +toIso.slice(8, 10));
@@ -131,7 +120,7 @@ export function RecordPaymentDialog({
   const canChargePenalty = can('installments.interest.apply');
   const canUndoPenalty = can('installments.interest.rollback');
 
-  const today = localTodayIso();
+  const today = dateInIndia();
   const [paymentDate, setPaymentDate] = useState<string>(today);
   /** '' = oldest first (the default). Otherwise the EMI to pay first. */
   const [firstEmi, setFirstEmi] = useState<string>('');

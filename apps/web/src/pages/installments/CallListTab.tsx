@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, Banknote, CalendarClock, ChevronDown, ChevronRight, Loader2, Phone, PhoneCall } from 'lucide-react';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN } from '@retailerp/shared-utils';
 import type { CallListRow } from '@retailerp/shared-types';
 import { cn } from '../../lib/utils';
 import { useCallListQuery } from '../../hooks/useInstallments';
@@ -15,12 +15,6 @@ import { Button } from '../../components/ui/button';
 import { RefreshButton } from '../../components/ui/refresh-button';
 
 const ZONE_OPTIONS = ['East', 'West', 'North', 'South', 'Delhi', 'Ghaziabad', 'Noida'] as const;
-
-function localTodayIso(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 function ReasonBadge({ reason }: { reason: CallListRow['reasons'][number] }) {
   const base = 'inline-flex h-6 items-center rounded-md border px-2 text-xs font-semibold';
@@ -59,7 +53,7 @@ function ReasonBadge({ reason }: { reason: CallListRow['reasons'][number] }) {
  */
 export function CallListTab() {
   const navigate = useNavigate();
-  const today = localTodayIso();
+  const today = dateInIndia();
   const canSeeZone = usePermission('view.customer.address.zone');
   const canCollect = usePermission('installments.record_payment');
   const [date, setDate] = useState(today);

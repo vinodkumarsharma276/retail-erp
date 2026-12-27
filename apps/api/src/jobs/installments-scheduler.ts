@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import type { FastifyBaseLogger } from 'fastify';
 import { prisma } from '../config/database.js';
+import { businessTimeZone } from '../utils/business-date.js';
 import { runResolvePromisesJob } from './resolve-promises.job.js';
 
 /**
@@ -17,7 +18,7 @@ export function registerInstallmentScheduler(logger: FastifyBaseLogger): void {
   }
 
   const schedule = process.env.SCHEDULER_CRON ?? '0 1 * * *';
-  const timezone = process.env.SCHEDULER_TZ ?? 'Asia/Kolkata';
+  const timezone = businessTimeZone();
 
   logger.info({ schedule, timezone }, '[scheduler] installment scheduler registered');
 

@@ -1,4 +1,5 @@
 import { InstallmentPromiseStatus, Prisma, PrismaClient } from '@prisma/client';
+import { businessToday } from '../utils/business-date.js';
 
 const D = (value: Prisma.Decimal | number | string | null | undefined) => new Prisma.Decimal(value ?? 0);
 
@@ -19,8 +20,7 @@ export async function runResolvePromisesJob(prisma: PrismaClient, logger: { info
 }
 
 async function resolvePromisesForTenant(prisma: PrismaClient, tenantId: string): Promise<number> {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const today = businessToday();
 
   const promises = await prisma.installmentPromise.findMany({
     where: { tenantId, status: InstallmentPromiseStatus.pending, promisedDate: { lt: today } },

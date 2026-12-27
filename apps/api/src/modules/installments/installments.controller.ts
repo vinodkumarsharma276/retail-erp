@@ -16,6 +16,7 @@ import { installmentsService } from './installments.service.js';
 import { limitedToOwnCollections } from './installments.access.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
+import { addDays, businessToday, isoDay } from '../../utils/business-date.js';
 
 export const installmentsController = {
   async listSchedules(
@@ -57,7 +58,7 @@ export const installmentsController = {
     reply: FastifyReply,
   ) {
     try {
-      const date = request.query.date ?? new Date().toLocaleDateString('en-CA');
+      const date = request.query.date ?? isoDay(businessToday());
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(reply, 'date must be YYYY-MM-DD', 400);
       const { shopId, shopIds, allShops } = request.shopFilter!;
       const result = await installmentsService.getCallList(
@@ -103,7 +104,7 @@ export const installmentsController = {
       const { userId } = request.currentUser!;
       const effectiveEmployeeId = (await limitedToOwnCollections(userId)) ? userId : employeeId;
 
-      const today = new Date().toISOString().split('T')[0];
+      const today = isoDay(businessToday());
       const result = await installmentsService.getCollectionsForDate(
         { shopId, shopIds: allShops ? shopIds : undefined },
         today,
@@ -160,8 +161,8 @@ export const installmentsController = {
   ) {
     try {
       const { shopId, shopIds, allShops } = request.shopFilter!;
-      const today = new Date().toISOString().split('T')[0];
-      const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      const today = isoDay(businessToday());
+      const twoWeeksAgo = isoDay(addDays(businessToday(), -14));
 
       const dateFrom = request.query.dateFrom || twoWeeksAgo;
       const dateTo = request.query.dateTo || today;
@@ -192,10 +193,8 @@ export const installmentsController = {
   ) {
     try {
       const { shopId, shopIds, allShops } = request.shopFilter!;
-      const today = new Date().toISOString().split('T')[0];
-      const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000)
-        .toISOString()
-        .split('T')[0];
+      const today = isoDay(businessToday());
+      const twoWeeksAgo = isoDay(addDays(businessToday(), -14));
 
       const dateFrom = request.query.dateFrom || twoWeeksAgo;
       const dateTo = request.query.dateTo || today;

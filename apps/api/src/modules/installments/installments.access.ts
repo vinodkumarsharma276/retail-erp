@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { prisma } from '../../config/database.js';
+import { requirePermission } from '../../middleware/permissions.js';
 import { requireInView, shopsInView } from '../../middleware/shop-view.js';
 
 const ofShops = (shopIds: string[]) => ({ sale: { shopId: { in: shopIds } } });
@@ -38,6 +39,14 @@ export async function bodyAccountInView(request: FastifyRequest, reply: FastifyR
   if ((await countAccounts(scheduleId, shopsInView(request.shopFilter!))) === 0) {
     return reply.status(404).send({ success: false, error: NOT_FOUND });
   }
+}
+
+const requireCharging = requirePermission('installments.interest.apply');
+
+/** A payment, move or correction may carry a penalty or interest charge; that part needs the penalty permission. */
+export async function chargeAllowed(request: FastifyRequest, reply: FastifyReply) {
+  const body = request.body as { applyPenalty?: boolean; applyInterest?: object; applyInterestOnTarget?: object };
+  if (body.applyPenalty || body.applyInterest || body.applyInterestOnTarget) return requireCharging(request, reply);
 }
 
 /**

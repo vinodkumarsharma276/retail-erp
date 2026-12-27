@@ -31,7 +31,7 @@ import {
   type PaidCollectionItem,
 } from '../../hooks/useInstallments';
 import { useDebounce } from '../../hooks/useDebounce';
-import { formatINR, formatDateIN, getCurrentFinancialYearRange, getLastFinancialYearRange } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN, getCurrentFinancialYearRange, getLastFinancialYearRange } from '@retailerp/shared-utils';
 import { formatInstallmentLabel } from '../../lib/installment-label';
 import { useShopStore, isAllShops } from '../../stores/shop-store';
 import { usePermission, useCanCheck } from '../../hooks/usePermission';
@@ -716,21 +716,13 @@ function OverdueTab() {
 // ---------------------------------------------------------------------------
 // Today's Scheduled Tab (date range)
 // ---------------------------------------------------------------------------
-/** Local-timezone YYYY-MM-DD (avoids UTC toISOString offset bugs at midnight). */
-function toLocalDateStr(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 function getDateDaysAgo(days: number): string {
-  return toLocalDateStr(new Date(Date.now() - days * 86400000));
+  return dateInIndia(new Date(Date.now() - days * 86400000));
 }
 
 function CollectionsTab() {
   const navigate = useNavigate();
-  const today = toLocalDateStr(new Date());
+  const today = dateInIndia();
   const allShopsMode = isAllShops(useShopStore((s) => s.currentShopId));
   const canSeeZone = usePermission('view.customer.address.zone');
   const canCollect = usePermission('installments.record_payment');
@@ -1043,7 +1035,7 @@ function CollectionsTab() {
 // ---------------------------------------------------------------------------
 function PaidTab() {
   const navigate = useNavigate();
-  const today = toLocalDateStr(new Date());
+  const today = dateInIndia();
   const allShopsMode = isAllShops(useShopStore((s) => s.currentShopId));
   const canSeeZone = usePermission('view.customer.address.zone');
 

@@ -29,7 +29,7 @@ import { RecordPaymentDialog } from '../../components/RecordPaymentDialog';
 import { PromiseDialog } from '../../components/PromiseDialog';
 import { ViewSaleButton } from '../../components/ViewSaleButton';
 import { PromiseChip, PromiseHistory } from '../../components/PromiseHistory';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN } from '@retailerp/shared-utils';
 import { InstallmentStatus } from '@retailerp/shared-types';
 import { formatInstallmentLabel } from '../../lib/installment-label';
 
@@ -48,6 +48,7 @@ export function InstallmentDetailPage() {
   // Undo / move / correct payments, cancel a mistaken promise.
   const canCorrect = can('installments.revert_payment');
   const canCancelPromise = canCorrect;
+  const canCharge = can('installments.interest.apply');
   // EMIs to pre-tick in the promise dialog; null = closed.
   const [promiseFor, setPromiseFor] = useState<string[] | null>(null);
 
@@ -241,7 +242,7 @@ export function InstallmentDetailPage() {
               scheduleId={schedule.id}
               perDay={sale.effectivePenaltyPerDay}
               isDefault={sale.penaltyPerDayIsDefault}
-              canEdit={can('installments.interest.apply')}
+              canEdit={canCharge}
             />
             <InfoRow label="File Charge" value={formatINR(sale.fileCharge)} />
             <InfoRow label="EMI Amount" value={formatINR(sale.emiAmount)} />
@@ -716,11 +717,7 @@ export function InstallmentDetailPage() {
               if (revertMoveEnabled && revertMoveTargetId) {
                 const targetInst = installments.find((i: any) => i.id === revertMoveTargetId);
                 if (targetInst?.dueDate) {
-                  const due = new Date(targetInst.dueDate);
-                  const today = new Date();
-                  const dueDay = Date.UTC(due.getFullYear(), due.getMonth(), due.getDate());
-                  const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-                  const targetDaysOverdue = Math.max(0, Math.floor((todayDay - dueDay) / (1000 * 60 * 60 * 24)));
+                  const targetDaysOverdue = daysPastDue(targetInst.dueDate);
                   const dailyRate = Number(sale?.interestRate ?? 0) / 100 / 30;
                   targetSuggestedInterest =
                     Math.round(Number(targetInst.remainingAmount) * dailyRate * targetDaysOverdue * 100) / 100;
@@ -805,7 +802,7 @@ export function InstallmentDetailPage() {
                         )}
                       </div>
 
-                      {revertMoveTargetId && targetSuggestedInterest > 0 && (
+                      {canCharge && revertMoveTargetId && targetSuggestedInterest > 0 && (
                         <div className="rounded-md border border-amber-200 bg-amber-50 dark:bg-amber-900/20 p-2 space-y-1.5">
                           <label className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200 cursor-pointer">
                             <input
@@ -986,11 +983,7 @@ export function InstallmentDetailPage() {
         // Suggested interest on the shortfall (from installment due date → today)
         let suggestedInterestOnShortfall = 0;
         if (shortfall > 0 && modifyTarget.dueDate) {
-          const due = new Date(modifyTarget.dueDate);
-          const today = new Date();
-          const dueDay = Date.UTC(due.getFullYear(), due.getMonth(), due.getDate());
-          const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-          const daysOverdue = Math.max(0, Math.floor((todayDay - dueDay) / (1000 * 60 * 60 * 24)));
+          const daysOverdue = daysPastDue(modifyTarget.dueDate);
           const dailyRate = Number(sale?.interestRate ?? 0) / 100 / 30;
           suggestedInterestOnShortfall = Math.round(shortfall * dailyRate * daysOverdue * 100) / 100;
         }
@@ -1092,7 +1085,7 @@ export function InstallmentDetailPage() {
               )}
 
               {/* Optional interest on shortfall */}
-              {hasValidCorrect && suggestedInterestOnShortfall > 0 && (
+              {canCharge && hasValidCorrect && suggestedInterestOnShortfall > 0 && (
                 <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-900/40 p-3 space-y-2">
                   <div>
                     <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
@@ -1352,6 +1345,9 @@ function InfoRow({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
+
+const daysPastDue = (dueDate: string) =>
+  Math.max(0, (Date.parse(dateInIndia()) - Date.parse(dueDate.slice(0, 10))) / 86_400_000);
 
 const paymentModeLabel = (mode: string) =>
   mode === 'upi' ? 'UPI' : mode.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
