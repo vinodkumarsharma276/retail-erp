@@ -59,8 +59,3 @@ export function recalculateEMIForMonths(
 ): EMICalculationResult {
   return calculateEMI({ ...input, numInstallments: newMonths });
 }
-
-function round2(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(value * 100) / 100;
-}
