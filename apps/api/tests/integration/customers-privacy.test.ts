@@ -1,10 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import {
-  ALL_FEATURE_KEYS, ALL_PERMISSION_KEYS, ROLE_ACCOUNTANT_PERMISSIONS, ROLE_EMPLOYEE_PERMISSIONS, ROLE_OTHERS_PERMISSIONS,
-} from '@retailerp/shared-types';
+import { ROLE_ACCOUNTANT_PERMISSIONS, ROLE_EMPLOYEE_PERMISSIONS, ROLE_OTHERS_PERMISSIONS } from '@retailerp/shared-types';
 import { buildApp } from '../../src/app.js';
+import { apiFor } from '../helpers/api';
 import { createInstallmentSale, day, prisma, type SaleFixture } from '../helpers/fixtures';
 
 /**
@@ -14,7 +12,7 @@ import { createInstallmentSale, day, prisma, type SaleFixture } from '../helpers
  */
 describe('CP. Sale details in customer responses', () => {
   let app: FastifyInstance;
-  let slug: string;
+  let api: Awaited<ReturnType<typeof apiFor>>;
   let sale: SaleFixture;
   let cashId: string;
   let nbfcId: string;
@@ -27,26 +25,13 @@ describe('CP. Sale details in customer responses', () => {
     'numInstallments', 'emiAmount', 'installmentSchedule', 'uarantor', 'EMI', 'purchasePrice', 'purchaseGstAmount',
   ];
 
-  const tokens = new Map<string, string>();
-  const get = (who: string, url: string) =>
-    app.inject({ method: 'GET', url, headers: { 'x-tenant-slug': slug, authorization: `Bearer ${tokens.get(who)}` } });
+  const get = (who: string, url: string) => api.call(who, 'GET', url);
   const data = async (who: string, url: string) => {
     const res = await get(who, url);
     expect(res.statusCode, res.body).toBe(200);
     return res.json().data;
   };
   const detail = (id = sale.customerId) => `/api/v1/customers/${id}`;
-
-  async function addUser(name: string, permissions: string[]) {
-    const role = await prisma.role.create({ data: { tenantId: sale.tenantId, code: name, name } });
-    const rows = await prisma.permission.findMany({ where: { key: { in: permissions } }, select: { id: true } });
-    await prisma.rolePermission.createMany({ data: rows.map((p) => ({ tenantId: sale.tenantId, roleId: role.id, permissionId: p.id })) });
-    const user = await prisma.user.create({
-      data: { tenantId: sale.tenantId, username: `${name}-${slug}`, passwordHash: 'x', fullName: name, phone: '9999999999', role: 'others', roleId: role.id },
-    });
-    await prisma.userShop.create({ data: { tenantId: sale.tenantId, userId: user.id, shopId: sale.shopId, isPrimary: true } });
-    tokens.set(name, app.jwt.sign({ userId: user.id, username: user.username, role: 'others', tenantId: sale.tenantId, shopId: sale.shopId, isMobileOnly: false }));
-  }
 
   async function addSale(saleType: 'full_payment' | 'company_finance', saleNumber: string) {
     const { categoryId } = await prisma.product.findFirstOrThrow({ where: { tenantId: sale.tenantId } });
@@ -69,13 +54,8 @@ describe('CP. Sale details in customer responses', () => {
 
   beforeAll(async () => {
     app = await buildApp();
-    await prisma.permission.createMany({ data: ALL_PERMISSION_KEYS.map((key) => ({ key, module: key.split('.')[0] })), skipDuplicates: true });
-
     sale = await createInstallmentSale({ emis: [{ due: '2026-09-04', amount: 3000 }, { due: '2026-12-04', amount: 3000 }], totalInterest: 600 });
-    slug = `cp-${randomUUID().slice(0, 8)}`;
-    const plan = await prisma.plan.create({ data: { code: slug, name: 'All features' } });
-    await prisma.planFeature.createMany({ data: ALL_FEATURE_KEYS.map((featureKey) => ({ planId: plan.id, featureKey, enabled: true })) });
-    await prisma.tenant.update({ where: { id: sale.tenantId }, data: { slug, planId: plan.id } });
+    api = await apiFor(app, sale.tenantId, sale.shopId);
 
     const guarantor = await prisma.customer.create({
       data: { tenantId: sale.tenantId, shopId: sale.shopId, customerCode: 'G-1', name: 'Ramesh Lal', phone: '9876500001', isGuarantor: true },
@@ -99,13 +79,13 @@ describe('CP. Sale details in customer responses', () => {
     cashId = await addSale('full_payment', 'CP-CASH');
     nbfcId = await addSale('company_finance', 'CP-NBFC');
 
-    await addUser('staff', ROLE_OTHERS_PERMISSIONS);
-    await addUser('staffWithHistory', [...ROLE_OTHERS_PERMISSIONS, HISTORY]);
-    await addUser('collector', [...ROLE_EMPLOYEE_PERMISSIONS, 'customers.list', HISTORY]);
+    await api.addUser('staff', ROLE_OTHERS_PERMISSIONS);
+    await api.addUser('staffWithHistory', [...ROLE_OTHERS_PERMISSIONS, HISTORY]);
+    await api.addUser('collector', [...ROLE_EMPLOYEE_PERMISSIONS, 'customers.list', HISTORY]);
     // Sales screens without either "see real" or "see sanitized", plus installments.
-    await addUser('salesNoReal', ['customers.list', 'customers.detail', 'sales.list', 'sales.detail', 'installments.list', 'installments.detail']);
-    await addUser('accountant', ROLE_ACCOUNTANT_PERMISSIONS);
-    await addUser('realNoCost', ROLE_ACCOUNTANT_PERMISSIONS.filter((k) => k !== COST));
+    await api.addUser('salesNoReal', ['customers.list', 'customers.detail', 'sales.list', 'sales.detail', 'installments.list', 'installments.detail']);
+    await api.addUser('accountant', ROLE_ACCOUNTANT_PERMISSIONS);
+    await api.addUser('realNoCost', ROLE_ACCOUNTANT_PERMISSIONS.filter((k) => k !== COST));
   });
 
   afterAll(async () => {
@@ -131,7 +111,8 @@ describe('CP. Sale details in customer responses', () => {
   }
 
   it('CP1 staff opening a customer see a self-finance sale as a cash sale, without EMI terms or cost', async () => {
-    const customer = await data('staff', detail());
+    expectNoSecrets(await data('staff', detail()));
+    const customer = await data('staffWithHistory', detail());
     expectRestricted(customer.saleRecords);
     expectNoSecrets(customer);
   });

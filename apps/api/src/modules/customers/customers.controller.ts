@@ -1,14 +1,29 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { customersService } from './customers.service.js';
+import { CustomerError, customersService } from './customers.service.js';
+import type { CustomerUpdateInput } from './customers.validation.js';
 import { prisma } from '../../config/database.js';
 import { computeCustomerReliability } from './customers.reliability.js';
 import { mergeInstallmentSettings } from '../installments/installments.derivations.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { getCurrentUserPermissions } from '../../middleware/permissions.js';
+import { shopsInView } from '../../middleware/shop-view.js';
 
 const isRestrictedViewer = async (request: FastifyRequest) =>
   !(await getCurrentUserPermissions(request)).includes('sales.view_real');
+
+/**
+ * Whether the user works in a customer's own shop. Customers are found and
+ * opened across shops, so this isn't tied to the shop picked in the header;
+ * someone who can't switch shops has only the one they are in.
+ */
+async function canUseShop(request: FastifyRequest, shopId: string) {
+  if (!(await getCurrentUserPermissions(request)).includes('shop.switch')) {
+    return shopsInView(request.shopFilter!).includes(shopId);
+  }
+  const { userId, tenantId } = request.currentUser!;
+  return (await prisma.userShop.count({ where: { userId, shopId, tenantId, shop: { isActive: true } } })) > 0;
+}
 
 export const customersController = {
   async list(
@@ -72,11 +87,16 @@ export const customersController = {
     reply: FastifyReply,
   ) {
     try {
-      const customer = await customersService.getById(request.params.id, await isRestrictedViewer(request));
+      const perms = await getCurrentUserPermissions(request);
+      const customer = await customersService.getById(request.params.id, {
+        withSales: perms.includes('customers.view_purchase_history'),
+        restrictedViewer: await isRestrictedViewer(request),
+      });
       if (!customer) {
         return sendError(reply, 'Customer not found', 404);
       }
-      return sendSuccess(reply, customer);
+      const canEdit = perms.includes('customers.edit') && (await canUseShop(request, customer.shopId));
+      return sendSuccess(reply, { ...customer, canEdit });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch customer';
       return sendError(reply, message, 500);
@@ -142,40 +162,21 @@ export const customersController = {
   },
 
   async update(
-    request: FastifyRequest<{
-      Params: { id: string };
-      Body: {
-        name?: string;
-        phone?: string;
-        altPhone?: string | null;
-        aadhaarNumber?: string | null;
-        addressLine1?: string | null;
-        addressLine2?: string | null;
-        city?: string | null;
-        state?: string | null;
-        pincode?: string | null;
-        zone?: string | null;
-        customerType?: 'individual' | 'business';
-        businessName?: string | null;
-        gstNumber?: string | null;
-        isGuarantor?: boolean;
-        guarantorId?: string | null;
-        dynamicAttributes?: Record<string, unknown>;
-      };
-    }>,
+    request: FastifyRequest<{ Params: { id: string }; Body: CustomerUpdateInput }>,
     reply: FastifyReply,
   ) {
     try {
-      const updated = await customersService.update(request.params.id, request.body);
-      if (!updated) {
-        return sendError(reply, 'Customer not found', 404);
-      }
+      const perms = await getCurrentUserPermissions(request);
+      const updated = await customersService.update(request.params.id, request.body, {
+        shop: (shopId) => canUseShop(request, shopId),
+        guarantor: perms.includes('customers.view_guarantor_chain'),
+      });
       return sendSuccess(reply, updated);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update customer';
-      if (message === 'Guarantor not found') {
-        return sendError(reply, message, 404);
+      if (error instanceof CustomerError) {
+        return reply.status(error.statusCode).send({ success: false, error: error.message, details: error.details });
       }
+      const message = error instanceof Error ? error.message : 'Failed to update customer';
       return sendError(reply, message, 500);
     }
   },

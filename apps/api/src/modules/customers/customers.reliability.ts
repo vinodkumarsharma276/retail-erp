@@ -2,6 +2,11 @@ import { InstallmentPromiseStatus } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import type { ReliabilityMetrics } from '@retailerp/shared-types';
 
+/**
+ * Installment risk level (low / medium / high): promises and payments of the
+ * last `windowDays` days, plus what is overdue and outstanding now. Not the
+ * lifetime payment score (`customersService.getInstallmentHistory`).
+ */
 export async function computeCustomerReliability(
   prisma: PrismaClient,
   customerId: string,
@@ -32,6 +37,7 @@ export async function computeCustomerReliability(
         installment: { schedule: { sale: { customerId } } },
       },
       select: {
+        installmentId: true,
         paymentDate: true,
         installment: { select: { dueDate: true } },
       },
@@ -57,7 +63,10 @@ export async function computeCustomerReliability(
     0,
   );
 
-  const dpdValues = payments.map((payment) => {
+  // A payment split over several modes is one row per mode, but the EMI was paid
+  // late only once: count each day an EMI was paid, not each row.
+  const paidDays = new Map(payments.map((p) => [`${p.installmentId}|${p.paymentDate.toISOString().slice(0, 10)}`, p]));
+  const dpdValues = [...paidDays.values()].map((payment) => {
     const due = new Date(payment.installment.dueDate);
     const paid = new Date(payment.paymentDate);
     due.setHours(0, 0, 0, 0);
@@ -77,6 +86,7 @@ export async function computeCustomerReliability(
 
   return {
     customerId,
+    windowDays,
     promisesMade,
     promisesKept,
     promisesPartiallyKept,

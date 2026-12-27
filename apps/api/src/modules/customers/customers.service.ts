@@ -1,8 +1,48 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
+import type { ZodError } from 'zod';
 import { accountSearchText } from '@retailerp/shared-utils';
 import { generateCustomerCode, lastCustomerCode } from '../../utils/id-generator.js';
 import { toPublicSales } from '../sales/sales.public-view.js';
+import { createCustomerSchema, type CustomerUpdateInput } from './customers.validation.js';
+
+/** A refusal the person can act on; `details` names the fields at fault. */
+export class CustomerError extends Error {
+  constructor(message: string, readonly statusCode: number, readonly details?: Array<{ field: string; message: string }>) {
+    super(message);
+  }
+}
+
+/** The refusal for values that fail `createCustomerSchema`, naming each field at fault. */
+export function invalidCustomer(error: ZodError) {
+  const details = error.issues.map((issue) => ({ field: issue.path.join('.'), message: issue.message }));
+  return new CustomerError(details.map((d) => d.message).join('. '), 400, details);
+}
+
+const refuseField = (field: string, message: string) => new CustomerError(message, 400, [{ field, message }]);
+
+/** The fields that differ from what is stored; blank and null are the same. */
+function changedFields(data: CustomerUpdateInput, existing: Record<string, unknown>): CustomerUpdateInput {
+  return Object.fromEntries(
+    Object.entries(data).filter(([key, value]) => value !== undefined && (value ?? '') !== (existing[key] ?? '')),
+  );
+}
+
+/** Refuses a guarantor who is, through their own guarantors, guaranteed by this customer. */
+async function assertGuarantorAllowed(tx: Pick<Prisma.TransactionClient, 'customer'>, customerId: string, guarantorId: string) {
+  if (guarantorId === customerId) throw refuseField('guarantorId', 'A customer cannot be their own guarantor');
+  const seen = new Set<string>();
+  let next: string | null = guarantorId;
+  while (next && !seen.has(next)) {
+    seen.add(next);
+    const person: { guarantorId: string | null } | null = await tx.customer.findUnique({ where: { id: next }, select: { guarantorId: true } });
+    if (!person && next === guarantorId) throw new CustomerError('Guarantor not found', 404);
+    next = person?.guarantorId ?? null;
+    if (next === customerId) {
+      throw refuseField('guarantorId', 'This person is already guaranteed by this customer, so they cannot be the guarantor');
+    }
+  }
+}
 
 export const customersService = {
   /**
@@ -91,8 +131,11 @@ export const customersService = {
     return customers;
   },
 
-  /** `restrictedViewer`: no `sales.view_real`, so self-finance sales show as cash sales. */
-  async getById(id: string, restrictedViewer: boolean) {
+  /**
+   * `withSales`: may see purchase history; without it the sales are left out.
+   * `restrictedViewer`: no `sales.view_real`, so self-finance sales show as cash sales.
+   */
+  async getById(id: string, options: { withSales: boolean; restrictedViewer: boolean }) {
     const customer = await prisma.customer.findUnique({
       where: { id },
       include: {
@@ -108,19 +151,18 @@ export const customersService = {
         creator: {
           select: { id: true, username: true, fullName: true },
         },
-        saleRecords: {
-          include: {
-            product: {
-              select: { id: true, brand: true, modelNumber: true, serialNumber: true },
-            },
-          },
-          orderBy: { saleDate: 'desc' },
-        },
       },
     });
+    if (!customer || !options.withSales) return customer;
 
-    if (!customer || !restrictedViewer) return customer;
-    return { ...customer, saleRecords: await toPublicSales(customer.saleRecords) };
+    const sales = await prisma.saleRecord.findMany({
+      where: { customerId: id },
+      include: {
+        product: { select: { id: true, brand: true, modelNumber: true, serialNumber: true } },
+      },
+      orderBy: { saleDate: 'desc' },
+    });
+    return { ...customer, saleRecords: options.restrictedViewer ? await toPublicSales(sales) : sales };
   },
 
   async create(shopId: string, data: {
@@ -191,77 +233,50 @@ export const customersService = {
     return customer;
   },
 
-  async update(id: string, data: {
-    name?: string;
-    phone?: string;
-    altPhone?: string | null;
-    aadhaarNumber?: string | null;
-    addressLine1?: string | null;
-    addressLine2?: string | null;
-    city?: string | null;
-    state?: string | null;
-    pincode?: string | null;
-    zone?: string | null;
-    customerType?: 'individual' | 'business';
-    businessName?: string | null;
-    gstNumber?: string | null;
-    isGuarantor?: boolean;
-    guarantorId?: string | null;
-    dynamicAttributes?: Record<string, unknown>;
-  }) {
-    const existing = await prisma.customer.findUnique({ where: { id } });
-    if (!existing) {
-      return null;
-    }
-
-    // Validate guarantor exists if provided
-    if (data.guarantorId) {
-      const guarantor = await prisma.customer.findUnique({
-        where: { id: data.guarantorId },
-      });
-      if (!guarantor) {
-        throw new Error('Guarantor not found');
+  /** Saves the fields that changed, checking only those (see `updateCustomerSchema`). */
+  async update(
+    id: string,
+    data: CustomerUpdateInput,
+    allowed: { shop: (shopId: string) => Promise<boolean>; guarantor: boolean },
+  ) {
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.customer.findUnique({ where: { id } });
+      if (!existing) throw new CustomerError('Customer not found', 404);
+      if (!(await allowed.shop(existing.shopId))) {
+        throw new CustomerError('This customer belongs to a shop you do not have access to', 403);
       }
-    }
 
-    const updateData: Record<string, unknown> = {};
+      const changed = changedFields(data, existing);
+      const guarantorChanged = 'guarantorId' in changed;
+      if ((guarantorChanged || 'isGuarantor' in changed) && !allowed.guarantor) {
+        throw new CustomerError('Missing permission: customers.view_guarantor_chain', 403);
+      }
 
-    if (data.name !== undefined) updateData.name = data.name;
-    if (data.phone !== undefined) updateData.phone = data.phone;
-    if (data.altPhone !== undefined) updateData.altPhone = data.altPhone;
-    if (data.aadhaarNumber !== undefined) updateData.aadhaarNumber = data.aadhaarNumber;
-    if (data.addressLine1 !== undefined) updateData.addressLine1 = data.addressLine1;
-    if (data.addressLine2 !== undefined) updateData.addressLine2 = data.addressLine2;
-    if (data.city !== undefined) updateData.city = data.city;
-    if (data.state !== undefined) updateData.state = data.state;
-    if (data.pincode !== undefined) updateData.pincode = data.pincode;
-    if (data.zone !== undefined) updateData.zone = data.zone;
-    if (data.customerType !== undefined) updateData.customerType = data.customerType;
-    if (data.businessName !== undefined) updateData.businessName = data.businessName;
-    if (data.gstNumber !== undefined) updateData.gstNumber = data.gstNumber;
-    if (data.isGuarantor !== undefined) updateData.isGuarantor = data.isGuarantor;
-    if (data.guarantorId !== undefined) updateData.guarantorId = data.guarantorId;
-    if (data.dynamicAttributes !== undefined) {
-      updateData.dynamicAttributes = data.dynamicAttributes as any;
-    }
+      const parsed = createCustomerSchema.partial().safeParse(changed);
+      if (!parsed.success) throw invalidCustomer(parsed.error);
 
-    const updated = await prisma.customer.update({
-      where: { id },
-      data: updateData as any,
-      include: {
-        guarantor: {
-          select: { id: true, name: true, phone: true, customerCode: true },
+      if (parsed.data.guarantorId) {
+        // One guarantor change at a time per tenant, or two together could close a loop.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`guarantor:${existing.tenantId}`}))`;
+        await assertGuarantorAllowed(tx, id, parsed.data.guarantorId);
+      }
+
+      return tx.customer.update({
+        where: { id },
+        data: parsed.data as Prisma.CustomerUncheckedUpdateInput,
+        include: {
+          guarantor: {
+            select: { id: true, name: true, phone: true, customerCode: true },
+          },
+          shop: {
+            select: { id: true, name: true, code: true },
+          },
+          creator: {
+            select: { id: true, username: true, fullName: true },
+          },
         },
-        shop: {
-          select: { id: true, name: true, code: true },
-        },
-        creator: {
-          select: { id: true, username: true, fullName: true },
-        },
-      },
+      });
     });
-
-    return updated;
   },
 
   async getSales(customerId: string, restrictedViewer: boolean) {
@@ -306,9 +321,10 @@ export const customersService = {
   },
 
   /**
-   * Aggregate installment reliability metrics across ALL schedules for this
-   * customer (all shops). Drives the credit-worthiness banner shown on Sale
-   * create and the summary card on Customer detail.
+   * Lifetime payment score, 0-100: how every EMI schedule this customer ever
+   * had (all shops) was paid. Not the risk level shown on the customer and sale
+   * screens - that one covers recent promises and payments and what is owed
+   * now (`computeCustomerReliability`). The two can disagree.
    */
   async getInstallmentHistory(customerId: string) {
     const customer = await prisma.customer.findUnique({ where: { id: customerId } });
@@ -413,7 +429,7 @@ export const customersService = {
         ? Math.round((totalDelayDays / paidInstallmentsWithDelay) * 10) / 10
         : 0;
 
-    // Simple reliability score: 0-100.
+    // Lifetime payment score: 0-100.
     //   Start at 100, subtract penalties.
     //   -3 per late payment, -10 per chain absorbed, -0.5 per avg delay day,
     //   -20 per active schedule with >30 day longest overdue.
@@ -424,7 +440,7 @@ export const customersService = {
     if (longestOverdueDays > 30 && active > 0) score -= 20;
     score = Math.max(0, Math.min(100, Math.round(score)));
 
-    const rating: 'excellent' | 'good' | 'fair' | 'poor' =
+    const lifetimePaymentRating: 'excellent' | 'good' | 'fair' | 'poor' =
       score >= 85 ? 'excellent' : score >= 70 ? 'good' : score >= 50 ? 'fair' : 'poor';
 
     return {
@@ -446,8 +462,8 @@ export const customersService = {
       longestOverdueDays,
       lifetimeFinancedAmount: Math.round(lifetimeFinancedAmount * 100) / 100,
       lifetimePaid: Math.round(lifetimePaid * 100) / 100,
-      reliabilityScore: score,
-      rating,
+      lifetimePaymentScore: score,
+      lifetimePaymentRating,
     };
   },
 };
