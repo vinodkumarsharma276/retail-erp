@@ -17,6 +17,19 @@ export const platformRefreshSchema = z.object({
 });
 
 
+/** A shop created from the console, with onboarding or later. */
+export const platformShopSchema = z.object({
+  code: z.string().trim().toUpperCase().min(1).max(20),
+  name: z.string().min(1).max(200),
+  gstNumber: z.string().length(15),
+  panNumber: z.string().length(10),
+  addressLine1: z.string().min(1).max(255),
+  city: z.string().min(1).max(100),
+  state: z.string().min(1).max(100),
+  pincode: z.string().length(6),
+  phone: z.string().min(1).max(200),
+});
+
 // ─── Tenants ────────────────────────────────────────────────────────────────
 export const createTenantSchema = z.object({
   slug: z
@@ -37,20 +50,8 @@ export const createTenantSchema = z.object({
     email: z.string().email().nullable().optional(),
     phone: z.string().min(1).max(15),
   }),
-  /** Optional pre-created shop. Many tenants will create shops later via the tenant UI. */
-  initialShop: z
-    .object({
-      code: z.string().min(1).max(20),
-      name: z.string().min(1).max(200),
-      gstNumber: z.string().length(15),
-      panNumber: z.string().length(10),
-      addressLine1: z.string().min(1).max(255),
-      city: z.string().min(1).max(100),
-      state: z.string().min(1).max(100),
-      pincode: z.string().length(6),
-      phone: z.string().min(1).max(200),
-    })
-    .optional(),
+  /** Nobody can sign in until there is a shop; one can be added later from the tenant's page. */
+  initialShop: platformShopSchema.optional(),
 });
 
 export const updateTenantSchema = z.object({

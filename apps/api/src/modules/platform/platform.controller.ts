@@ -162,6 +162,25 @@ export const tenantsController = {
     }
   },
 
+  async addShop(
+    request: FastifyRequest<{ Params: { id: string }; Body: Parameters<typeof tenantsService.addShop>[1] }>,
+    reply: FastifyReply,
+  ) {
+    try {
+      const shop = await tenantsService.addShop(
+        request.params.id,
+        request.body,
+        request.platformUser!.platformUserId,
+      );
+      return sendSuccess(reply, shop, 201);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to add the shop';
+      if (message === 'Tenant not found') return sendError(reply, message, 404);
+      if (message.startsWith('This business already has')) return sendError(reply, message, 409);
+      return sendError(reply, message, 500);
+    }
+  },
+
   async listFeatures(
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply,

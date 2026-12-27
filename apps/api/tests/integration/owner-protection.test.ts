@@ -383,7 +383,7 @@ describe('OP. Managing people and shops', () => {
     // A new business whose owner was never given a role row falls back to the label.
     await prisma.user.update({ where: { id: users.owner }, data: { roleId: null } });
     expect((await tenantsService.resetOwnerPassword(tenantId, ops.id)).username).toBe('owner');
-    await prisma.user.update({ where: { id: users.owner }, data: { role: 'others' } });
+    await prisma.user.update({ where: { id: users.owner }, data: { role: 'others', roleId: null } });
     await expect(tenantsService.resetOwnerPassword(tenantId, ops.id)).rejects.toThrow(/no active owner/);
   });
 

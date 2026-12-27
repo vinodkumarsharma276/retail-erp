@@ -17,6 +17,7 @@ import {
   type CreateTenantPayload,
   type PlanListItem,
 } from '../../hooks/usePlatform';
+import { emptyShopForm, Field, gstRegex, ShopFields, toShopPayload, validateShop, type ShopForm } from './shop-fields';
 
 type Step = 'tenant' | 'plan' | 'owner' | 'shop' | 'review';
 
@@ -28,7 +29,7 @@ const STEPS: { id: Step; label: string }[] = [
   { id: 'review', label: 'Review' },
 ];
 
-interface FormState {
+interface FormState extends ShopForm {
   // Tenant
   slug: string;
   name: string;
@@ -46,15 +47,6 @@ interface FormState {
   ownerPhone: string;
   // Initial shop (optional)
   createShop: boolean;
-  shopCode: string;
-  shopName: string;
-  shopGst: string;
-  shopPan: string;
-  shopAddress1: string;
-  shopCity: string;
-  shopState: string;
-  shopPincode: string;
-  shopPhone: string;
 }
 
 const emptyForm: FormState = {
@@ -71,23 +63,12 @@ const emptyForm: FormState = {
   ownerEmail: '',
   ownerPhone: '',
   createShop: false,
-  shopCode: '',
-  shopName: '',
-  shopGst: '',
-  shopPan: '',
-  shopAddress1: '',
-  shopCity: '',
-  shopState: '',
-  shopPincode: '',
-  shopPhone: '',
+  ...emptyShopForm,
 };
 
 const slugRegex = /^[a-z][a-z0-9-]{1,62}$/;
 // Mirrors RESERVED_TENANT_SLUGS in apps/api/src/modules/platform/platform.validation.ts.
 const reservedSlugs = new Set(['admin', 'api', 'www', 'app', 'mail', 'static', 'status']);
-const gstRegex = /^[a-zA-Z0-9]{15}$/;
-const pincodeRegex = /^\d{6}$/;
-const panRegex = /^[A-Z]{5}\d{4}[A-Z]$/i;
 
 export function TenantOnboardPage() {
   const navigate = useNavigate();
@@ -98,6 +79,7 @@ export function TenantOnboardPage() {
 
   // Success modal payload — shows the temporary password we never store.
   const [created, setCreated] = useState<{
+    hasShop: boolean;
     slug: string;
     name: string;
     ownerUsername: string;
@@ -139,24 +121,13 @@ export function TenantOnboardPage() {
         email: form.ownerEmail.trim() || null,
         phone: form.ownerPhone.trim(),
       },
-      initialShop: form.createShop
-        ? {
-            code: form.shopCode.trim(),
-            name: form.shopName.trim(),
-            gstNumber: form.shopGst.trim(),
-            panNumber: form.shopPan.trim().toUpperCase(),
-            addressLine1: form.shopAddress1.trim(),
-            city: form.shopCity.trim(),
-            state: form.shopState.trim(),
-            pincode: form.shopPincode.trim(),
-            phone: form.shopPhone.trim(),
-          }
-        : undefined,
+      initialShop: form.createShop ? toShopPayload(form) : undefined,
     };
 
     createMutation.mutate(payload, {
       onSuccess: (data) => {
         setCreated({
+          hasShop: !!data.initialShop,
           slug: data.tenant.slug,
           name: data.tenant.name,
           ownerUsername: data.owner.username,
@@ -438,7 +409,7 @@ function PlanStep({
 function OwnerStep({ form, update, errors }: StepProps) {
   return (
     <>
-      <SectionTitle title="Initial owner user" subtitle="This account can log in to the tenant subdomain immediately. Share the temporary password through a secure channel." />
+      <SectionTitle title="Initial owner user" subtitle="This account has the Owner role, and signs in at the tenant subdomain once there is a shop. Share the temporary password through a secure channel." />
       <div className="grid grid-cols-2 gap-4">
         <Field label="Username" error={errors.ownerUsername} required>
           <input
@@ -494,7 +465,7 @@ function ShopStep({ form, update, errors }: StepProps) {
     <>
       <SectionTitle
         title="First shop (optional)"
-        subtitle="Pre-create one shop so the owner can start operating immediately. They can add more shops later from inside the tenant app."
+        subtitle="Signing in needs a shop. Without one the owner has to wait until you add it from the tenant's page, where more shops are added too."
       />
       <label className="flex items-center gap-2 text-sm cursor-pointer">
         <input
@@ -505,82 +476,7 @@ function ShopStep({ form, update, errors }: StepProps) {
         />
         Create an initial shop now
       </label>
-      {form.createShop && (
-        <div className="space-y-4 pt-2">
-          <div className="grid grid-cols-3 gap-4">
-            <Field label="Shop code" error={errors.shopCode} required>
-              <input
-                value={form.shopCode}
-                onChange={(e) => update('shopCode', e.target.value.toUpperCase())}
-                placeholder="HQ"
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-            <Field label="Shop name" error={errors.shopName} required>
-              <input
-                value={form.shopName}
-                onChange={(e) => update('shopName', e.target.value)}
-                placeholder="Acme HQ"
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-            <Field label="Phone" error={errors.shopPhone} required>
-              <input
-                value={form.shopPhone}
-                onChange={(e) => update('shopPhone', e.target.value)}
-                placeholder="+91…"
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <Field label="GSTIN (15 chars)" error={errors.shopGst} required>
-              <input
-                value={form.shopGst}
-                onChange={(e) => update('shopGst', e.target.value.toUpperCase())}
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-            <Field label="PAN (10 chars)" error={errors.shopPan} required>
-              <input
-                value={form.shopPan}
-                onChange={(e) => update('shopPan', e.target.value.toUpperCase())}
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-          </div>
-          <Field label="Address line 1" error={errors.shopAddress1} required>
-            <input
-              value={form.shopAddress1}
-              onChange={(e) => update('shopAddress1', e.target.value)}
-              className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-            />
-          </Field>
-          <div className="grid grid-cols-3 gap-4">
-            <Field label="City" error={errors.shopCity} required>
-              <input
-                value={form.shopCity}
-                onChange={(e) => update('shopCity', e.target.value)}
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-            <Field label="State" error={errors.shopState} required>
-              <input
-                value={form.shopState}
-                onChange={(e) => update('shopState', e.target.value)}
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-            <Field label="Pincode (6 digits)" error={errors.shopPincode} required>
-              <input
-                value={form.shopPincode}
-                onChange={(e) => update('shopPincode', e.target.value)}
-                className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
-            </Field>
-          </div>
-        </div>
-      )}
+      {form.createShop && <ShopFields form={form} update={update} errors={errors} />}
     </>
   );
 }
@@ -616,7 +512,7 @@ function ReviewStep({ form, plans }: { form: FormState; plans: PlanListItem[] })
           <Desc label="Address" value={`${form.shopAddress1}, ${form.shopCity}, ${form.shopState} ${form.shopPincode}`} />
         </DescGrid>
       ) : (
-        <p className="text-sm text-muted-foreground">No initial shop — the owner will create one inside the tenant app.</p>
+        <p className="text-sm text-muted-foreground">No initial shop. Nobody can sign in until you add one from the tenant's page.</p>
       )}
     </>
   );
@@ -643,17 +539,7 @@ function validateStep(step: Step, form: FormState): Record<string, string> {
     if (form.ownerEmail && !/^.+@.+\..+$/.test(form.ownerEmail)) e.ownerEmail = 'Invalid email';
     if (!form.ownerPhone.trim()) e.ownerPhone = 'Required';
   }
-  if ((step === 'shop' || step === 'review') && form.createShop) {
-    if (!form.shopCode.trim()) e.shopCode = 'Required';
-    if (!form.shopName.trim()) e.shopName = 'Required';
-    if (!gstRegex.test(form.shopGst)) e.shopGst = '15 alphanumeric chars';
-    if (!panRegex.test(form.shopPan)) e.shopPan = 'Invalid PAN';
-    if (!form.shopAddress1.trim()) e.shopAddress1 = 'Required';
-    if (!form.shopCity.trim()) e.shopCity = 'Required';
-    if (!form.shopState.trim()) e.shopState = 'Required';
-    if (!pincodeRegex.test(form.shopPincode)) e.shopPincode = '6 digits';
-    if (!form.shopPhone.trim()) e.shopPhone = 'Required';
-  }
+  if ((step === 'shop' || step === 'review') && form.createShop) Object.assign(e, validateShop(form));
   return e;
 }
 
@@ -666,31 +552,6 @@ function SectionTitle({ title, subtitle }: { title: string; subtitle?: string })
         {title}
       </h2>
       {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
-    </div>
-  );
-}
-
-function Field({
-  label,
-  required,
-  hint,
-  error,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <label className="block text-xs font-medium text-muted-foreground mb-1">
-        {label} {required && <span className="text-red-500">*</span>}
-      </label>
-      {children}
-      {hint && !error && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
-      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
   );
 }
@@ -712,7 +573,7 @@ function SuccessModal({
   created,
   onClose,
 }: {
-  created: { slug: string; name: string; ownerUsername: string; ownerPassword: string };
+  created: { hasShop: boolean; slug: string; name: string; ownerUsername: string; ownerPassword: string };
   onClose: () => void;
 }) {
   useEscapeKey(true, onClose);
@@ -761,6 +622,11 @@ function SuccessModal({
             <p className="font-mono break-all">{created.ownerPassword}</p>
           </div>
         </div>
+        {!created.hasShop && (
+          <p className="mt-3 text-sm text-amber-700 dark:text-amber-400">
+            They can sign in once you add a shop from the tenant's page.
+          </p>
+        )}
         <button
           onClick={onClose}
           className="mt-5 w-full rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 transition-colors"
