@@ -94,6 +94,27 @@ describe('C. Duplicate categories', () => {
     expect(saved?.hsnCode).toBe('8518');
   });
 
+  it('C7 asks before adding a type that is already listed under another name or in another family', async () => {
+    const { tenantId } = await createInstallmentSale({ emis: [{ due: '2026-11-04', amount: 1000 }] });
+    const add = (name: string, slug: string, parentId: string | null = null, allowSimilar?: boolean) =>
+      tenantContext.runAs(tenantId, () => categoriesService.create({ name, slug, parentId, isLeaf: true, allowSimilar }));
+
+    const furniture = await add('Furniture', 'furniture');
+    await add('Wardrobe', 'wardrobe', furniture.id);
+    // The family that gained a member no longer holds products itself.
+    expect((await prisma.productCategory.findUniqueOrThrow({ where: { id: furniture.id } })).isLeaf).toBe(false);
+
+    await expect(add('Almirah', 'almirah')).rejects.toThrow(/Furniture › Wardrobe/);
+    await expect(add('Wardrobe', 'wardrobe')).rejects.toThrow(DuplicateCategoryError);
+    expect((await add('Almirah', 'almirah', null, true)).name).toBe('Almirah');
+    // Saying yes to a similar name does not allow the same name twice in one place.
+    await expect(add('Almirah', 'almirah', null, true)).rejects.toThrow(/already there/);
+
+    // A narrower type may sit under its own family's name.
+    const fan = await add('Fan', 'fan');
+    expect((await add('Ceiling Fan', 'ceiling-fan', fan.id)).parentId).toBe(fan.id);
+  });
+
   it('C6 is no business of another tenant\'s tree: the same name may exist in both', async () => {
     const a = await createInstallmentSale({ emis: [{ due: '2026-11-04', amount: 1000 }] });
     const b = await createInstallmentSale({ emis: [{ due: '2026-11-04', amount: 1000 }] });

@@ -400,6 +400,8 @@ export function useCreateCategoryMutation() {
       displayOrder?: number;
       /** How goods of this type are bought; billed unless said otherwise. */
       purchaseModes?: 'billed' | 'unbilled' | 'both';
+      /** The user was told a similar type is already listed and wants both. */
+      allowSimilar?: boolean;
     }) => {
       const { data } = await apiClient.post<ApiResponse<ProductCategory>>('/categories', {
         ...payload,
@@ -428,6 +430,7 @@ export function useUpdateCategoryMutation() {
         hsnCode?: string;
         displayOrder?: number;
         isActive?: boolean;
+        purchaseModes?: 'billed' | 'unbilled' | 'both';
         /** Move it (and everything under it) here; null for the top level. */
         parentId?: string | null;
       };

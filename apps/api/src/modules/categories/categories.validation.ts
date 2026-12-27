@@ -19,6 +19,8 @@ export const createCategorySchema = z.object({
   hsnCode: z.string().max(8).optional(),
   displayOrder: z.number().int().min(0).optional(),
   purchaseModes: purchaseModesSchema.optional(),
+  /** The person was told a similar type is already listed and wants this one too. */
+  allowSimilar: z.boolean().optional(),
 });
 
 export const updateCategorySchema = z.object({

@@ -14,7 +14,7 @@ import { useCanCheck } from '../hooks/usePermission';
 export const CategoryPurchaseModeContext = createContext<PurchaseMode | undefined>(undefined);
 
 /** Every category with its full path, for choosing where a new one goes. */
-function allWithPaths(tree: ProductCategory[] | undefined): Array<{ id: string; label: string }> {
+export function allWithPaths(tree: ProductCategory[] | undefined): Array<{ id: string; label: string }> {
   const out: Array<{ id: string; label: string }> = [];
   const walk = (nodes: ProductCategory[], trail: string[]) => {
     for (const node of nodes) {

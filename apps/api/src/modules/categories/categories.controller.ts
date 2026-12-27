@@ -42,6 +42,7 @@ export const categoriesController = {
         icon?: string | null;
         displayOrder?: number;
         purchaseModes?: 'billed' | 'unbilled' | 'both';
+        allowSimilar?: boolean;
       };
     }>,
     reply: FastifyReply,

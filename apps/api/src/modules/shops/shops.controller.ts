@@ -1,11 +1,13 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { shopsService } from './shops.service.js';
+import { getCurrentUserPermissions } from '../../middleware/permissions.js';
+import { ruleStatus } from '../roles/owner-protection.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
 export const shopsController = {
-  async list(_request: FastifyRequest, reply: FastifyReply) {
+  async list(request: FastifyRequest, reply: FastifyReply) {
     try {
-      const shops = await shopsService.list();
+      const shops = await shopsService.list(request.currentUser!.userId);
       return sendSuccess(reply, shops);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to fetch shops';
@@ -18,11 +20,11 @@ export const shopsController = {
     reply: FastifyReply,
   ) {
     try {
-      // Admins (and Owner) get the full record including userShops + bank;
-      // every other authenticated user gets the lean public projection.
-      const isAdmin =
-        request.currentUser?.role === 'owner' || request.currentUser?.role === 'admin';
-      const shop = isAdmin
+      // Whoever manages shops gets the full record (bank details still need
+      // `shops.view_bank_details`); everyone else the lean public projection.
+      const perms = await getCurrentUserPermissions(request);
+      const full = perms.includes('shops.edit') || perms.includes('shops.view_bank_details');
+      const shop = full
         ? await shopsService.getById(request.params.id)
         : await shopsService.getPublicById(request.params.id);
       if (!shop) {
@@ -43,14 +45,14 @@ export const shopsController = {
     reply: FastifyReply,
   ) {
     try {
-      const updated = await shopsService.update(request.params.id, request.body as any);
+      const updated = await shopsService.update(request.currentUser!.userId, request.params.id, request.body as any);
       if (!updated) {
         return sendError(reply, 'Shop not found', 404);
       }
       return sendSuccess(reply, updated);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to update shop';
-      return sendError(reply, message, 500);
+      return sendError(reply, message, ruleStatus(error, 500));
     }
   },
 };

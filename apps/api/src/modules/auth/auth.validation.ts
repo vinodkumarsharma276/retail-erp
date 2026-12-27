@@ -9,6 +9,9 @@ export const refreshSchema = z.object({
   refreshToken: z.string().min(1, 'Refresh token is required'),
 });
 
+/** Optional: the access token already says which session to end. */
+export const logoutSchema = z.object({ refreshToken: z.string().optional() }).nullish();
+
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().min(1, 'Current password is required'),

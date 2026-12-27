@@ -3,9 +3,9 @@
 ## Purpose and scope
 
 The tenant left-rail **Settings** entry opens `/settings`. Its actual nested tabs are
-**Form Builder** (`/settings/forms`), **Category Manager** (`/settings/categories`), and
-**Roles & Users** (`/settings/roles`), whose inner tabs are **Roles** and **Users**.
-There is no general app-settings or shop-editor tab in this screen.
+**Form Builder** (`/settings/forms`), **Category Manager** (`/settings/categories`),
+**Roles & Users** (`/settings/roles`), whose inner tabs are **Roles** and **Users**, and
+**Shops** (`/settings/shops`, since 2026-12-27). There is no general app-settings tab.
 Personal `/preferences` is a separate authenticated screen, not a Settings tab.
 See [authentication and access](authentication-and-access.md) for session and permission
 resolution and [platform administration](platform-administration.md) for subscription controls.
@@ -15,7 +15,7 @@ resolution and [platform administration](platform-administration.md) for subscri
 | Surface | Status | Evidence / limits |
 |---|---|---|
 | API | Implemented, with gaps | Forms, category/attribute, role/override, user and shop APIs exist; route guards and scope differ below. |
-| Web | Implemented, partial API coverage | Three Settings tabs; nested role/user management. No user-create, user-deactivate or shop-details editor in these tabs. |
+| Web | Implemented, partial API coverage | Four Settings tabs, with role, user and shop-details management. Shops cannot be created or switched off here. |
 | Flutter | Planned | Approved new target for all authorized tenant roles, with eventual authorized web parity; existing Expo is legacy, not Flutter delivery. |
 
 Reviewed **2026-11-10** against source, not runtime-certified. The API is the contract
@@ -38,7 +38,11 @@ authority; a visible control or permission-catalog entry is not proof of API sup
 - Categories form a tenant-wide tree with parent, slug, level/path, leaf flag, icon,
   HSN, order and purchase mode (`billed`, `unbilled`, `both`; default `billed`).
   Service duplicate checks include inactive sibling categories and normalized name/slug
-  clashes. Category deletion is soft and refuses categories containing products or active
+  clashes. Adding one also checks the whole tree for the same type under this or another name
+  (`sameCategoryName`: an "Almirah" is the "Furniture › Wardrobe") and answers 409 unless
+  `allowSimilar: true` says the user wants both; families the new type would sit in do not
+  count, so "Fan" can hold a "Ceiling Fan". A family that gains a type stops being a leaf.
+  Category deletion is soft and refuses categories containing products or active
   children. Attribute deletion marks it inactive; attribute reads select the category's
   own active attributes, not inherited ancestor attributes (`?includeSubcategories=true`
   adds those of every category under it, once per name, for the stock list's columns).
@@ -62,20 +66,26 @@ authority; a visible control or permission-catalog entry is not proof of API sup
   or cloning a role, adding to a role, switching a role back on, creating a user, allowing an
   exception and lifting a block. Resetting the password of someone who holds one the caller lacks is
   refused too. Keeping what a role or person already has is always allowed.
+- **Shops** (2026-12-27): changing someone's shops is all or nothing. Each shop added must be an
+  active one of the business (400), and anyone who is not an Owner can add or take away only shops
+  they have themselves (403). The same goes for creating a user, editing a shop's details, and
+  resetting the password of someone who has a shop the caller does not (signing in as them would be
+  a way round).
 - Password reset accepts an override of at least eight characters or generates a password,
   returns the new plaintext once in the response and revokes refresh tokens. User
   deactivation (`DELETE /users/:id` or `PUT /users/:id` with `isActive: false`) also revokes
   refresh tokens, and authentication refuses a switched-off user on their next request.
 - A role switched off (`PUT /roles/:id` `{ isActive: false }`) grants nothing to its users;
   system roles cannot be switched off. `PUT /roles/:id` changes only name, description and
-  the switch. Users' grants come from `roleId`; `PUT /users/:id` refuses `role`, and
+  the switch. A user's legacy `role` label follows the role: its own name for a system role,
+  `others` for a custom role or none. Users' grants come from `roleId`; `PUT /users/:id` refuses `role`, and
   `POST /users` links the tenant role with the given code
   ([authentication and access](authentication-and-access.md#decisions-and-review-checkpoint)).
 
 ## Access, tenancy, and shop scope
 
 - The rail uses `nav.settings`; the parent page requires `settings.view`. Child guards require
-  `forms.view`, `categories.list`, or either `roles.list` / `users.list`, respectively.
+  `forms.view`, `categories.list`, either `roles.list` / `users.list`, or `shops.edit`, respectively.
   Write controls are not substitutes for API guards.
 - Forms writes are gated by `dynamic_forms`; roles-module writes, including its user-role,
   password-reset and override endpoints, are gated by `custom_roles`. Their reads stay
@@ -85,9 +95,9 @@ authority; a visible control or permission-catalog entry is not proof of API sup
   not selected-shop filtering: role/user lists, category trees and definition lists are
   tenant-wide. An optional form `shopId` is configuration selection, not an assignment check.
 - Shop list requires `shops.list` or `shop.switch`, but lists the tenant's shops, not only
-  the caller's assignments. Shop-by-ID needs authentication: owner/admin legacy role names
-  select the full projection; other callers get invoice-oriented public fields without
-  bank/user-assignment data. Independently, response field filtering requires
+  the caller's assignments, each with `access.edit`. Shop-by-ID needs authentication:
+  `shops.edit` or `shops.view_bank_details` gives the full record, other callers get
+  invoice-oriented public fields. Independently, response field filtering requires
   `shops.view_bank_details` for bank fields.
 - `limits.max_shops` / `limits.max_users` exist in the feature catalog; these reviewed
   management services do not enforce numeric capacity limits. Do not promise plan caps.
@@ -99,16 +109,20 @@ authority; a visible control or permission-catalog entry is not proof of API sup
 2. Select a form, add a field, edit its label/type/rules/options/dependency, move it up/down,
    or confirm deletion. Creating a definition takes a lowercase underscore-style name and
    optional description; the web create flow does not expose the API's shop-specific option.
-3. Expand the category tree, add a root or child, then select a category to edit details or
-   manage attributes. Resolve duplicate-name errors rather than creating near-duplicates.
+3. Expand the category tree, add a root or child with the shared **New product type** pop-up
+   (use the type already listed, or "Add it anyway"), then select a category to edit details or
+   manage attributes.
    The API supports category soft deletion; this page exposes attribute deletion, not a
    category-delete workflow.
 4. In Roles, select/create/clone a role, search/group its grants, save or discard the draft.
    Checking a grant adds prerequisites; unchecking removes dependents. Delete only an unused
    custom role. API failures remain authoritative even when a UI group is editable.
-5. In Users, search users, assign a role, edit allowed shops, reset a password, or open
+5. In Users, add someone (name, phone, username, first password, role, shops), edit their name and
+   contact details, switch them off or back on, search users, assign a role, edit allowed shops, reset a password, or open
    overrides. Choose inherit/allow/deny and save the complete override set. Shop assignment
    requires at least one UUID; the first submitted shop becomes primary.
+6. In Shops, edit a shop's name, GST number, PAN, address, contact, logo address and bank details.
+   Only changed fields are sent; bank details show only with `shops.view_bank_details`.
 
 ## API contracts and data
 
@@ -135,7 +149,8 @@ Controllers generally return `{ success, data }`; `/users` list is paginated.
 | `/roles/users/:userId/role` PUT | `users.change_role`; `{ roleId: UUID or null }` (400 when left out). |
 | `/roles/users/:userId/reset-password` POST | `users.reset_password`; optional `{ password }` (8+ characters); returns `{ newPassword }`. |
 | `/roles/users/:userId/permissions` GET / PUT | `users.edit_permissions`; baseline/grants/denies/raw effective set; PUT `{ grants, denies }`. |
-| `/users` GET / POST; `/users/:id` GET / PUT / DELETE | `users.list` / `users.create`; then `users.list` / `users.edit` / `users.deactivate`. DELETE deactivates; PUT `isActive: false` also ends sessions; PUT refuses `role`. |
+| `/users` GET / POST; `/users/:id` GET / PUT / DELETE | `users.list` / `users.create`; then `users.list` / `users.edit` / `users.deactivate`. DELETE deactivates; PUT `isActive` also needs `users.deactivate`, and `false` ends sessions; PUT refuses `role`. |
+| `/users/assignable-shops` GET | `users.create` or `users.assign_to_shops`; active shops `{ id, name, code, canAssign }`. |
 | `/users/:id/assign-shops` PUT | `users.assign_to_shops`; nonempty `{ shopIds: UUID[] }`. |
 | `/shops` GET; `/shops/:id` GET / PUT | Either `shops.list` or `shop.switch`; then authentication only / `shops.edit`. No shop-create route here. |
 | `/lookup/cities?q=...` GET | Authentication only; tenant-wide customer/distributor cities, substring case-insensitive query, trimmed/deduplicated/sorted, up to 500 rows per source. |
@@ -146,11 +161,12 @@ letters/digits/underscores (100), labels 200. Category slugs use lowercase hyphe
 segments; HSN length is at most eight. Attribute names use lowercase underscores.
 JSON options/rules/dependencies are permissive `z.any()`, not deeply schema-certified.
 
-User creation takes username (3–100), password (minimum eight), name, optional email,
-phone, legacy role (`admin`, `accountant`, `others`, `employee`), mobile-only flag and
-nonempty shop IDs; it does not accept `owner` or directly bind `roleId`.
+User creation takes username (3–100, no spaces), password (minimum eight), name, optional email,
+phone, mobile-only flag, nonempty shop IDs, and one of `roleId` (any role the caller may hand out)
+or `role` (`admin`, `accountant`, `others`, `employee`).
 Shop update supports name, GST/PAN, address/city/state/pincode, phone/email,
-bank name/account/IFSC/branch, logo URL and active flag, not shop code.
+bank name/account/IFSC/branch, logo URL and active flag, not shop code. GST number, PAN, pincode
+and IFSC are checked and upper-cased; name, address, city, state and phone cannot be blank.
 
 ## Web behavior
 
@@ -158,7 +174,7 @@ Form Builder has a definition sidebar and expandable field editor with type badg
 required/hidden markers, options editor, regex/min/max/length rules and field/value
 dependency controls. Category Manager has a recursive tree, root/child creation,
 detail editing and inline attribute add/edit/delete; its attribute-type menu is narrower
-than the API enum. Category detail editing exposes name, icon and HSN, and **Move under…**
+than the API enum. Category detail editing exposes name, icon, HSN and how it is bought, and **Move under…**
 (`categories.edit`) picks a new parent from the full tree (minus itself and its sub-tree) or
 the top level.
 
@@ -233,6 +249,11 @@ OP3, ordinary Admin work, passed before and after); full API suite 507 tests pas
 typecheck` clean. Roles & Users was driven in a browser against a private seeded database as an
 Admin, an Admin trusted with roles and exceptions, and the only active Owner.
 
+2026-12-27 (users, shops, categories): `owner-protection.test.ts` OP9–OP16 and
+`category-duplicates.test.ts` C7 failed before the fixes. Adding, editing and switching users,
+editing a shop, and the category pop-up were driven in a browser with made-up data as an Owner, an
+Admin with one shop and an Accountant.
+
 The rest of this document is source inspection only.
 Existing related tests: [category normalization unit tests](../../apps/api/tests/unit/category-duplicates.test.ts),
 [category integration tests](../../apps/api/tests/integration/category-duplicates.test.ts),
@@ -260,15 +281,25 @@ Acceptance cases for a later verification:
 
 User creation and updates no longer touch only the legacy role enum (fixed 2026-11-15).
 Roles endpoints lack route-level Zod body schemas (role update now ignores fields other than
-name, description and `isActive`). Shop-assignment IDs have UUID validation but the reviewed
-service does not explicitly validate every referenced shop's tenant/active state.
-Replacing shop assignments deletes old rows before inserting new ones without a shared
-transaction; a failed replacement must not be assumed to preserve prior assignments.
-Review these paths before promising robust provisioning or hostile-input certification.
-Capacity enforcement, shop creation, a full user lifecycle UI and fine-grained button guards
-are not supplied by these Settings tabs.
+name, description and `isActive`). Renaming a category checks its siblings only, not synonyms.
+Switching a shop off is possible through `PUT /shops/:id` with `shops.edit` (the separate
+`shops.deactivate` key is not checked) and is deliberately not offered on the web.
+Capacity enforcement and shop creation are not supplied by these Settings tabs.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (users, shops and categories; the owner asked for every reported gap to be fixed and
+left the choices to us, so the safest reasonable one was taken):
+
+- Taking away a shop is limited like giving one: an Admin of one shop cannot remove someone from
+  another. They can still choose which of the person's shops is the login shop.
+- An Admin without every shop can no longer reset the password of someone who has more shops. An
+  Owner, or an Admin with those shops, can.
+- Managing bank feeds has its own permission, `bank.manage_feeds`. The migration gives it to every
+  Owner and Admin role, so no one in those roles loses feeds. Someone on a custom role who kept
+  feeds only through an old "admin" label does lose them until the role is given the permission.
+- A type already listed under another name is a question, not a refusal, because two similar types
+  are sometimes right.
 
 2026-12-27 (Owner accounts; the owner approved the fix and left the details to us): before this, an
 Admin could give themselves the Owner role or reset an Owner's password, because the routes checked

@@ -33,6 +33,8 @@ declare module 'fastify' {
       tenantId: string;
       shopId: string;
       isMobileOnly: boolean;
+      /** The sign-in this token belongs to. */
+      sessionId?: string;
       permissions?: Set<string>;
       roleId?: string | null;
     };

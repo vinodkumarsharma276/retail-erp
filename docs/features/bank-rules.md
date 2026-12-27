@@ -61,9 +61,8 @@ Shared [bank access](bank-overview.md) applies: `bank.reconciliation`, `nav.bank
 - Accounts/list and connection management enforce account tenant/shop scope.
 - `bank.statement_files` is required to enable `keepOriginalFiles`; disabling is allowed.
 - Feed list remains readable with `bank.view` without the feed add-on to show upgrade/readiness.
-  Connect/update/disconnect additionally require `bank.api_feeds`, `bank.view` and the existing
-  **owner/admin role guard** (`authorize([ADMIN])`, with owner implicit allowance).
-  This is an actual role-based exception, not permission-only policy.
+  Connect/update/disconnect additionally require `bank.api_feeds` and the `bank.manage_feeds`
+  permission (Owner and Admin by default). Until 2026-12-27 they followed the old role name.
 - Feed manual sync requires `bank.upload_statement` and `bank.api_feeds`; run history requires
   `bank.view` and the add-on. All retain base bank-feature/auth/shop checks.
 
@@ -74,7 +73,7 @@ Shared [bank access](bank-overview.md) applies: `bank.reconciliation`, `nav.bank
    were updated. Delete an unwanted rule, then explicitly recategorize affected statements if needed.
 3. Adjust review thresholds and save; expect flags across the tenant to change while human
    review decisions persist. Toggle original-file retention only when entitled.
-4. With feed add-on and owner/admin role, connect an eligible provider/account with start date
+4. With feed add-on and `bank.manage_feeds`, connect an eligible provider/account with start date
    and automatic-sync preference. First sync runs immediately; connection can succeed while
    first sync returns an error. Read that error, retry sync, inspect history or pause/disconnect.
 5. Use Demo only as demonstration data. Federal is marked unavailable; do not enter credentials
@@ -128,7 +127,7 @@ saves the four thresholds, not baseCurrency. Retention card shows locked upgrade
 without entitlement. Read-only users see settings/rules without write controls.
 
 Feed UI shows provider readiness, connection status, sync results, pause/auto-sync/disconnect,
-and run-history drawer. Owner/admin controls and upload-permission sync are separate.
+and run-history drawer. Connection controls (`bank.manage_feeds`) and upload-permission sync are separate.
 Queries for rules/accounts/feeds are distinct from transaction invalidation; ensure refreshed
 metadata after related mutations. “Every morning” UI copy is conditional on scheduler setup.
 

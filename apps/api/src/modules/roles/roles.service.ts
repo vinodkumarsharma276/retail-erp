@@ -10,6 +10,7 @@ import {
   canSetPassword,
   countActiveOwners,
   isOwnerRole,
+  labelFor,
   loadStanding,
   removingAnOwner,
   requireAssignable,
@@ -221,6 +222,7 @@ export const rolesService = {
           orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
           select: {
             isPrimary: true,
+            shopId: true,
             shop: { select: { id: true, code: true, name: true } },
           },
         },
@@ -253,23 +255,17 @@ export const rolesService = {
   async assignUserRole(actorId: string, userId: string, roleId: string | null) {
     const { actor, target } = await requireManageable(actorId, userId);
     let staysOwner = false;
-    let legacyRole: 'owner' | 'admin' | 'accountant' | 'others' | 'employee' | undefined;
+    let label = labelFor(null);
     if (roleId) {
       const role = await prisma.role.findUnique({ where: { id: roleId }, include: withKeys });
       if (!role) throw new Error('Role not found');
       requireAssignable(actor, role, keysOf(role));
       staysOwner = isOwnerRole(role);
-      // Mirror the legacy enum when the assigned role is one of the system roles.
-      if (['owner', 'admin', 'accountant', 'others', 'employee'].includes(role.code)) {
-        legacyRole = role.code as typeof legacyRole;
-      }
+      label = labelFor(role);
     }
     const save = (db: Prisma.TransactionClient) => db.user.update({
       where: { id: userId },
-      data: {
-        roleId,
-        ...(legacyRole ? { role: legacyRole } : {}),
-      },
+      data: { roleId, role: label },
     });
     const updated =
       target.isOwner && target.isActive && !staysOwner ? await removingAnOwner(userId, save) : await save(prisma);

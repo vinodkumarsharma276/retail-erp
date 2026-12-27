@@ -49,8 +49,10 @@ export const authController = {
       return sendError(reply, 'No active shop is assigned to this user', 403);
     }
 
+    const sessionId = crypto.randomUUID();
     const accessToken = request.server.jwt.sign(
       {
+        sid: sessionId,
         userId: user.id,
         username: user.username,
         role: user.role,
@@ -64,7 +66,7 @@ export const authController = {
     const refreshToken = crypto.randomUUID();
     const refreshHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
-    await authService.storeRefreshToken(user.id, tenantId, refreshHash, request.headers['user-agent']);
+    await authService.storeRefreshToken(user.id, tenantId, refreshHash, sessionId, request.headers['user-agent']);
     await authService.updateLastLogin(user.id);
 
     return sendSuccess(reply, {
@@ -106,10 +108,6 @@ export const authController = {
       return sendError(reply, 'Invalid or expired refresh token', 401);
     }
 
-    // Revoke old token
-    await authService.revokeRefreshToken(tokenHash);
-
-    // Issue new tokens
     const selectedShop =
       stored.user.userShops.find((us) => us.isPrimary && us.shop.isActive)?.shop ??
       stored.user.userShops.find((us) => us.shop.isActive)?.shop;
@@ -117,8 +115,22 @@ export const authController = {
       return sendError(reply, 'No active shop is assigned to this user', 403);
     }
 
+    const sessionId = stored.sessionId ?? crypto.randomUUID();
+    const newRefreshToken = crypto.randomUUID();
+    const rotated = await authService.rotateRefreshToken(tokenHash, {
+      userId: stored.userId,
+      tenantId,
+      tokenHash: crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
+      sessionId,
+      deviceInfo: stored.deviceInfo,
+    });
+    if (!rotated) {
+      return sendError(reply, 'Invalid or expired refresh token', 401);
+    }
+
     const accessToken = request.server.jwt.sign(
       {
+        sid: sessionId,
         userId: stored.user.id,
         username: stored.user.username,
         role: stored.user.role,
@@ -128,10 +140,6 @@ export const authController = {
       },
       { expiresIn: config.jwt.accessExpiresIn },
     );
-
-    const newRefreshToken = crypto.randomUUID();
-    const newRefreshHash = crypto.createHash('sha256').update(newRefreshToken).digest('hex');
-    await authService.storeRefreshToken(stored.userId, tenantId, newRefreshHash);
 
     return sendSuccess(reply, { accessToken, refreshToken: newRefreshToken });
   },
@@ -197,12 +205,12 @@ export const authController = {
     return sendSuccess(reply, saved ?? {});
   },
 
-  async logout(request: FastifyRequest<{ Body: { refreshToken: string } }>, reply: FastifyReply) {
-    const { refreshToken } = request.body;
-    if (refreshToken) {
-      const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-      await authService.revokeRefreshToken(tokenHash);
-    }
+  async logout(request: FastifyRequest<{ Body?: { refreshToken?: string } | null }>, reply: FastifyReply) {
+    const refreshToken = request.body?.refreshToken;
+    await authService.endSession(request.currentUser!.userId, {
+      sessionId: request.currentUser!.sessionId,
+      tokenHash: refreshToken ? crypto.createHash('sha256').update(refreshToken).digest('hex') : undefined,
+    });
     return sendSuccess(reply, { message: 'Logged out successfully' });
   },
 
@@ -259,11 +267,9 @@ export const authController = {
 
     const newShopId = request.body.shopId;
 
+    const { userId, username, role, isMobileOnly, sessionId } = request.currentUser;
     const accessToken = request.server.jwt.sign(
-      {
-        ...request.currentUser,
-        shopId: newShopId,
-      },
+      { ...(sessionId ? { sid: sessionId } : {}), userId, username, role, tenantId, shopId: newShopId, isMobileOnly },
       { expiresIn: config.jwt.accessExpiresIn },
     );
 

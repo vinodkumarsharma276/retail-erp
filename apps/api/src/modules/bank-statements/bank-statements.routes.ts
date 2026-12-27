@@ -1,12 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { FeatureKey, UserRole } from '@retailerp/shared-types';
+import { FeatureKey } from '@retailerp/shared-types';
 import { authenticate } from '../../middleware/auth.js';
 import { featureGate } from '../../middleware/feature-gate.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { shopScope } from '../../middleware/shop-scope.js';
 import { bankStatementsController as c } from './bank-statements.controller.js';
 import { feedsController as f } from './feeds/feeds.controller.js';
-import { authorize } from '../../middleware/rbac.js';
 
 /**
  * Bank statement analysis: upload PDF / Excel / CSV / image statements, parse
@@ -43,13 +42,13 @@ export async function bankStatementRoutes(app: FastifyInstance) {
   app.delete('/accounts/:id', can('bank.reconcile'), c.deleteAccount as any);
 
   // Automatic bank feeds (paid add-on). The list stays open so the UI can offer the upgrade;
-  // connecting holds bank credentials, so it is owner/admin only.
+  // connecting holds bank credentials, so it has its own permission (Owner and Admin by default).
   const feedsOn = featureGate(FeatureKey.BANK_API_FEEDS);
-  const ownerAdmin = [...base, authorize([UserRole.ADMIN]), requirePermission('bank.view'), feedsOn];
+  const manageFeeds = [...base, requirePermission('bank.manage_feeds'), feedsOn];
   app.get('/feeds', can('bank.view'), f.list as any);
-  app.post('/feeds', { preHandler: ownerAdmin }, f.connect as any);
-  app.patch('/feeds/:id', { preHandler: ownerAdmin }, f.update as any);
-  app.delete('/feeds/:id', { preHandler: ownerAdmin }, f.disconnect as any);
+  app.post('/feeds', { preHandler: manageFeeds }, f.connect as any);
+  app.patch('/feeds/:id', { preHandler: manageFeeds }, f.update as any);
+  app.delete('/feeds/:id', { preHandler: manageFeeds }, f.disconnect as any);
   app.post('/feeds/:id/sync', { preHandler: [...base, requirePermission('bank.upload_statement'), feedsOn] }, f.sync as any);
   app.get('/feeds/:id/runs', { preHandler: [...base, requirePermission('bank.view'), feedsOn] }, f.runs as any);
 

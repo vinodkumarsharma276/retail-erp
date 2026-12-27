@@ -121,6 +121,9 @@ npm run docs:test                             # context-checker regression tests
 - Routes that change users or roles also go through `modules/roles/owner-protection.ts`: only an
   Owner manages Owner accounts, Owner-level permissions (`OWNER_LEVEL_PERMISSIONS`, what the default
   Admin lacks) are handed out only by someone who holds them, and one active Owner always remains.
+  Anyone else can give, take away or edit only shops they have themselves.
+- Each sign-in is a session (`sid` in the access token, `session_id` on its refresh tokens):
+  revoking a user's refresh tokens ends their access tokens at once.
 - `middleware/field-access.ts` strips sensitive fields (cost price, Aadhaar, bank details) from
   responses unless the caller has permission.
 - New permission keys go in `packages/shared-types/src/permissions.ts`; to grant them to existing

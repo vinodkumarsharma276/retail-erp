@@ -27,8 +27,9 @@ const CUSTOMER_SEARCH_BASE = ['nav.customer_search', 'customer_search.list', 'cu
 const CUSTOMER_SEARCH_ALL = [...CUSTOMER_SEARCH_BASE, 'customer_search.edit', 'customer_search.delete', 'customer_search.import', 'customer_search.export'];
 
 const NEW_DEFAULTS: Record<string, string[]> = {
-  owner: ['installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', ...CUSTOMER_SEARCH_ALL],
+  owner: ['bank.manage_feeds', 'installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', ...CUSTOMER_SEARCH_ALL],
   admin: [
+    'bank.manage_feeds',
     'roles.list',
     'installments.revert_payment',
     'purchases.create_unbilled',

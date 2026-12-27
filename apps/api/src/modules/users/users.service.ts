@@ -2,7 +2,15 @@ import bcrypt from 'bcryptjs';
 import type { Prisma } from '@prisma/client';
 import { prisma, tenantStamped } from '../../config/database.js';
 import { tenantContext } from '../../config/tenant-context.js';
-import { loadStanding, removingAnOwner, requireAssignable, requireManageable } from '../roles/owner-protection.js';
+import {
+  hasShop,
+  labelFor,
+  loadStanding,
+  removingAnOwner,
+  requireAssignable,
+  requireManageable,
+  requireShopChange,
+} from '../roles/owner-protection.js';
 
 const SALT_ROUNDS = 10;
 
@@ -101,7 +109,8 @@ export const usersService = {
     fullName: string;
     email?: string | null;
     phone: string;
-    role: string;
+    role?: string;
+    roleId?: string;
     isMobileOnly?: boolean;
     shopIds: string[];
   }) {
@@ -122,13 +131,16 @@ export const usersService = {
     }
     // Grants come from the tenant's role row; the legacy enum alone grants nothing.
     const role = await prisma.role.findFirst({
-      where: { code: data.role },
+      where: data.roleId ? { id: data.roleId } : { code: data.role },
       select: { id: true, code: true, rolePermissions: { select: { permission: { select: { key: true } } } } },
     });
     if (!role) {
-      throw new Error(`Role ${data.role} not found`);
+      throw new Error(`Role ${data.role ?? data.roleId} not found`);
     }
-    requireAssignable(await loadStanding(actorId), role, role.rolePermissions.map((rp) => rp.permission.key));
+    const actor = await loadStanding(actorId);
+    requireAssignable(actor, role, role.rolePermissions.map((rp) => rp.permission.key));
+    const shopIds = [...new Set(data.shopIds)];
+    await requireShopChange(prisma, actor, [], shopIds);
 
     const user = await prisma.user.create({
       data: {
@@ -138,11 +150,11 @@ export const usersService = {
         fullName: data.fullName,
         email: data.email,
         phone: data.phone,
-        role: data.role as any,
+        role: labelFor(role),
         roleId: role.id,
         isMobileOnly: data.isMobileOnly ?? false,
         userShops: {
-          create: data.shopIds.map((shopId, index) => ({
+          create: shopIds.map((shopId, index) => ({
             tenantId,
             shopId,
             isPrimary: index === 0, // First shop is primary
@@ -263,27 +275,40 @@ export const usersService = {
     return updated;
   },
 
-  async assignShops(actorId: string, userId: string, shopIds: string[]) {
+  /** The business's active shops, marking the ones this person may give to others. */
+  async assignableShops(actorId: string) {
+    const [actor, shops] = await Promise.all([
+      loadStanding(actorId),
+      prisma.shop.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
+    ]);
+    return shops.map((shop) => ({ ...shop, canAssign: hasShop(actor, shop.id) }));
+  },
+
+  /** Replaces someone's shops, all or nothing. The first one is their login shop. */
+  async assignShops(actorId: string, userId: string, wanted: string[]) {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (!existing) {
       return null;
     }
-    await requireManageable(actorId, userId);
+    const { actor } = await requireManageable(actorId, userId);
+    const shopIds = [...new Set(wanted)];
 
-    // Remove all existing shop assignments
-    await prisma.userShop.deleteMany({
-      where: { userId },
-    });
+    await prisma.$transaction(async (tx) => {
+      // Two changes to one person at once are made one after the other.
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+      const had = (await tx.userShop.findMany({ where: { userId }, select: { shopId: true } })).map((s) => s.shopId);
+      await requireShopChange(tx, actor, had, shopIds);
 
-    // Create new shop assignments
-    await prisma.userShop.createMany({
-      data: tenantStamped<Prisma.UserShopCreateManyInput>(
-        shopIds.map((shopId, index) => ({
-          userId,
-          shopId,
-          isPrimary: index === 0,
-        })),
-      ),
+      await tx.userShop.deleteMany({ where: { userId } });
+      await tx.userShop.createMany({
+        data: tenantStamped<Prisma.UserShopCreateManyInput>(
+          shopIds.map((shopId, index) => ({
+            userId,
+            shopId,
+            isPrimary: index === 0,
+          })),
+        ),
+      });
     });
 
     // Return updated user with shops

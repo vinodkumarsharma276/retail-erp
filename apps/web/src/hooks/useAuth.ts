@@ -41,7 +41,7 @@ export function useLoginMutation() {
 export function useLogoutMutation() {
   return useMutation({
     mutationFn: async () => {
-      await apiClient.post('/auth/logout');
+      await apiClient.post('/auth/logout', { refreshToken: localStorage.getItem('refreshToken') ?? undefined });
     },
   });
 }

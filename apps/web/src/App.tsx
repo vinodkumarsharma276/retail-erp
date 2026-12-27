@@ -40,6 +40,7 @@ import { SettingsPage } from './pages/settings/SettingsPage';
 import { FormBuilderPage } from './pages/settings/FormBuilderPage';
 import { CategoryManagerPage } from './pages/settings/CategoryManagerPage';
 import RolesUsersPage from './pages/settings/RolesUsersPage';
+import { ShopsPage } from './pages/settings/ShopsPage';
 import PreferencesPage from './pages/preferences/PreferencesPage';
 import { ProtectedRoute, getDefaultRoute } from './routes/ProtectedRoute';
 import { PermissionGuard } from './routes/PermissionGuard';
@@ -252,6 +253,9 @@ function App() {
               </Route>
               <Route element={<PermissionGuard anyOf={['roles.list', 'users.list']} />}>
                 <Route path="roles" element={<RolesUsersPage />} />
+              </Route>
+              <Route element={<PermissionGuard anyOf={['shops.edit']} />}>
+                <Route path="shops" element={<ShopsPage />} />
               </Route>
             </Route>
           </Route>
