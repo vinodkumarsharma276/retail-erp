@@ -1,5 +1,9 @@
 import { apiClient } from '../lib/api-client';
-import type { PermissionGroup, ShopListItem } from '@retailerp/shared-types';
+import type { PermissionDef, PermissionGroup, ShopListItem } from '@retailerp/shared-types';
+
+/** The catalog as this user sees it: `canGrant` is false for access only an Owner can give. */
+export type GrantablePermission = PermissionDef & { canGrant: boolean };
+export type GrantableGroup = Omit<PermissionGroup, 'permissions'> & { permissions: GrantablePermission[] };
 
 export interface RoleSummary {
   id: string;
@@ -10,6 +14,8 @@ export interface RoleSummary {
   isActive: boolean;
   userCount: number;
   permissions: string[];
+  /** What this user may do with the role: change it, or give it (or a copy) to someone. */
+  access: { edit: boolean; handOut: boolean };
 }
 
 export interface UserSummary {
@@ -23,7 +29,10 @@ export interface UserSummary {
   isActive: boolean;
   isMobileOnly: boolean;
   lastLoginAt: string | null;
+  /** The seed default password if they still use it, when this user may reset it. */
   knownPassword: string | null;
+  /** What this user may do to the account, before their own permissions are checked. */
+  access: { manage: boolean; changeRole: boolean; resetPassword: boolean };
   customRole: { id: string; code: string; name: string } | null;
   userShops: Array<{ isPrimary: boolean; shop: { id: string; code: string; name: string } }>;
 }
@@ -31,7 +40,7 @@ export interface UserSummary {
 const unwrap = <T>(p: Promise<{ data: { data: T } }>) => p.then((r) => r.data.data);
 
 export const rolesApi = {
-  catalog: () => unwrap<PermissionGroup[]>(apiClient.get('/roles/permissions/catalog')),
+  catalog: () => unwrap<GrantableGroup[]>(apiClient.get('/roles/permissions/catalog')),
   listShops: () => unwrap<ShopListItem[]>(apiClient.get('/auth/shops')),
   listRoles: () => unwrap<RoleSummary[]>(apiClient.get('/roles')),
   getRole: (id: string) => unwrap<RoleSummary>(apiClient.get(`/roles/${id}`)),

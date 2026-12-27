@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Shield, Users, Plus, Save, Trash2, Copy, Search, X, Eye, EyeOff, RefreshCw, Check, ChevronRight, ChevronDown, ListChecks, Store, ShieldCheck, ShieldAlert, ShieldOff, KeyRound, Loader2 } from 'lucide-react';
-import { rolesApi, type RoleSummary, type UserSummary } from '../../api/roles-api';
-import type { PermissionGroup } from '@retailerp/shared-types';
+import { rolesApi, type GrantableGroup, type RoleSummary, type UserSummary } from '../../api/roles-api';
 import { dependentsOf, prerequisitesFor } from '@retailerp/shared-types';
 import { useToastStore } from '../../stores/toast-store';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -11,6 +10,9 @@ import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { RefreshButton } from '../../components/ui/refresh-button';
 
 type Tab = 'roles' | 'users';
+
+const OWNER_ONLY_ACCOUNT = "Only an Owner can change an Owner's account";
+const OWNER_ONLY_ACCESS = 'Only an Owner can give access you do not have yourself';
 
 export default function RolesUsersPage() {
   const [tab, setTab] = useState<Tab>('roles');
@@ -76,8 +78,6 @@ function RolesPanel() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [showOnlyGranted, setShowOnlyGranted] = useState(false);
 
-  /** Allowed to look, not to change. */
-  const readOnly = !can('roles.edit_permissions');
 
   // Auto-select first role
   useEffect(() => {
@@ -85,6 +85,17 @@ function RolesPanel() {
   }, [rolesQ.data, selectedId]);
 
   const selectedRole = rolesQ.data?.find((r) => r.id === selectedId) ?? null;
+
+  /** Allowed to look, not to change. */
+  const readOnly = !can('roles.edit_permissions') || !selectedRole?.access.edit;
+
+  /** Access this user can't add to the role; taking it away is still allowed. */
+  const locked = useMemo(() => {
+    const has = new Set(selectedRole?.permissions);
+    return new Set(
+      (catalogQ.data ?? []).flatMap((g) => g.permissions).filter((p) => !p.canGrant && !has.has(p.key)).map((p) => p.key),
+    );
+  }, [catalogQ.data, selectedRole]);
 
   // Sync draft perms when role changes
   useEffect(() => {
@@ -159,10 +170,11 @@ function RolesPanel() {
     });
   };
 
-  const toggleGroup = (group: PermissionGroup, on: boolean) => {
+  const toggleGroup = (group: GrantableGroup, on: boolean) => {
     setDraftPerms((prev) => {
       const next = new Set(prev);
       for (const p of group.permissions) {
+        if (on && locked.has(p.key)) continue;
         if (on) withPrerequisites(next, p.key);
         else withoutDependents(next, p.key);
       }
@@ -238,7 +250,9 @@ function RolesPanel() {
                 </p>
                 {readOnly && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    You can see what this role holds but not change it.
+                    {selectedRole.access.edit
+                      ? 'You can see what this role holds but not change it.'
+                      : 'Only an Owner can change the Owner role.'}
                   </p>
                 )}
               </div>
@@ -288,7 +302,8 @@ function RolesPanel() {
                     if (!name) return;
                     cloneMut.mutate({ id: selectedRole.id, code, name });
                   }}
-                  disabled={readOnly}
+                  disabled={!can('roles.create') || !selectedRole.access.handOut}
+                  title={selectedRole.access.handOut ? undefined : OWNER_ONLY_ACCESS}
                   className="inline-flex items-center gap-1 rounded-md border bg-field px-3 py-1.5 text-sm hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Copy className="h-4 w-4" /> Clone
@@ -330,6 +345,7 @@ function RolesPanel() {
                 .map(({ group, perms }) => {
                   const granted = perms.filter((p) => draftPerms.has(p.key)).length;
                   const allOn = granted === perms.length;
+                  const canAddMore = perms.some((p) => !draftPerms.has(p.key) && !locked.has(p.key));
                   const partial = granted > 0 && granted < perms.length;
                   // Auto-expand when filtering, or when explicitly expanded
                   const isOpen = !!search || expandedGroups.has(group.module);
@@ -374,10 +390,10 @@ function RolesPanel() {
                           ref={(el) => {
                             if (el) el.indeterminate = partial;
                           }}
-                          onChange={(e) => toggleGroup(group, e.target.checked)}
+                          onChange={() => toggleGroup(group, canAddMore)}
                           disabled={readOnly}
                           className="h-4 w-4 disabled:cursor-not-allowed disabled:opacity-50"
-                          title={allOn ? 'Uncheck all in this group' : 'Check all in this group'}
+                          title={canAddMore ? 'Check all in this group' : 'Uncheck all in this group'}
                         />
                       </div>
                       {isOpen && (
@@ -387,7 +403,8 @@ function RolesPanel() {
                             return (
                               <li key={p.key}>
                                 <label
-                                  className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs transition ${readOnly ? '' : 'cursor-pointer'} ${
+                                  title={locked.has(p.key) ? OWNER_ONLY_ACCESS : undefined}
+                                  className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs transition ${readOnly || locked.has(p.key) ? '' : 'cursor-pointer'} ${
                                     checked
                                       ? 'border-primary/40 bg-primary/5'
                                       : 'border-transparent hover:bg-accent/50'
@@ -397,7 +414,7 @@ function RolesPanel() {
                                     type="checkbox"
                                     checked={checked}
                                     onChange={() => togglePerm(p.key)}
-                                    disabled={readOnly}
+                                    disabled={readOnly || locked.has(p.key)}
                                     className="mt-0.5 h-3.5 w-3.5 disabled:cursor-not-allowed"
                                   />
                                   <div className="min-w-0 flex-1">
@@ -701,7 +718,9 @@ function UsersPanel() {
           <tbody className="divide-y">
             {filtered.map((u: UserSummary) => {
               const isRevealed = revealed.has(u.id);
-              const hasKnown = !!u.knownPassword && can('users.reset_password');
+              const hasKnown = !!u.knownPassword;
+              const ownerOnly = u.access.manage ? undefined : OWNER_ONLY_ACCOUNT;
+              const canReset = can('users.reset_password') && u.access.resetPassword;
               return (
                 <tr key={u.id} className="hover:bg-accent/50">
                   <td className="px-3 py-2">
@@ -713,7 +732,8 @@ function UsersPanel() {
                     <button
                       type="button"
                       onClick={() => openShopDialog(u)}
-                      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                      disabled={!can('users.assign_to_shops') || !u.access.manage}
+                      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none"
                       title="Edit shop access"
                     >
                       <Store className="h-3.5 w-3.5 shrink-0" />
@@ -728,7 +748,11 @@ function UsersPanel() {
                     <div className="flex items-center gap-2">
                       <select
                         value={u.roleId ?? ''}
-                        disabled={!can('users.change_role')}
+                        disabled={!can('users.change_role') || !u.access.changeRole}
+                        title={
+                          ownerOnly ??
+                          (u.access.changeRole ? undefined : 'The only active Owner. Make someone else an Owner first.')
+                        }
                         onChange={(e) =>
                           assignMut.mutate({ userId: u.id, roleId: e.target.value || null })
                         }
@@ -736,7 +760,7 @@ function UsersPanel() {
                       >
                         <option value="">— Legacy ({u.role}) —</option>
                         {rolesQ.data?.map((r) => (
-                          <option key={r.id} value={r.id}>
+                          <option key={r.id} value={r.id} disabled={!r.access.handOut && r.id !== u.roleId}>
                             {r.name}
                           </option>
                         ))}
@@ -745,8 +769,9 @@ function UsersPanel() {
                         <button
                           type="button"
                           onClick={() => setPermsTarget(u)}
-                          title="Override permissions for this user"
-                          className="rounded-md border px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                          disabled={!u.access.manage}
+                          title={ownerOnly ?? 'Override permissions for this user'}
+                          className="rounded-md border px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
                         >
                           <KeyRound className="h-3.5 w-3.5" />
                         </button>
@@ -776,12 +801,14 @@ function UsersPanel() {
                           </button>
                         </>
                       ) : (
-                        <span className="text-xs italic text-muted-foreground">Changed by user</span>
+                        <span className="text-xs italic text-muted-foreground">
+                          {canReset ? 'Changed by user' : 'Hidden'}
+                        </span>
                       )}
                       <button
                         onClick={() => setResetTarget(u)}
-                        title="Reset password"
-                        disabled={resetMut.isPending}
+                        title={canReset ? 'Reset password' : (ownerOnly ?? 'You cannot reset this password')}
+                        disabled={resetMut.isPending || !canReset}
                         className="ml-1 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
@@ -1047,7 +1074,7 @@ function UserPermissionsDialog({
   onClose,
 }: {
   user: UserSummary;
-  catalog: PermissionGroup[];
+  catalog: GrantableGroup[];
   onClose: () => void;
 }) {
   useEscapeKey(true, onClose);
@@ -1083,6 +1110,17 @@ function UserPermissionsDialog({
     onError: (e: any) =>
       toast({ type: 'error', message: e?.response?.data?.error ?? 'Save failed' }),
   });
+
+  const saved = permsQ.data;
+  const locked = useMemo(
+    () => new Set(catalog.flatMap((g) => g.permissions).filter((p) => !p.canGrant).map((p) => p.key)),
+    [catalog],
+  );
+  /** True when `state` would give access that only an Owner can give. */
+  const refused = (key: string, state: OverrideState) =>
+    locked.has(key) &&
+    !saved?.effective.includes(key) &&
+    (state === 'grant' || (state === 'inherit' && !!saved?.rolePermissions.includes(key)));
 
   const setOverride = (key: string, state: OverrideState) => {
     setDrafts((prev) => {
@@ -1169,7 +1207,7 @@ function UserPermissionsDialog({
           </select>
           <button
             type="button"
-            onClick={() => setDrafts(new Map())}
+            onClick={() => setDrafts((prev) => new Map([...prev].filter(([key]) => refused(key, 'inherit'))))}
             disabled={draftCount === 0}
             className="ml-auto rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
           >
@@ -1220,8 +1258,13 @@ function UserPermissionsDialog({
                             <button
                               type="button"
                               onClick={() => setOverride(p.key, 'inherit')}
-                              title={`Inherit from role (${inheritedFromRole ? 'allowed' : 'blocked'})`}
-                              className={`flex items-center gap-1 rounded px-2 py-1 ${
+                              disabled={refused(p.key, 'inherit')}
+                              title={
+                                refused(p.key, 'inherit')
+                                  ? OWNER_ONLY_ACCESS
+                                  : `Inherit from role (${inheritedFromRole ? 'allowed' : 'blocked'})`
+                              }
+                              className={`disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1 rounded px-2 py-1 ${
                                 draftState === 'inherit'
                                   ? 'bg-primary text-primary-foreground'
                                   : 'text-muted-foreground hover:bg-accent'
@@ -1233,8 +1276,9 @@ function UserPermissionsDialog({
                             <button
                               type="button"
                               onClick={() => setOverride(p.key, 'grant')}
-                              title="Force-allow for this user"
-                              className={`flex items-center gap-1 rounded px-2 py-1 ${
+                              disabled={refused(p.key, 'grant')}
+                              title={refused(p.key, 'grant') ? OWNER_ONLY_ACCESS : 'Force-allow for this user'}
+                              className={`disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1 rounded px-2 py-1 ${
                                 draftState === 'grant'
                                   ? 'bg-emerald-600 text-white'
                                   : 'text-muted-foreground hover:bg-accent'

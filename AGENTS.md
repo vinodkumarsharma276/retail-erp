@@ -117,6 +117,9 @@ npm run docs:test                             # context-checker regression tests
   Don't add new `authorize([...role names])` checks.
 - Modules sit behind a tenant feature switch via `registerGated(...)` in `apps/api/src/app.ts`
   (403 when off; `writesOnly` keeps reads open).
+- Routes that change users or roles also go through `modules/roles/owner-protection.ts`: only an
+  Owner manages Owner accounts, Owner-level permissions (`OWNER_LEVEL_PERMISSIONS`, what the default
+  Admin lacks) are handed out only by someone who holds them, and one active Owner always remains.
 - `middleware/field-access.ts` strips sensitive fields (cost price, Aadhaar, bank details) from
   responses unless the caller has permission.
 - New permission keys go in `packages/shared-types/src/permissions.ts`; to grant them to existing

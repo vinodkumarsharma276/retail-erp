@@ -1,14 +1,16 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { rolesService } from './roles.service.js';
+import { ruleStatus } from './owner-protection.js';
+import { getCurrentUserPermissions } from '../../middleware/permissions.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
 export const rolesController = {
-  async listGroups(_request: FastifyRequest, reply: FastifyReply) {
-    return sendSuccess(reply, await rolesService.listGroups());
+  async listGroups(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(reply, await rolesService.listGroups(request.currentUser!.userId));
   },
 
-  async listRoles(_request: FastifyRequest, reply: FastifyReply) {
-    return sendSuccess(reply, await rolesService.listRoles());
+  async listRoles(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(reply, await rolesService.listRoles(request.currentUser!.userId));
   },
 
   async getRole(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
@@ -32,10 +34,13 @@ export const rolesController = {
     reply: FastifyReply,
   ) {
     try {
-      return sendSuccess(reply, await rolesService.updateRole(request.params.id, request.body ?? {}));
+      return sendSuccess(
+        reply,
+        await rolesService.updateRole(request.currentUser!.userId, request.params.id, request.body ?? {}),
+      );
     } catch (e) {
       const message = (e as Error).message;
-      return sendError(reply, message, message === 'Role not found' ? 404 : 400);
+      return sendError(reply, message, message === 'Role not found' ? 404 : ruleStatus(e, 400));
     }
   },
 
@@ -55,11 +60,18 @@ export const rolesController = {
     request: FastifyRequest<{ Params: { id: string }; Body: { permissions: string[] } }>,
     reply: FastifyReply,
   ) {
-    const keys = await rolesService.setRolePermissions(
-      request.params.id,
-      request.body.permissions,
-    );
-    return sendSuccess(reply, { permissions: keys });
+    // A missing list would match every permission in the catalog.
+    if (!Array.isArray(request.body?.permissions)) return sendError(reply, 'permissions must be a list', 400);
+    try {
+      const keys = await rolesService.setRolePermissions(
+        request.currentUser!.userId,
+        request.params.id,
+        request.body.permissions,
+      );
+      return sendSuccess(reply, { permissions: keys });
+    } catch (e) {
+      return sendError(reply, (e as Error).message, ruleStatus(e, 500));
+    }
   },
 
   async cloneRole(
@@ -69,16 +81,22 @@ export const rolesController = {
     }>,
     reply: FastifyReply,
   ) {
-    const role = await rolesService.cloneRole(
-      request.params.id,
-      request.body.code,
-      request.body.name,
-    );
-    return sendSuccess(reply, role, 201);
+    try {
+      const role = await rolesService.cloneRole(
+        request.currentUser!.userId,
+        request.params.id,
+        request.body.code,
+        request.body.name,
+      );
+      return sendSuccess(reply, role, 201);
+    } catch (e) {
+      return sendError(reply, (e as Error).message, ruleStatus(e, 500));
+    }
   },
 
-  async listUsers(_request: FastifyRequest, reply: FastifyReply) {
-    return sendSuccess(reply, await rolesService.listUsers());
+  async listUsers(request: FastifyRequest, reply: FastifyReply) {
+    const canResetPasswords = (await getCurrentUserPermissions(request)).includes('users.reset_password');
+    return sendSuccess(reply, await rolesService.listUsers(request.currentUser!.userId, canResetPasswords));
   },
 
   async assignUserRole(
@@ -88,11 +106,17 @@ export const rolesController = {
     }>,
     reply: FastifyReply,
   ) {
+    // Leaving it out is a mistake, not a request to take the role away.
+    if (request.body?.roleId === undefined) return sendError(reply, 'roleId is required', 400);
     try {
-      const u = await rolesService.assignUserRole(request.params.userId, request.body.roleId);
+      const u = await rolesService.assignUserRole(
+        request.currentUser!.userId,
+        request.params.userId,
+        request.body.roleId,
+      );
       return sendSuccess(reply, { id: u.id, roleId: u.roleId, role: u.role });
     } catch (e) {
-      return sendError(reply, (e as Error).message, 400);
+      return sendError(reply, (e as Error).message, ruleStatus(e, 400));
     }
   },
 
@@ -105,12 +129,13 @@ export const rolesController = {
   ) {
     try {
       const result = await rolesService.resetPassword(
+        request.currentUser!.userId,
         request.params.userId,
         request.body?.password,
       );
       return sendSuccess(reply, result);
     } catch (e) {
-      return sendError(reply, (e as Error).message, 400);
+      return sendError(reply, (e as Error).message, ruleStatus(e, 400));
     }
   },
 
@@ -147,7 +172,7 @@ export const rolesController = {
       );
       return sendSuccess(reply, result);
     } catch (e) {
-      return sendError(reply, (e as Error).message, 400);
+      return sendError(reply, (e as Error).message, ruleStatus(e, 400));
     }
   },
 };

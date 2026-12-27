@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { usersService } from './users.service.js';
+import { ruleStatus } from '../roles/owner-protection.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 
@@ -69,7 +70,7 @@ export const usersController = {
     reply: FastifyReply,
   ) {
     try {
-      const user = await usersService.create(request.body);
+      const user = await usersService.create(request.currentUser!.userId, request.body);
       return sendSuccess(reply, user, 201);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to create user';
@@ -79,7 +80,7 @@ export const usersController = {
       if (message.startsWith('Role ') && message.endsWith(' not found')) {
         return sendError(reply, message, 400);
       }
-      return sendError(reply, message, 500);
+      return sendError(reply, message, ruleStatus(error, 500));
     }
   },
 
@@ -97,14 +98,14 @@ export const usersController = {
     reply: FastifyReply,
   ) {
     try {
-      const updated = await usersService.update(request.params.id, request.body);
+      const updated = await usersService.update(request.currentUser!.userId, request.params.id, request.body);
       if (!updated) {
         return sendError(reply, 'User not found', 404);
       }
       return sendSuccess(reply, updated);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to update user';
-      return sendError(reply, message, 500);
+      return sendError(reply, message, ruleStatus(error, 500));
     }
   },
 
@@ -113,14 +114,14 @@ export const usersController = {
     reply: FastifyReply,
   ) {
     try {
-      const deleted = await usersService.softDelete(request.params.id);
+      const deleted = await usersService.softDelete(request.currentUser!.userId, request.params.id);
       if (!deleted) {
         return sendError(reply, 'User not found', 404);
       }
       return sendSuccess(reply, { message: 'User deactivated successfully', user: deleted });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to delete user';
-      return sendError(reply, message, 500);
+      return sendError(reply, message, ruleStatus(error, 500));
     }
   },
 
@@ -132,14 +133,14 @@ export const usersController = {
     reply: FastifyReply,
   ) {
     try {
-      const user = await usersService.assignShops(request.params.id, request.body.shopIds);
+      const user = await usersService.assignShops(request.currentUser!.userId, request.params.id, request.body.shopIds);
       if (!user) {
         return sendError(reply, 'User not found', 404);
       }
       return sendSuccess(reply, user);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to assign shops';
-      return sendError(reply, message, 500);
+      return sendError(reply, message, ruleStatus(error, 500));
     }
   },
 };
