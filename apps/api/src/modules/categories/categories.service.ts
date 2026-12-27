@@ -1,5 +1,6 @@
 import { prisma, tenantStamped } from '../../config/database.js';
 import type { Prisma, ProductCategory, CategoryAttribute } from '@prisma/client';
+import { sameCategoryName } from '@retailerp/shared-utils';
 
 interface CategoryTreeNode {
   id: string;
@@ -86,6 +87,23 @@ async function assertNoSiblingClash(
   throw new DuplicateCategoryError(clashMessage(clash, parent?.name ?? null));
 }
 
+/**
+ * Stop before adding a type the shop already has under this or another name,
+ * wherever it sits: an "Almirah" is its "Furniture › Wardrobe". The families
+ * the new one would sit in do not count, so "Fan" can hold a "Ceiling Fan".
+ */
+async function assertNotAlreadyListed(name: string, parentPath: string | null) {
+  const all = await prisma.productCategory.findMany({ where: { isActive: true }, select: { name: true, path: true } });
+  const holdsIt = (path: string) => parentPath === path || !!parentPath?.startsWith(`${path}.`);
+  const same = all.find((category) => sameCategoryName(category.name, name) && !holdsIt(category.path));
+  if (!same) return;
+
+  const nameByPath = new Map(all.map((category) => [category.path, category.name]));
+  const slugs = same.path.split('.');
+  const place = slugs.map((slug, i) => nameByPath.get(slugs.slice(0, i + 1).join('.')) ?? slug).join(' › ');
+  throw new DuplicateCategoryError(`${name} is already on the list as ${place}. Use that one, or confirm that you want both.`);
+}
+
 export const categoriesService = {
   async getTree(): Promise<CategoryTreeNode[]> {
     const all = await prisma.productCategory.findMany({
@@ -138,9 +156,11 @@ export const categoriesService = {
     hsnCode?: string;
     displayOrder?: number;
     purchaseModes?: string;
+    allowSimilar?: boolean;
   }) {
     let level = 0;
     let path = data.slug;
+    let parentPath: string | null = null;
 
     if (data.parentId) {
       const parent = await prisma.productCategory.findUnique({
@@ -150,12 +170,14 @@ export const categoriesService = {
         throw new Error('Parent category not found');
       }
       level = parent.level + 1;
+      parentPath = parent.path;
       path = `${parent.path}.${data.slug}`;
     }
 
     await assertNoSiblingClash(data.parentId ?? null, { name: data.name, slug: data.slug });
+    if (!data.allowSimilar) await assertNotAlreadyListed(data.name, parentPath);
 
-    const category = await prisma.productCategory.create({
+    const create = prisma.productCategory.create({
       data: tenantStamped<Prisma.ProductCategoryUncheckedCreateInput>({
         name: data.name,
         slug: data.slug,
@@ -171,7 +193,13 @@ export const categoriesService = {
         purchaseModes: data.purchaseModes ?? 'billed',
       }),
     });
+    if (!data.parentId) return create;
 
+    // As with a move: a family that gains a member is no longer a leaf.
+    const [category] = await prisma.$transaction([
+      create,
+      prisma.productCategory.update({ where: { id: data.parentId }, data: { isLeaf: false } }),
+    ]);
     return category;
   },
 
