@@ -70,7 +70,7 @@ As of 2026-11-14. The [feature index](features/README.md) is authoritative per f
 | Flutter Customer Searching | First release implemented and Android-verified: encrypted cache, snapshot + delta + tombstone sync, background updates, online create/edit. Not release-ready (see open items) |
 | Other Flutter modules | Placeholders only ("Coming soon to the mobile app") |
 | Authentication & access | Implemented on API/web/Flutter; tenant `vn` has 19 real staff accounts locally (roles and shops in [authentication and access](features/authentication-and-access.md#roles-and-tenant-accounts)). A dedicated chat owns it from 2026-11-15 |
-| 2026-12-27 fixes | Owner account protection, customer sales privacy, payment correction and split payments, and simultaneous supplier payments: fixed and tested together on one branch, not yet merged to `main` |
+| 2026-12-27 fixes | Owner account protection, customer sales privacy, payment correction and split payments, and simultaneous supplier payments: fixed, tested together and merged to `main` |
 | Deployment | Not deployed. Phase 1 done and verified locally ([deployment and release](features/deployment-and-release.md)). Phase 2: `retailerpai.com` active on Cloudflare; Oracle account created but the free server is blocked by Mumbai capacity — paused by the owner at runbook step 3 |
 
 ## Open cross-feature items
