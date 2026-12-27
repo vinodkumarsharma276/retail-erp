@@ -6,7 +6,7 @@ import { useValidationDialog, issuesFromFormErrors } from '../../components/Vali
 import { cn } from '../../lib/utils';
 import { useDebounce } from '../../hooks/useDebounce';
 import { CityInput } from '../../components/CityInput';
-import { usePermission } from '../../hooks/usePermission';
+import { usePermission, useCanCheck } from '../../hooks/usePermission';
 import {
   useCustomerDetailQuery,
   useCustomerSearchQuery,
@@ -14,6 +14,8 @@ import {
   useUpdateCustomerMutation,
 } from '../../hooks/useCustomers';
 import type { Customer } from '@retailerp/shared-types';
+import { isValidAadhaar, isValidPhone, isValidPincode } from '@retailerp/shared-utils';
+import { phoneText } from './phoneText';
 
 // ---------------------------------------------------------------------------
 // Form values
@@ -51,6 +53,27 @@ const defaultValues: CustomerFormValues = {
   businessName: '',
   gstNumber: '',
 };
+
+function toFormValues(c: Customer): CustomerFormValues {
+  return {
+    name: c.name,
+    phone: c.phone ?? '',
+    altPhone: c.altPhone ?? '',
+    aadhaarNumber: c.aadhaarNumber ?? '',
+    addressLine1: c.addressLine1 ?? '',
+    addressLine2: c.addressLine2 ?? '',
+    city: c.city ?? '',
+    state: c.state ?? '',
+    pincode: c.pincode ?? '',
+    zone: c.zone ?? '',
+    isGuarantor: c.isGuarantor ?? false,
+    customerType: c.customerType ?? 'individual',
+    businessName: c.businessName ?? '',
+    gstNumber: c.gstNumber ?? '',
+  };
+}
+
+const HIDDEN_HINT = 'Hidden - type to replace';
 
 // Per-shop zones — today identical across shops; the field is also
 // surfaced via the DB-driven form_definitions so this list could be
@@ -100,13 +123,15 @@ export function CustomerFormPage() {
   // Zone field is gated by the `view.customer.address.zone` permission.
   // Owner & Admin always have it; Owner can grant to any other role.
   const canSeeZone = usePermission('view.customer.address.zone');
+  const canSeeGuarantors = useCanCheck()('customers.view_guarantor_chain');
 
   // Guarantor search
   const [guarantorSearchText, setGuarantorSearchText] = useState('');
   const debouncedGuarantorSearch = useDebounce(guarantorSearchText, 300);
   const guarantorSearchQuery = useCustomerSearchQuery(debouncedGuarantorSearch);
-  const guarantorResults = guarantorSearchQuery.data ?? [];
+  const guarantorResults = (guarantorSearchQuery.data ?? []).filter((c) => c.id !== id);
   const [selectedGuarantor, setSelectedGuarantor] = useState<Customer | null>(null);
+  const [changingGuarantor, setChangingGuarantor] = useState(false);
   const [showGuarantorDropdown, setShowGuarantorDropdown] = useState(false);
 
   // Load existing customer in edit mode
@@ -139,22 +164,7 @@ export function CustomerFormPage() {
   // Pre-fill form when editing
   useEffect(() => {
     if (existingCustomer && isEditMode) {
-      reset({
-        name: existingCustomer.name,
-        phone: existingCustomer.phone,
-        altPhone: existingCustomer.altPhone ?? '',
-        aadhaarNumber: existingCustomer.aadhaarNumber ?? '',
-        addressLine1: existingCustomer.addressLine1 ?? '',
-        addressLine2: existingCustomer.addressLine2 ?? '',
-        city: existingCustomer.city ?? '',
-        state: existingCustomer.state ?? '',
-        pincode: existingCustomer.pincode ?? '',
-        zone: existingCustomer.zone ?? '',
-        isGuarantor: existingCustomer.isGuarantor,
-        customerType: existingCustomer.customerType ?? 'individual',
-        businessName: existingCustomer.businessName ?? '',
-        gstNumber: existingCustomer.gstNumber ?? '',
-      });
+      reset(toFormValues(existingCustomer));
       // Set guarantor if present
       if ((existingCustomer as any).guarantor) {
         setSelectedGuarantor((existingCustomer as any).guarantor);
@@ -162,7 +172,55 @@ export function CustomerFormPage() {
     }
   }, [existingCustomer, isEditMode, reset]);
 
+  // What the form started from. Saving sends only what differs, so a value the
+  // person can't see (Aadhaar, phone) or never touched is not overwritten.
+  const original = isEditMode && existingCustomer ? toFormValues(existingCustomer) : null;
+  const isUnchanged = (field: keyof CustomerFormValues, value: string) =>
+    !!original && value.trim() === String(original[field]).trim();
+  const phoneHidden = !!existingCustomer && isEditMode && existingCustomer.phone === undefined;
+  const aadhaarHidden = !!existingCustomer && isEditMode && existingCustomer.aadhaarNumber === undefined;
+
+  const saveChanges = (formData: CustomerFormValues, customer: Customer) => {
+    const before = toFormValues(customer);
+    const payload: Record<string, unknown> = {};
+    const wanted = {
+      ...formData,
+      businessName: formData.customerType === 'business' ? formData.businessName : '',
+      gstNumber: formData.customerType === 'business' ? formData.gstNumber.toUpperCase() : '',
+    };
+    for (const key of Object.keys(before) as Array<keyof CustomerFormValues>) {
+      const value = wanted[key];
+      if (typeof value === 'boolean') {
+        if (value !== before[key]) payload[key] = value;
+      } else if (value.trim() !== String(before[key]).trim()) {
+        payload[key] = value.trim() || null;
+      }
+    }
+    if (!canSeeZone) delete payload.zone;
+    if (canSeeGuarantors) {
+      const guarantorId = selectedGuarantor?.id ?? null;
+      if (guarantorId !== (customer.guarantorId ?? null)) payload.guarantorId = guarantorId;
+    } else {
+      delete payload.isGuarantor;
+    }
+
+    const done = () => navigate(`/customers/${customer.id}`, { replace: true });
+    if (Object.keys(payload).length === 0) return done();
+    updateMutation.mutate({ id: customer.id, payload }, { onSuccess: done, onError: showApiIssues });
+  };
+
+  const showApiIssues = (error: unknown) => {
+    const details = (error as any)?.response?.data?.details;
+    if (!Array.isArray(details)) return;
+    validation.show(details.map((d: { field: string; message: string }) => ({ severity: 'block' as const, title: d.message, field: d.field })));
+  };
+
   const onSubmit = (formData: CustomerFormValues) => {
+    if (isEditMode) {
+      if (existingCustomer) saveChanges(formData, existingCustomer);
+      return;
+    }
+
     const payload: Record<string, unknown> = {
       name: formData.name.trim(),
       phone: formData.phone.trim(),
@@ -174,7 +232,7 @@ export function CustomerFormPage() {
       state: formData.state || undefined,
       pincode: formData.pincode.trim() || undefined,
       isGuarantor: formData.isGuarantor,
-      guarantorId: !formData.isGuarantor && selectedGuarantor ? selectedGuarantor.id : undefined,
+      guarantorId: selectedGuarantor?.id,
       customerType: formData.customerType,
       businessName:
         formData.customerType === 'business' && formData.businessName.trim()
@@ -186,28 +244,17 @@ export function CustomerFormPage() {
           : null,
     };
 
-    // Only send zone when the user has permission to edit it; otherwise we
-    // leave the existing value untouched on update or null on create.
+    // Only send zone when the user has permission to edit it.
     if (canSeeZone) {
       payload.zone = formData.zone || null;
     }
 
-    if (isEditMode && id) {
-      updateMutation.mutate(
-        { id, payload },
-        {
-          onSuccess: () => {
-            navigate(`/customers/${id}`, { replace: true });
-          },
-        },
-      );
-    } else {
-      createMutation.mutate(payload, {
-        onSuccess: (data) => {
-          navigate(`/customers/${data.id}`, { replace: true });
-        },
-      });
-    }
+    createMutation.mutate(payload, {
+      onSuccess: (data) => {
+        navigate(`/customers/${data.id}`, { replace: true });
+      },
+      onError: showApiIssues,
+    });
   };
 
   // Error message from mutation
@@ -223,6 +270,23 @@ export function CustomerFormPage() {
     return (
       <div className="flex items-center justify-center py-20">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (isEditMode && existingCustomer && !existingCustomer.canEdit) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center">
+        <AlertCircle className="mb-4 h-12 w-12 text-destructive" />
+        <h2 className="mb-2 text-lg font-medium">You can't edit this customer</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
+          {existingCustomer.shop
+            ? `They belong to ${existingCustomer.shop.name}, and you don't have access to that shop.`
+            : "You don't have access to this customer's shop."}
+        </p>
+        <button onClick={() => navigate(-1)} className="text-sm text-primary hover:underline">
+          Go back
+        </button>
       </div>
     );
   }
@@ -281,13 +345,11 @@ export function CustomerFormPage() {
                 id="phone"
                 type="tel"
                 {...register('phone', {
-                  required: 'Phone number is required',
-                  pattern: {
-                    value: /^[6-9]\d{9}$/,
-                    message: 'Enter a valid 10-digit Indian mobile number',
-                  },
+                  validate: (v) =>
+                    isUnchanged('phone', v) ||
+                    (!v.trim() ? 'Phone number is required' : isValidPhone(v) || 'Enter a valid 10-digit Indian mobile number'),
                 })}
-                placeholder="e.g. 9876543210"
+                placeholder={phoneHidden ? HIDDEN_HINT : 'e.g. 9876543210'}
                 className={cn(
                   'w-full rounded-md border bg-field px-3 py-2.5 text-sm',
                   'placeholder:text-muted-foreground',
@@ -311,7 +373,7 @@ export function CustomerFormPage() {
                 id="altPhone"
                 type="tel"
                 {...register('altPhone')}
-                placeholder="Optional alternate number"
+                placeholder={phoneHidden ? HIDDEN_HINT : 'Optional alternate number'}
                 className={cn(
                   'w-full rounded-md border bg-field px-3 py-2.5 text-sm',
                   'placeholder:text-muted-foreground',
@@ -329,12 +391,10 @@ export function CustomerFormPage() {
                 id="aadhaarNumber"
                 type="text"
                 {...register('aadhaarNumber', {
-                  pattern: {
-                    value: /^\d{12}$/,
-                    message: 'Enter a valid 12-digit Aadhaar number',
-                  },
+                  validate: (v) =>
+                    !v.trim() || isUnchanged('aadhaarNumber', v) || isValidAadhaar(v) || 'Enter a valid 12-digit Aadhaar number',
                 })}
-                placeholder="e.g. 123456789012"
+                placeholder={aadhaarHidden ? HIDDEN_HINT : 'e.g. 123456789012'}
                 className={cn(
                   'w-full rounded-md border bg-field px-3 py-2.5 text-sm',
                   'placeholder:text-muted-foreground',
@@ -439,10 +499,8 @@ export function CustomerFormPage() {
                 id="pincode"
                 type="text"
                 {...register('pincode', {
-                  pattern: {
-                    value: /^[1-9][0-9]{5}$/,
-                    message: 'Enter a valid 6-digit pincode',
-                  },
+                  validate: (v) =>
+                    !v.trim() || isUnchanged('pincode', v) || isValidPincode(v.trim()) || 'Enter a valid 6-digit pincode',
                 })}
                 placeholder="e.g. 110001"
                 className={cn(
@@ -515,7 +573,8 @@ export function CustomerFormPage() {
                     id="businessName"
                     type="text"
                     {...register('businessName', {
-                      required: customerType === 'business' ? 'Business name is required for B2B' : false,
+                      validate: (v) =>
+                        customerType !== 'business' || !!v.trim() || (original?.customerType === 'business' && isUnchanged('businessName', v)) || 'Business name is required for B2B',
                     })}
                     placeholder="e.g. Acme Distributors Pvt Ltd"
                     className={cn(
@@ -540,10 +599,10 @@ export function CustomerFormPage() {
                     type="text"
                     maxLength={15}
                     {...register('gstNumber', {
-                      required: customerType === 'business' ? 'GSTIN is required for B2B' : false,
-                      pattern: {
-                        value: /^\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}$/,
-                        message: 'Enter a valid 15-character GSTIN',
+                      validate: (v) => {
+                        if (customerType !== 'business' || (original?.customerType === 'business' && isUnchanged('gstNumber', v))) return true;
+                        if (!v.trim()) return 'GSTIN is required for B2B';
+                        return /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(v.trim().toUpperCase()) || 'Enter a valid 15-character GSTIN';
                       },
                     })}
                     placeholder="e.g. 07AAAAA0000A1Z5"
@@ -565,7 +624,8 @@ export function CustomerFormPage() {
           </div>
         </section>
 
-        {/* Section 4: Guarantor */}
+        {/* Section 4: Guarantor. Someone who can't see guarantors can't change an existing one. */}
+        {(!isEditMode || canSeeGuarantors) && (
         <section className="rounded-lg border bg-card p-6">
           <h2 className="text-lg font-medium mb-4">Guarantor Link</h2>
 
@@ -581,35 +641,44 @@ export function CustomerFormPage() {
             </span>
           </label>
 
-          {/* Guarantor search — only show when NOT a guarantor record */}
-          {!isGuarantor && (
+          {/* A guarantor can have one too, but isn't offered the search. */}
+          {(!isGuarantor || selectedGuarantor) && (
             <div>
               <label className="block text-sm font-medium mb-1.5">
                 Select Guarantor (optional)
               </label>
 
-              {selectedGuarantor ? (
+              {selectedGuarantor && !changingGuarantor ? (
                 <div className="flex items-center justify-between rounded-md border p-3 bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-800">
                   <div>
                     <p className="text-sm font-medium text-green-800 dark:text-green-200">
                       {selectedGuarantor.name}
                     </p>
                     <p className="text-xs text-green-600 dark:text-green-400">
-                      {selectedGuarantor.phone}
+                      {phoneText(selectedGuarantor.phone)}
                       {selectedGuarantor.customerCode &&
                         ` | ${selectedGuarantor.customerCode}`}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedGuarantor(null);
-                      setGuarantorSearchText('');
-                    }}
-                    className="text-sm text-primary hover:underline"
-                  >
-                    Change
-                  </button>
+                  <div className="flex gap-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChangingGuarantor(true);
+                        setGuarantorSearchText('');
+                      }}
+                      className="text-sm text-primary hover:underline"
+                    >
+                      Change
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGuarantor(null)}
+                      className="text-sm text-destructive hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="relative max-w-md">
@@ -661,6 +730,7 @@ export function CustomerFormPage() {
                             type="button"
                             onClick={() => {
                               setSelectedGuarantor(cust);
+                              setChangingGuarantor(false);
                               setGuarantorSearchText('');
                               setShowGuarantorDropdown(false);
                             }}
@@ -668,7 +738,7 @@ export function CustomerFormPage() {
                           >
                             <p className="text-sm font-medium">{cust.name}</p>
                             <p className="text-xs text-muted-foreground">
-                              {cust.phone}
+                              {phoneText(cust.phone)}
                               {cust.customerCode && ` | ${cust.customerCode}`}
                             </p>
                           </button>
@@ -676,11 +746,21 @@ export function CustomerFormPage() {
                       )}
                     </div>
                   )}
+                  {selectedGuarantor && (
+                    <button
+                      type="button"
+                      onClick={() => setChangingGuarantor(false)}
+                      className="mt-1 text-xs text-primary hover:underline"
+                    >
+                      Keep {selectedGuarantor.name}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           )}
         </section>
+        )}
 
         {/* Error */}
         {errorMessage && (
