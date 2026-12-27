@@ -4,6 +4,8 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { invalidateTenantCache } from '../../middleware/tenant-resolver.js';
 import { invalidateFeatureCache } from '../../middleware/feature-gate.js';
+import { invalidatePermissionCache } from '../../middleware/permissions.js';
+import { ensureDefaultRoles } from '../roles/default-roles.js';
 import { ALL_FEATURE_KEYS, FeatureKey, OWNER_ROLE_CODE } from '@retailerp/shared-types';
 
 const SALT_ROUNDS = 10;
@@ -94,18 +96,23 @@ interface CreateTenantInput {
     email?: string | null;
     phone: string;
   };
-  initialShop?: {
-    code: string;
-    name: string;
-    gstNumber: string;
-    panNumber: string;
-    addressLine1: string;
-    city: string;
-    state: string;
-    pincode: string;
-    phone: string;
-  };
+  initialShop?: ShopInput;
 }
+
+interface ShopInput {
+  code: string;
+  name: string;
+  gstNumber: string;
+  panNumber: string;
+  addressLine1: string;
+  city: string;
+  state: string;
+  pincode: string;
+  phone: string;
+}
+
+/** Creating a business writes its roles too, which on a slow link can pass Prisma's 5 s default. */
+const ONBOARD_TIMEOUT_MS = 30_000;
 
 export const tenantsService = {
   async list(filter?: { status?: string; q?: string }) {
@@ -142,9 +149,9 @@ export const tenantsService = {
   },
 
   /**
-   * Onboard a new tenant atomically. Creates Tenant + initial Owner user
-   * (with `tenantId`) + optional first shop + UserShop link. Bootstraps
-   * a single empty `userShops` row so the owner can immediately log in.
+   * Onboard a new tenant atomically: the business, its standard roles, an
+   * Owner who holds the Owner role, and optionally its first shop. Signing in
+   * needs a shop, so without one the owner waits until `addShop` adds it.
    *
    * Returns the created tenant + the seeded owner user (without password
    * hash). The temporary password is returned in the response so the
@@ -188,23 +195,12 @@ export const tenantsService = {
       // Optional first shop.
       let firstShop = null;
       if (input.initialShop) {
-        firstShop = await tx.shop.create({
-          data: {
-            tenantId: tenant.id,
-            code: input.initialShop.code,
-            name: input.initialShop.name,
-            gstNumber: input.initialShop.gstNumber,
-            panNumber: input.initialShop.panNumber,
-            addressLine1: input.initialShop.addressLine1,
-            city: input.initialShop.city,
-            state: input.initialShop.state,
-            pincode: input.initialShop.pincode,
-            phone: input.initialShop.phone,
-          },
-        });
+        firstShop = await tx.shop.create({ data: { ...input.initialShop, tenantId: tenant.id } });
       }
 
-      // Initial Owner user. Role enum is `owner` (lowercase) — see schema.
+      const roleIds = await ensureDefaultRoles(tx, tenant.id);
+
+      // Initial Owner user. The role row is what grants access; `role` is a label.
       const owner = await tx.user.create({
         data: {
           tenantId: tenant.id,
@@ -213,7 +209,8 @@ export const tenantsService = {
           fullName: input.owner.fullName,
           email: input.owner.email ?? null,
           phone: input.owner.phone,
-          role: 'owner',
+          role: OWNER_ROLE_CODE,
+          roleId: roleIds[OWNER_ROLE_CODE],
         },
       });
 
@@ -258,7 +255,51 @@ export const tenantsService = {
           ? { id: firstShop.id, code: firstShop.code, name: firstShop.name }
           : null,
       };
-    });
+    }, { timeout: ONBOARD_TIMEOUT_MS });
+  },
+
+  /**
+   * Adds a shop to a business. Active Owners who have no shop yet get this one,
+   * so that they can sign in; otherwise the Owner decides in Settings who works
+   * there.
+   */
+  async addShop(tenantId: string, input: ShopInput, platformUserId: string) {
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
+    if (!tenant) throw new Error('Tenant not found');
+
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const shop = await tx.shop.create({ data: { ...input, tenantId } });
+        const waiting = await tx.user.findMany({
+          where: {
+            tenantId,
+            isActive: true,
+            userShops: { none: {} },
+            OR: [{ customRole: { code: OWNER_ROLE_CODE } }, { role: OWNER_ROLE_CODE, roleId: null }],
+          },
+          select: { id: true },
+        });
+        await tx.userShop.createMany({
+          data: waiting.map((owner) => ({ tenantId, userId: owner.id, shopId: shop.id, isPrimary: true })),
+        });
+        await tx.platformAuditLog.create({
+          data: {
+            platformUserId,
+            tenantId,
+            action: 'tenant.shop.create',
+            entityType: 'shop',
+            entityId: shop.id,
+            newValues: { code: shop.code, name: shop.name },
+          },
+        });
+        return { id: shop.id, code: shop.code, name: shop.name };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new Error('This business already has a shop with that code or GST number');
+      }
+      throw error;
+    }
   },
 
   async update(
@@ -425,7 +466,11 @@ export const tenantsService = {
     invalidateFeatureCache(tenantId);
   },
 
-  /** Generate a one-time temporary password for the tenant owner. */
+  /**
+   * Generate a one-time temporary password for the tenant owner. An owner
+   * onboarded before roles were set up is given them too, or the new password
+   * would open an account that can do nothing.
+   */
   async resetOwnerPassword(tenantId: string, platformUserId: string) {
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) throw new Error('Tenant not found');
@@ -435,30 +480,32 @@ export const tenantsService = {
     // how a newly onboarded business's owner starts.
     const oldest = (who: Prisma.UserWhereInput) =>
       prisma.user.findFirst({ where: { tenantId, isActive: true, ...who }, orderBy: { createdAt: 'asc' } });
-    const owner =
-      (await oldest({ customRole: { code: OWNER_ROLE_CODE } })) ?? (await oldest({ role: 'owner', roleId: null }));
+    const holder = await oldest({ customRole: { code: OWNER_ROLE_CODE } });
+    const owner = holder ?? (await oldest({ role: 'owner', roleId: null }));
     if (!owner) throw new Error('Tenant has no active owner user');
 
     const tempPassword = crypto.randomBytes(12).toString('base64url').slice(0, 16);
     const hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
 
-    await prisma.user.update({
-      where: { id: owner.id },
-      data: { passwordHash: hash },
-    });
-    await prisma.refreshToken.updateMany({
-      where: { userId: owner.id, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    await prisma.platformAuditLog.create({
-      data: {
-        platformUserId,
-        tenantId,
-        action: 'tenant.owner_password_reset',
-        entityType: 'user',
-        entityId: owner.id,
-      },
-    });
+    await prisma.$transaction(async (tx) => {
+      const roleId = holder ? undefined : (await ensureDefaultRoles(tx, tenantId))[OWNER_ROLE_CODE];
+      await tx.user.update({ where: { id: owner.id }, data: { passwordHash: hash, roleId } });
+      await tx.refreshToken.updateMany({
+        where: { userId: owner.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.platformAuditLog.create({
+        data: {
+          platformUserId,
+          tenantId,
+          action: 'tenant.owner_password_reset',
+          entityType: 'user',
+          entityId: owner.id,
+          ...(roleId ? { newValues: { ownerRoleAssigned: true } } : {}),
+        },
+      });
+    }, { timeout: ONBOARD_TIMEOUT_MS });
+    invalidatePermissionCache({ userId: owner.id });
 
     return { username: owner.username, temporaryPassword: tempPassword };
   },

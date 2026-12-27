@@ -1,8 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
-import {
-  PERMISSION_GROUPS,
-  SYSTEM_ROLES,
-} from '@retailerp/shared-types';
+import { PERMISSION_GROUPS } from '@retailerp/shared-types';
+import { ensureDefaultRoles } from '../../src/modules/roles/default-roles.js';
 
 /**
  * Seeds the permission catalog and the 5 system roles (owner / admin /
@@ -19,36 +17,8 @@ export async function seedRolesAndPermissions(prisma: PrismaClient, tenantId: st
     });
   }
 
-  // 2. Upsert each system role and reset its permission grants to match the template.
-  for (const role of SYSTEM_ROLES) {
-    const r = await prisma.role.upsert({
-      where: { tenantId_code: { tenantId, code: role.code } },
-      update: { name: role.name, description: role.description, isSystem: true, isActive: true },
-      create: {
-        tenantId,
-        code: role.code,
-        name: role.name,
-        description: role.description,
-        isSystem: true,
-        isActive: true,
-      },
-    });
-
-    // Wipe existing grants and reinstall — keeps system role permissions in sync
-    // with the catalog when new permissions are added or templates change.
-    await prisma.rolePermission.deleteMany({ where: { roleId: r.id, tenantId } });
-
-    const permRows = await prisma.permission.findMany({
-      where: { key: { in: role.permissions as unknown as string[] } },
-      select: { id: true },
-    });
-    if (permRows.length > 0) {
-      await prisma.rolePermission.createMany({
-        data: permRows.map((p) => ({ tenantId, roleId: r.id, permissionId: p.id })),
-        skipDuplicates: true,
-      });
-    }
-  }
+  // 2. Put each system role back to its template.
+  await ensureDefaultRoles(prisma, tenantId, { reset: true });
 
   const totalPerms = await prisma.permission.count();
   const totalRoles = await prisma.role.count();

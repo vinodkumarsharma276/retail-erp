@@ -12,7 +12,7 @@ Tenant owners/admins do not acquire this identity from their tenant role.
 
 | Surface | Status | Evidence / limits |
 |---|---|---|
-| API | Implemented, provisioning gaps | Separate platform auth, tenant onboarding/update, owner reset, plans and feature overrides; readiness caveats below. |
+| API | Implemented | Separate platform auth, tenant onboarding/update, adding shops, owner reset, plans and feature overrides; limits below. |
 | Web | Implemented | Separate SPA with tenant filters, onboarding wizard, tenant details and plan editor. |
 | Flutter | Planned target, platform scope open | New Flutter targets all authorized tenant roles and eventual authorized web parity; platform identity remains separate and a platform-admin mobile release is not established. |
 
@@ -28,15 +28,18 @@ and successful create responses do not prove a new tenant can perform authorized
   Access JWT expiry follows the controller/configured JWT settings; logout ends the whole
   session, issued access JWTs included.
 - Tenant onboarding resolves a plan and checks slug uniqueness, then transactionally
-  creates tenant, owner, optional initial shop/primary assignment and platform audit row.
+  creates tenant, the five standard roles with their default permissions, an owner who holds the
+  Owner role, optional initial shop/primary assignment and platform audit row.
   Trial expiry supplied means status `trial`, otherwise `active`.
   The supplied owner password is hashed; the response returns owner identity, not that
   plaintext password. The wizard's success screen reuses its local form password.
-- Optional shop really is optional in the API, but tenant login requires an active assigned
-  shop. Onboarding without it cannot immediately satisfy login.
-- Owner creation sets the legacy `role: 'owner'` but does **not** seed tenant roles or bind
-  `roleId`. Permission loading reads `roleId`; successful onboarding does not imply usable
-  owner grants. Treat this as a confirmed provisioning gap, not completed readiness.
+- **Roles** (2026-12-27) come from `ensureDefaultRoles`
+  ([default-roles.ts](../../apps/api/src/modules/roles/default-roles.ts)), which the seeds use too.
+  The owner can use every feature the plan includes; categories start empty and are added in the app.
+- The first shop is optional, but signing in needs an active assigned shop, so without one the
+  owner is refused until a shop is added from the tenant's page. Active Owners with no shop at all
+  get the added shop; otherwise the Owner decides who works there in Settings. This is the only
+  place a shop is created.
 - Tenant statuses are `active`, `trial`, `suspended`, `cancelled`; the tenant resolver
   blocks the last two. The reviewed resolver does not automatically expire a trial from
   `trialEndsAt`.
@@ -47,8 +50,9 @@ and successful create responses do not prove a new tenant can perform authorized
   persisted as monetary fields; changing a price is not charging, invoicing or payment
   collection.
 - Owner reset selects the oldest active user who holds the Owner role now; only when there is
-  none, the oldest one labelled `owner` who was never given a role row (how onboarding leaves
-  a new owner). It hashes a generated
+  none, the oldest one labelled `owner` who was never given a role row (how onboarding left
+  owners before 2026-12-27). That owner is given the Owner role, and any missing standard roles
+  are created; roles already there are not changed. It hashes a generated
   temporary password, ends that user's sessions, audits the action and returns
   `{ username, temporaryPassword }`. No forced-first-login change flow is established.
 
@@ -80,8 +84,8 @@ not itself invalidate or grant server access.
    counts for shops/users/customers/sales.
 3. Onboard through tenant details, owner details, optional first shop and review steps.
    Submit once and share credentials through an appropriate private channel. Resolve
-   duplicate slug or unknown plan errors; verify shop assignment and role provisioning
-   before declaring the tenant ready.
+   duplicate slug or unknown plan errors. Without a first shop, open the tenant and use
+   **Add a shop** before handing over the credentials.
 4. Edit tenant name/contact/GST/status/plan/custom-domain metadata. Suspend/cancel to block
    tenant API access. Changing metadata does not provision DNS or custom-domain routing.
 5. Toggle a tenant feature to create an override; use **Reset to plan** to delete it.
@@ -106,6 +110,7 @@ the matching collection, not a paginated contract.
 | GET `/tenants`; GET `/tenants/:id` | Platform JWT; list/detail with plan/counts, detail includes features. |
 | POST `/tenants` | Platform JWT + create schema; tenant, owner and optional first-shop object. |
 | PATCH `/tenants/:id` | Platform JWT + update schema; tenant metadata/status/plan/trial date/custom domain. |
+| POST `/tenants/:id/shops` | Platform JWT + the first-shop schema; 201 `{ id, code, name }`, 409 for a code or GST number the business already has. |
 | GET `/tenants/:id/features` | Platform JWT; merged feature rows with `source: plan or override`, value and note. |
 | POST `/tenants/:id/features` | Platform JWT + schema `{ featureKey, enabled, valueJson?, note? }`. |
 | DELETE `/tenants/:id/features/:featureKey` | Platform JWT; removes override, records audit and invalidates cache. |
@@ -136,7 +141,8 @@ from the tenant SPA. `PlatformProtectedRoute` uses platform token storage and
 `platformRefreshToken`, distinct from tenant token keys.
 
 The wizard validates steps, shows API errors, supports optional initial-shop entry and a
-success credential handoff. Tenant detail edits metadata/status/plan and displays owner
+success credential handoff, and says when a shop is still needed. Tenant detail edits
+metadata/status/plan, adds shops and displays owner
 reset plus boolean feature override controls with inherited/override labels.
 Plan Manager lists plans and exposes pricing/status/details and feature toggles.
 The API's `valueJson`/notes are richer than these simple toggle UIs; do not infer a complete
@@ -162,8 +168,7 @@ app already has an agreed global entitlement policy.
 [Notifications](notifications.md) is planned device delivery and must respect suspended
 tenants, feature removal and recipient permissions.
 
-Onboarding must coordinate permission-catalog/role seeding, active shop assignment and
-tenant login readiness. A plan update can affect many tenants simultaneously, while tenant
+A plan update can affect many tenants simultaneously, while tenant
 overrides remain higher priority. Changing a feature does not remove existing business data.
 
 ## Code and source references
@@ -189,8 +194,11 @@ overrides remain higher priority. Changing a feature does not remove existing bu
 
 ## Verification and acceptance
 
-Source inspection only; no onboarding, password reset, tests, deployment or provider calls
-performed. Existing [tenant-isolation tests](../../apps/api/tests/integration/tenant-isolation.test.ts)
+2026-12-27: [platform-onboarding.test.ts](../../apps/api/tests/integration/platform-onboarding.test.ts)
+PO1–PO4 cover onboarding with and without a shop, use of the plan's features, nothing left behind
+after a failure, and repair by owner reset; PO1, PO2 and PO4 failed before the fix. Onboarding
+without a shop, adding one and signing in as the owner were also driven in a browser with made-up
+data. The rest is source inspection only. Existing [tenant-isolation tests](../../apps/api/tests/integration/tenant-isolation.test.ts)
 and [access-rule tests](../../apps/api/tests/unit/access-rules.test.ts) are related starting
 points, not platform provisioning certification.
 
@@ -200,8 +208,6 @@ Later acceptance cases:
   routing never accidentally displays the tenant app.
 - Duplicate slug, unknown plan, malformed GST/owner password and invalid trial datetime
   fail predictably; failed transactional create leaves no partial tenant/owner/shop/audit.
-- Verify new owner login with/without an initial shop and verify usable role grants,
-  explicitly exposing the missing-role provisioning gap rather than assuming success.
 - Suspending/cancelling blocks tenant APIs; plan/override changes propagate after relevant
   cache invalidation/expiry and `/auth/me` refresh.
 - Reset override restores plan behavior, including disabled defaults; new plan starts with
@@ -213,9 +219,8 @@ Later acceptance cases:
 
 ## Known gaps and next work
 
-Provisioning does not seed permission roles/bind owner `roleId`; omitting the first shop
-also prevents immediate login, and the tenant shop module has no create route to supply
-the presumed “create later” workflow. Fix/verify readiness before onboarding real customers.
+A business cannot create its own shops; the operator adds them. The wizard's hint that a
+temporary password must be changed at first login is not enforced.
 Capacity limits, trial-expiry automation, billing/payment collection, DNS/custom-domain
 activation, platform-user management, granular platform authorization and an audit viewer
 are not supplied by these routes.
@@ -226,6 +231,14 @@ Tenant/plan audit writes outside onboarding are not all part of the same transac
 their business mutation. Error recovery and audit atomicity require runtime verification.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (onboarding; the owner asked for every reported fault to be fixed): a new business used
+to get no roles, so its owner could sign in but do nothing. Now it gets the standard roles in the
+same transaction. Signing in still needs a shop: rather than let people in without one, which every
+shop-scoped screen and the mobile app assume they have, the console can add a shop at any time and
+the wizard no longer promises that the owner can. Owner reset repairs a business onboarded before
+this, because it is the operator's existing way to recover an owner and only acts when nobody holds
+the Owner role.
 
 2026-11-14 ([deployment and release](deployment-and-release.md)): the hosted console is
 `admin.retailerpai.com` (same web build as tenants). Tenant creation now refuses slugs the

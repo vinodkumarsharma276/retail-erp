@@ -5,6 +5,7 @@ import {
   platformLoginSchema,
   platformRefreshSchema,
   createTenantSchema,
+  platformShopSchema,
   updateTenantSchema,
   upsertTenantFeatureSchema,
   createPlanSchema,
@@ -55,6 +56,12 @@ export async function platformRoutes(app: FastifyInstance) {
     '/tenants/:id',
     { preHandler: [platformAuthenticate, validate(updateTenantSchema)] },
     tenantsController.update as any,
+  );
+
+  app.post(
+    '/tenants/:id/shops',
+    { preHandler: [platformAuthenticate, validate(platformShopSchema)] },
+    tenantsController.addShop as any,
   );
 
   // Feature overrides for a tenant

@@ -339,9 +339,7 @@ Still open, in suggested order:
 1. Login lockout and the permission caches are in memory, per process; fine for one API
    instance, revisit before running several.
 2. No MFA, account recovery or session-management (list/end my sessions) UI.
-3. A newly onboarded business's owner gets no role row, so has no permissions until one is
-   assigned ([platform administration](platform-administration.md#known-gaps-and-next-work)).
-4. People moved to a custom role before 2026-12-27 keep their old `users.role` label until their
+3. People moved to a custom role before 2026-12-27 keep their old `users.role` label until their
    role is next changed. Settings, shops, bank feeds and the platform reset no longer read it.
 
 The legacy `users.role` label still travels in the JWT and `/auth/me`; the Flutter shell uses it

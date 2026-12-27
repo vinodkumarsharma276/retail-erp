@@ -164,17 +164,19 @@ export interface CreateTenantPayload {
     email?: string | null;
     phone: string;
   };
-  initialShop?: {
-    code: string;
-    name: string;
-    gstNumber: string;
-    panNumber: string;
-    addressLine1: string;
-    city: string;
-    state: string;
-    pincode: string;
-    phone: string;
-  };
+  initialShop?: ShopPayload;
+}
+
+export interface ShopPayload {
+  code: string;
+  name: string;
+  gstNumber: string;
+  panNumber: string;
+  addressLine1: string;
+  city: string;
+  state: string;
+  pincode: string;
+  phone: string;
 }
 
 export function useCreateTenantMutation() {
@@ -192,6 +194,23 @@ export function useCreateTenantMutation() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['platform', 'tenants'] });
+    },
+  });
+}
+
+export function useAddTenantShopMutation(tenantId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: ShopPayload) => {
+      const { data } = await platformApiClient.post<ApiResponse<{ id: string; code: string; name: string }>>(
+        `/platform/tenants/${tenantId}/shops`,
+        payload,
+      );
+      return data.data!;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['platform', 'tenants'] });
+      qc.invalidateQueries({ queryKey: ['platform', 'tenant', tenantId] });
     },
   });
 }

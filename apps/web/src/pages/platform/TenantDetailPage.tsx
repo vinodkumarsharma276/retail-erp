@@ -10,9 +10,11 @@ import {
   Check,
   Settings as SettingsIcon,
   RotateCcw,
+  Store,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import {
+  useAddTenantShopMutation,
   useTenantDetailQuery,
   useTenantFeaturesQuery,
   useUpdateTenantMutation,
@@ -21,6 +23,8 @@ import {
   useResetTenantOwnerPasswordMutation,
   usePlansListQuery,
 } from '../../hooks/usePlatform';
+import { emptyShopForm, ShopFields, toShopPayload, validateShop, type ShopForm } from './shop-fields';
+import { apiErrorText } from '../../lib/api-error';
 
 export function TenantDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -99,6 +103,8 @@ export function TenantDetailPage() {
 
       {/* Editable details */}
       <EditableDetails tenant={tenant} plans={plansQuery.data ?? []} />
+
+      <AddShopCard tenantId={id} hasShop={tenant._count.shops > 0} />
 
       {/* Owner reset */}
       <ResetOwnerCard tenantId={id} />
@@ -245,6 +251,83 @@ function EditableDetails({
           Save changes
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The only place a shop is created: a business cannot add its own. */
+function AddShopCard({ tenantId, hasShop }: { tenantId: string; hasShop: boolean }) {
+  const add = useAddTenantShopMutation(tenantId);
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState<ShopForm>(emptyShopForm);
+  const [tried, setTried] = useState(false);
+  const errors = validateShop(form);
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setTried(true);
+    if (Object.keys(errors).length > 0) return;
+    add.mutate(toShopPayload(form), {
+      onSuccess: () => {
+        setForm(emptyShopForm);
+        setTried(false);
+        setOpen(false);
+      },
+    });
+  };
+
+  return (
+    <div className="rounded-md border bg-card p-5 space-y-3">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
+            <Store className="h-3.5 w-3.5" />
+            Shops
+          </h2>
+          <p className={cn('text-xs mt-1', hasShop ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400')}>
+            {hasShop
+              ? 'After adding a shop, the owner chooses who works there in Settings → Roles & Users.'
+              : 'Nobody can sign in yet: this business has no shop. The owner gets the first one you add.'}
+          </p>
+        </div>
+        {!open && (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="shrink-0 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-100 transition-colors"
+          >
+            Add a shop
+          </button>
+        )}
+      </div>
+      {add.data && !open && <p className="text-xs text-green-700 dark:text-green-400">{add.data.name} added.</p>}
+      {open && (
+        <form onSubmit={submit} className="space-y-4">
+          <ShopFields
+            form={form}
+            update={(key, value) => setForm((f) => ({ ...f, [key]: value }))}
+            errors={tried ? errors : {}}
+          />
+          {add.isError && (
+            <p role="alert" className="text-xs text-red-600">
+              {apiErrorText(add.error, 'Could not add the shop.')}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setOpen(false)} className="rounded-md border px-3 py-2 text-sm hover:bg-muted">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={add.isPending}
+              className="flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {add.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Save shop
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
