@@ -1,13 +1,17 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCanCheck } from '../../hooks/usePermission';
-import { Plus, Search, X, Pencil } from 'lucide-react';
+import { ChevronDown, Pencil, Plus, Search, UserCheck, UserX, X } from 'lucide-react';
 import { PageHeader } from '../../components/PageHeader';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { useDebounce } from '../../hooks/useDebounce';
-import { useEmployeesQuery } from '../../hooks/useEmployees';
-import type { Employee } from '../../hooks/useEmployees';
+import { useEmployeesQuery, useUpdateEmployeeMutation } from '../../hooks/useEmployees';
+import type { Employee, EmployeeStatusFilter } from '../../hooks/useEmployees';
+import { apiErrorMessage } from '../../hooks/useCustomerSearch';
+import { useToastStore } from '../../stores/toast-store';
+import { Badge } from '../../components/ui/badge';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { DataTable } from '../../components/DataTable';
 import type { Column, PaginationState } from '../../components/DataTable';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -21,22 +25,48 @@ export function EmployeeListPage() {
   // Filters state
   const [page, setPage] = useState(1);
   const [searchText, setSearchText] = useState('');
+  const [status, setStatus] = useState<EmployeeStatusFilter>('active');
   const debouncedSearch = useDebounce(searchText, 300);
+
+  // The profile being switched off or back on, while the person confirms.
+  const [switching, setSwitching] = useState<Employee | null>(null);
+  const updateMutation = useUpdateEmployeeMutation();
+  const addToast = useToastStore((s) => s.addToast);
 
   const employeesQuery = useEmployeesQuery({
     page,
     pageSize: PAGE_SIZE,
     search: debouncedSearch.length >= 2 ? debouncedSearch : undefined,
+    status,
   });
 
   const employees = employeesQuery.data?.data ?? [];
   const pagination = employeesQuery.data?.pagination;
 
   // Clear filters
-  const hasFilters = !!searchText;
+  const hasFilters = !!searchText || status !== 'active';
   const clearFilters = () => {
     setSearchText('');
+    setStatus('active');
     setPage(1);
+  };
+
+  const confirmSwitch = () => {
+    if (!switching) return;
+    const isActive = !switching.isActive;
+    const name = switching.user?.fullName ?? 'Employee';
+    updateMutation.mutate(
+      { id: switching.id, payload: { isActive } },
+      {
+        onSuccess: () => {
+          addToast({ type: 'success', message: isActive ? `${name} is active again` : `${name} was deactivated` });
+          setPage(1);
+        },
+        onError: (error) =>
+          addToast({ type: 'error', message: apiErrorMessage(error, 'Could not change this employee') }),
+        onSettled: () => setSwitching(null),
+      },
+    );
   };
 
   // Table columns
@@ -98,7 +128,9 @@ export function EmployeeListPage() {
       key: 'status',
       header: 'Status',
       render: (row) => (
-        <StatusBadge status={row.isActive ? 'active' : 'cancelled'} />
+        <Badge tone={row.isActive ? 'success' : 'neutral'} dot={row.isActive}>
+          {row.isActive ? 'Active' : 'Deactivated'}
+        </Badge>
       ),
     },
     {
@@ -122,6 +154,18 @@ export function EmployeeListPage() {
             <Pencil className="h-4 w-4" />
           </button>
           )}
+          {can('employees.deactivate') && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setSwitching(row);
+            }}
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            title={row.isActive ? 'Deactivate employee' : 'Reactivate employee'}
+          >
+            {row.isActive ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />}
+          </button>
+          )}
         </div>
       ),
     },
@@ -141,7 +185,7 @@ export function EmployeeListPage() {
     <div>
       <PageHeader
         title="Employees"
-        description="Field staff who collect installments through the mobile app."
+        description="Staff profiles for each shop: designation, joining date and contact details."
         actions={
           can('employees.create') && (
             <Link to="/employees/new">
@@ -188,6 +232,32 @@ export function EmployeeListPage() {
           </div>
         </div>
 
+        {/* Status */}
+        <div className="min-w-[160px]">
+          <label htmlFor="employee-status" className="block text-xs font-medium text-muted-foreground mb-1">
+            Status
+          </label>
+          <div className="relative">
+            <select
+              id="employee-status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value as EmployeeStatusFilter);
+                setPage(1);
+              }}
+              className={cn(
+                'w-full appearance-none rounded-md border bg-field px-3 py-2 pr-8 text-sm',
+                'focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
+              )}
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Deactivated</option>
+              <option value="all">All</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          </div>
+        </div>
+
         {/* Clear filters */}
         {hasFilters && (
           <button
@@ -217,6 +287,21 @@ export function EmployeeListPage() {
         onPageChange={setPage}
         emptyMessage="No employees found."
         rowKey={(row) => row.id}
+      />
+
+      <ConfirmDialog
+        isOpen={!!switching}
+        title={switching?.isActive ? 'Deactivate employee?' : 'Reactivate employee?'}
+        message={
+          switching?.isActive
+            ? `${switching.user?.fullName ?? 'This employee'} will leave the active list. Nothing is deleted, and you can bring them back from the Deactivated list.\n\nTheir login is not switched off. If they have left, do that in Settings.`
+            : `${switching?.user?.fullName ?? 'This employee'} will be back in the active list. Their login is not changed.`
+        }
+        confirmText={switching?.isActive ? 'Deactivate' : 'Reactivate'}
+        variant={switching?.isActive ? 'danger' : 'default'}
+        loading={updateMutation.isPending}
+        onConfirm={confirmSwitch}
+        onCancel={() => setSwitching(null)}
       />
     </div>
   );
