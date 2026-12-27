@@ -1527,13 +1527,18 @@ model InstallmentPromise {
   @@map("promises")
 }
 
+/// Which collector works on an installment account. One row per account, so an
+/// account never has two; `isActive` is false once it is taken away. The roll
+/// log keeps the history. A row counts only while the person can still collect
+/// in that shop (see installments.assignments.ts).
 model EmployeeCollectionAssignment {
   id       String @id @default(uuid())
   tenantId String @map("tenant_id")
   /// Owning tenant. Nullable during migration.
 
+  /// A User ID, not an Employee (personnel) ID.
   employeeId String   @map("employee_id")
-  scheduleId String   @map("schedule_id")
+  scheduleId String   @unique @map("schedule_id")
   shopId     String   @map("shop_id")
   isActive   Boolean  @default(true) @map("is_active")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz()
@@ -1545,7 +1550,6 @@ model EmployeeCollectionAssignment {
 
   @@index([tenantId])
   @@index([employeeId])
-  @@index([scheduleId])
   @@map("employee_collection_assignments")
 }
 

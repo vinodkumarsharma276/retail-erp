@@ -74,7 +74,7 @@ historical documentation.
   schedule only before installment activity. Any recorded payments, penalty applications,
   rebates or promises block such changes (counts include historical records).
   Ledger, notes, guarantor and penalty-rate edits preserve an unchanged schedule and payments.
-  Rebuilding removes old schedule rows/logs/assignments. A finance company's receipt
+  Rebuilding removes old schedule rows/logs; the account's collector is kept. A finance company's receipt
   (status/date/reference) is reset only when the company, the financed amount or the sale type
   changes. A settled sale stays completed unless the edit makes money owed again. Dropping a split
   to one mode removes the stored split.
@@ -108,6 +108,8 @@ historical documentation.
   filtering would reveal the cost too. UI section and invoice
   permissions are additional presentation controls, not evidence that every underlying field is
   independently stripped.
+- A person limited to assigned accounts ([Installment](installment.md#access-tenancy-and-shop-scope)) gets
+  `installmentSchedule: null` in sale responses, and 404 from `/:id/installments`, for accounts not theirs.
 - Sanitized-viewer restrictions remove installment access in the shared rulebook. Field collectors
   without sales-view permissions are not classified as sanitized viewers merely for lacking
   `sales.view_real`.

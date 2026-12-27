@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { expect } from 'vitest';
 import { ALL_FEATURE_KEYS, ALL_PERMISSION_KEYS } from '@retailerp/shared-types';
-import { createInstallmentSale, emiStates, prisma, toNumber, type SaleOptions } from './fixtures';
+import { createInstallmentSale, emiStates, prisma, toNumber, type SaleFixture, type SaleOptions } from './fixtures';
 
 export const seedPermissions = () =>
   prisma.permission.createMany({
@@ -91,3 +91,34 @@ export async function openAccount(app: FastifyInstance, options: SaleOptions) {
 }
 
 export type Account = Awaited<ReturnType<typeof openAccount>>;
+
+/** Another account in the same shop (or `shopId`), for a new customer unless one is given. */
+export async function addAccount(
+  a: SaleFixture,
+  options: SaleOptions & { customerId?: string; shopId?: string; customer?: { name?: string; phone?: string; zone?: string; city?: string } },
+): Promise<SaleFixture> {
+  const own = await createInstallmentSale(options);
+  const { tenantId } = a;
+  const shopId = options.shopId ?? a.shopId;
+  const sale = await prisma.saleRecord.findUniqueOrThrow({ where: { id: own.saleId } });
+  const moved = { tenantId };
+  const customerId = options.customerId ?? own.customerId;
+  // Built in a tenant of its own, then handed to this one.
+  await prisma.customer.update({ where: { id: own.customerId }, data: { ...moved, shopId, ...options.customer } });
+  await prisma.productCategory.updateMany({ where: { tenantId: own.tenantId }, data: moved });
+  await prisma.product.update({ where: { id: sale.productId }, data: { ...moved, shopId } });
+  await prisma.saleRecord.update({ where: { id: own.saleId }, data: { ...moved, shopId, customerId, createdBy: a.userId } });
+  await prisma.installmentSchedule.update({ where: { id: own.scheduleId }, data: moved });
+  await prisma.installment.updateMany({ where: { scheduleId: own.scheduleId }, data: moved });
+  return { ...own, tenantId, shopId, customerId, userId: a.userId, ctx: { tenantId, actorUserId: a.userId } };
+}
+
+/** A signed-in person with a role and shops. */
+export async function addPerson(a: Account, username: string, roleId: string, shopIds = [a.shopId]) {
+  const { tenantId } = a;
+  const user = await prisma.user.create({
+    data: { tenantId, username, passwordHash: 'x', fullName: username, phone: '9999999999', role: 'others', roleId },
+  });
+  await prisma.userShop.createMany({ data: shopIds.map((shopId, i) => ({ tenantId, userId: user.id, shopId, isPrimary: i === 0 })) });
+  return { id: user.id, token: a.tokenFor(user.id, 'others', shopIds[0]) };
+}

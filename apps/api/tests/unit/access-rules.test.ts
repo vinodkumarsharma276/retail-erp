@@ -6,6 +6,7 @@ import {
   effectivePermissions,
   isSanitizedViewer,
   prerequisitesFor,
+  seesOnlyAssignedAccounts,
 } from '@retailerp/shared-types';
 
 const allOn = Object.fromEntries(ALL_FEATURE_KEYS.map((k) => [k, true]));
@@ -89,5 +90,16 @@ describe('P. Permission rules', () => {
       'employees.assign_collection_route', 'employees.view_collection_history', 'employees.view_location',
     ]);
     expect(eff.has('nav.employees') && eff.has('employees.view_private')).toBe(true);
+  });
+
+  it('P13 seeing every installment account is its own permission, kept with the list or the detail alone', () => {
+    const limited = SYSTEM_ROLES.filter((r) => seesOnlyAssignedAccounts(effectivePermissions(r.permissions, allOn))).map((r) => r.code);
+    expect(limited).toEqual(['employee']);
+    for (const opens of ['installments.list', 'installments.detail']) {
+      expect(seesOnlyAssignedAccounts(effectivePermissions([opens], allOn)), opens).toBe(true);
+      expect(seesOnlyAssignedAccounts(effectivePermissions([opens, 'installments.view_all_accounts'], allOn)), opens).toBe(false);
+    }
+    // Nobody hands out accounts they cannot see.
+    expect(effectivePermissions(['installments.list', 'installments.assign_to_employee'], allOn).has('installments.assign_to_employee')).toBe(false);
   });
 });

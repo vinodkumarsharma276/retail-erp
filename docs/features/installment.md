@@ -20,7 +20,7 @@ It is historical evidence, not the current contract. Read
 | Surface | Status | Evidence / limits |
 |---|---|---|
 | API | Implemented; every change to an account runs in the engine | [Routes](../../apps/api/src/modules/installments/installments.routes.ts), [current engine](../../apps/api/src/modules/installments/installments.engine.ts), [service](../../apps/api/src/modules/installments/installments.service.ts), [promises](../../apps/api/src/modules/promises/promises.service.ts). |
-| Web | Implemented collection/account UI; final settlement has no screen | [List](../../apps/web/src/pages/installments/InstallmentListPage.tsx), [detail](../../apps/web/src/pages/installments/InstallmentDetailPage.tsx), [payment dialog](../../apps/web/src/components/RecordPaymentDialog.tsx). |
+| Web | Implemented collection/account UI and collector assignment; final settlement has no screen | [List](../../apps/web/src/pages/installments/InstallmentListPage.tsx), [assign collectors](../../apps/web/src/pages/installments/AssignCollectorsTab.tsx), [detail](../../apps/web/src/pages/installments/InstallmentDetailPage.tsx), [payment dialog](../../apps/web/src/components/RecordPaymentDialog.tsx). |
 | Flutter | Planned; no implementation now | New app for all authorized tenant roles, staged toward eventual authorized web parity. Existing Expo employee collection app is legacy, not Flutter delivery. |
 
 Reviewed **2026-11-10** by source inspection of current working-tree files; **not runtime-certified**.
@@ -132,6 +132,14 @@ API execution is authoritative where comments, ADR prose or legacy screens disag
   EMI (possibly the one it came from), and only then to credit. A balance left on an EMI stays
   there. The payment keeps its ID, mode, reference, notes and original collector; the roll log says
   who moved it. Credit the payment had left stays. The chosen EMI must still owe money.
+- **Collectors:** an account has at most one collector, a **User** in `EmployeeCollectionAssignment`
+  (unique `schedule_id`, so also when two people assign at once: the last one to finish wins). New
+  sales start not assigned. Taking an account away sets `isActive` false. Each change is written to
+  the roll log (`collector_assigned`, `collector_removed`). An assignment counts only while the
+  person is switched on, has the account's shop and may record payments; otherwise the account
+  shows as **not assigned**, naming who had it, and counts again if they return before it is given
+  to someone else ([installments.assignments.ts](../../apps/api/src/modules/installments/installments.assignments.ts)).
+  A sale edit that rebuilds the schedule keeps the collector.
 - **Final settlement** (API only; the owner removed the sale-page card) closes the account without
   the remaining interest. Each unpaid EMI is owed **as it stands**, so part payments, carried
   shortfalls, deductions and charged penalty all count, minus its share of the sale's interest
@@ -154,19 +162,27 @@ permissions; a field collector with no sales-view access can retain authorized c
   detail/settlement quote/accrual: `.detail`; timeline/roll-log: `.payment_timeline`.
 - Payment and preview: `.record_payment`; revert/move/correct and promise cancel:
   `.revert_payment`; explicit interest apply and penalty-rate edit: `.interest.apply`;
-  interest rollback: `.interest.rollback`; final settlement: `.final_settlement`.
+  interest rollback: `.interest.rollback`; final settlement: `.final_settlement`;
+  assigning accounts: `.assign_to_employee` (needs `.view_all_accounts`).
 - Promise create uses `.record_payment`; list accepts either `.detail` or `.list`.
   No separate promise permission or role-only gate is registered.
 - Read lists pass selected-shop or accessible `shopIds` through the sale relation.
-- **Scheduled today/date/range** show an Employee only the accounts assigned to them
-  (`limitedToOwnCollections`). The role is read from the database on each request, not from the
-  login token. Only the built-in Employee role is limited; people on a custom role, such as
-  `vn`'s Collector, see the whole shop. Other callers may request `employeeId`.
-  Call-list, overdue, paid-range, search and opening an account by ID are not assignment-filtered.
+- **Collectors see and act on only their own accounts.** Anyone who can open installments
+  (`.list` or `.detail`) but lacks `installments.view_all_accounts` is limited to accounts assigned
+  to them (`seesOnlyAssignedAccounts` in the shared rulebook). The permission decides, never the
+  role name, so personal grants and denies count. By default only `employee` and `vn`'s
+  `collector` lack it; a **new custom role with installment access is limited until it is ticked**.
+  The limit covers every list, search, every by-ID route, payments, promises, customer
+  reliability/history, the dashboard's overdue table and installment totals, the EMI account on
+  sale screens, and bank matching suggestions. New code that reads installment data must use
+  `accountScope` (lists), `accountsInView` (by ID) or `assignedTo`.
+  `employeeId` on the scheduled lists narrows them further; it never widens a collector's view.
+- What a sale itself says (its EMI terms) follows the sales permissions, not assignments; the two
+  collector roles have no sales permissions. The customer list likewise follows customer permissions.
 - **By ID:** every route naming an account, EMI, payment, penalty charge or promise returns 404
-  outside the shop in view ([installments.access.ts](../../apps/api/src/modules/installments/installments.access.ts),
+  outside the shop in view, or for an account not assigned to a collector ([installments.access.ts](../../apps/api/src/modules/installments/installments.access.ts),
   built on the shared `requireInView`). Creating a promise checks the account in the body, and the
-  promise list returns only promises of shops in view.
+  promise list follows the same rule.
 - [Tenant Prisma](../../apps/api/src/config/database.ts) and explicit engine/promise tenant filters
   protect tenant boundaries.
 - [Field filtering](../../apps/api/src/middleware/field-access.ts) strips `interestRate`/`effectiveRate`
@@ -189,7 +205,11 @@ permissions; a field collector with no sales-view access can retain authorized c
    creation rather than rejected `scenario=reschedule`.
 5. View promise labels/history, payments and roll log. Replace a pending promise with a new date
    or cancel a mistaken pending one with the required correction permission.
-6. Correct mistakes through permitted revert/move/correct actions. Review dependent carry/rebate
+6. Give accounts to collectors under **Assign Collectors**: filter by zone, collector or "Not assigned",
+   or search by name, phone, ledger number or area; tick accounts (or select all that match) and
+   assign, move or remove them. One account can also be changed on its own page. The tab's number is
+   how many open accounts nobody has.
+7. Correct mistakes through permitted revert/move/correct actions. Review dependent carry/rebate
    effects first; a failed dependent revert requires unwinding target payment, not a blind retry.
    The screen shows the reason when an action is refused.
 
@@ -205,8 +225,12 @@ paginated. Decimal money often serializes as strings; payment preview uses numer
 | `GET /overdue` | Overdue items, optional zone. |
 | `GET /collections/today`, `/collections/date/:date` | Scheduled collection object with `collections`/legacy note context; optional employee/zone. |
 | `GET /collections/range` | Date range, optional employee/zone; defaults from two weeks ago through today. |
-| `GET /collections/paid-range` | Paid date-range view, optional zone; `installments.list`, not assignment-filtered like scheduled ranges. |
+| `GET /collections/paid-range` | Paid date-range view, optional zone; `installments.list`. |
 | `GET /search` | `q`, `filterBy`: ledger, sale number, phone/name or all; web starts from two characters. |
+| `GET /assignments` | Open accounts with collector; page, `collector` (user ID or `none`), `zone`, `q`. |
+| `GET /assignments/summary` | Open and not-assigned counts, and who can collect in the shops in view with how many each has. |
+| `POST /assignments` | `{ scheduleIds (1–500), collectorId or null }`; all or none. 404 for an account outside the view, 400 when the person cannot collect in one of the shops. Returns `changed`. |
+| `GET /my-accounts` | `{ onlyAssigned, here, otherShops }`: how many open accounts are assigned to the caller. |
 | `GET /:scheduleId` | Reshaped schedule/installments/sale/customer/product/guarantor/shop/assignments; active carry/rebate/interest explanations. |
 | `GET /:scheduleId/timeline`, `/:scheduleId/roll-log` | Payment/history views, including legacy events. |
 | `GET /:installmentId/payment-preview` | Optional payment date and `targetInstallmentId`; read-only outstanding, carry, penalty and rebate eligibility. |
@@ -259,6 +283,10 @@ The Undo dialog says what the EMI will owe afterwards and what else is undone; i
 only EMIs that still owe money. Credit is shown in the sale summary when there is any.
 `FinalSettlementCard` and its hooks exist but no page uses them, by the owner's earlier decision.
 
+A collector sees a line saying how many accounts are assigned to them, or a message explaining that
+none are in this shop (and how many are in their other shops) instead of empty lists. The Assign
+Collectors table has no tick boxes on a phone; change one account at a time from its page there.
+
 ## Mobile behavior and differences
 
 Legacy Expo has collections list/detail, record-payment and profile routes.
@@ -282,7 +310,10 @@ background sync and device PII retention are open decisions; none is implied by 
   embedded sales and history follow the restricted sales view for sanitized users since 2026-12-27
   (they were a disclosure gap before); no other prefix may show those users installment data.
 - [Employees](employees.md) distinguishes personnel records from User assignment/collector IDs;
-  assignment provisioning must not be inferred from employee creation.
+  creating an employee profile assigns nothing.
+- [Customers](customers.md), [Dashboard](dashboard.md), [Sales](sales.md) and
+  [bank matching](bank-overview.md) apply the collector limit through
+  [installments.access.ts](../../apps/api/src/modules/installments/installments.access.ts).
 - Shared access, [installment types/settings](../../packages/shared-types/src/installment.types.ts),
   calculator, field stripping and tenant/shop middleware affect API, web and future Flutter together.
 - Scheduler deployment/configuration determines when pending promise outcomes materialize; no
@@ -299,6 +330,7 @@ background sync and device PII retention are open decisions; none is implied by 
   [derivations](../../apps/api/src/modules/installments/installments.derivations.ts),
   [service](../../apps/api/src/modules/installments/installments.service.ts) (reads),
   [access checks](../../apps/api/src/modules/installments/installments.access.ts),
+  [collector assignment](../../apps/api/src/modules/installments/installments.assignments.ts),
   [status sync](../../apps/api/src/modules/installments/installments.rules.ts).
 - Promise [routes](../../apps/api/src/modules/promises/promises.routes.ts),
   [controller](../../apps/api/src/modules/promises/promises.controller.ts),
@@ -308,7 +340,8 @@ background sync and device PII retention are open decisions; none is implied by 
   [resolver](../../apps/api/src/jobs/resolve-promises.job.ts),
   [schema](../../apps/api/prisma/schema.prisma),
   [shared calculator](../../packages/shared-utils/src/emi-calculator.ts).
-- Web [hooks](../../apps/web/src/hooks/useInstallments.ts), list/detail/dialog links above;
+- Web [hooks](../../apps/web/src/hooks/useInstallments.ts),
+  [assignment hooks](../../apps/web/src/hooks/useCollectorAssignments.ts), list/detail/dialog links above;
   customer [risk computation](../../apps/api/src/modules/customers/customers.reliability.ts).
 - Tests: [allocator](../../apps/api/tests/unit/allocator.test.ts),
   [penalty rules](../../apps/api/tests/unit/penalty-rules.test.ts),
@@ -318,6 +351,7 @@ background sync and device PII retention are open decisions; none is implied by 
   [recording/undoing payments](../../apps/api/tests/integration/payments.test.ts),
   [corrections and split modes over HTTP](../../apps/api/tests/integration/installment-corrections.test.ts),
   [move, undo, settlement, sale status and access over HTTP](../../apps/api/tests/integration/installment-accounts.test.ts),
+  [collectors and assignment](../../apps/api/tests/integration/installment-collectors.test.ts),
   [late-night dates and penalty permission](../../apps/api/tests/integration/installment-dates-and-charges.test.ts),
   [calendar day](../../apps/api/tests/unit/business-date.test.ts).
 - [ADR/amendments](../adr/0001-per-emi-overdue-installment-model.md),
@@ -329,11 +363,12 @@ background sync and device PII retention are open decisions; none is implied by 
 2026-12-27: the commands below and the full API suite passed; the installment tests also passed with
 the computer set to India, UTC and Los Angeles time. Splitting, Modify, Move, Undo of an
 overpayment, the sale page's status and the result of a settlement (made through the API) were also
-checked in a browser with made-up data. The rest of this document is source inspection only.
+checked in a browser with made-up data. Assigning, moving, a switched-off collector and a collector's
+own view were checked the same way on a desktop-sized page, not on a phone. The rest of this document is source inspection only.
 
 ```text
 npm run test --workspace=apps/api -- tests/unit/allocator.test.ts tests/unit/penalty-rules.test.ts tests/unit/access-rules.test.ts
-npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts tests/integration/installment-accounts.test.ts tests/integration/installment-dates-and-charges.test.ts tests/unit/business-date.test.ts
+npm run test --workspace=apps/api -- tests/integration/promises.test.ts tests/integration/call-list.test.ts tests/integration/payments.test.ts tests/integration/installment-corrections.test.ts tests/integration/installment-accounts.test.ts tests/integration/installment-collectors.test.ts tests/integration/installment-dates-and-charges.test.ts tests/unit/business-date.test.ts
 ```
 
 Integration commands require PostgreSQL and the isolated test database. Acceptance should cover:
@@ -353,6 +388,7 @@ Integration commands require PostgreSQL and the isolated test database. Acceptan
   tenant boundaries, inaccessible shop/assignment IDs and field leakage on every response prefix.
 - Split modes across EMIs and into credit; mismatched parts refused; a correction keeps other payments.
 - The sale changes with its EMIs and never by reading.
+- A collector: only assigned accounts in every list and by ID; refused at once after reassignment.
 
 ## Known gaps and next work
 
@@ -363,7 +399,9 @@ Confirmed source discrepancies needing coordinated decisions/fixes:
 - Modify is offered only on a paid EMI. Undo, Move and Modify do not re-judge promises already marked
   kept.
 - Move and Modify suggest overdue interest from the loan's monthly rate, not the flat ₹/day penalty.
-- There is no screen for assigning collectors, so an Employee without assignments sees none.
+- Accounts are assigned by hand; a new sale is not given to anyone automatically and nobody is
+  notified. There are no routes or maps.
+- Permissions are cached for up to 60 seconds, so a role edited by a script applies within a minute.
 - Permission-based field redaction is incomplete.
 - The screens always use India's date; a different `SCHEDULER_TZ` changes only the API.
 - Schedule dates and rounding at sale creation belong to [Sales](sales.md).
@@ -371,6 +409,19 @@ Confirmed source discrepancies needing coordinated decisions/fixes:
   not copy legacy inputs. No Flutter delivery or runtime certification is claimed.
 
 ## Decisions and review checkpoint
+
+2026-12-27 (collectors): the owner decided that collectors see "Only accounts assign to them"
+(assigned to them). This replaces the earlier rule that a custom Collector role saw the whole shop.
+Choices made without asking:
+- A permission decides, not a role name. Migration `20261227170100_view_all_accounts_permission` gives
+  `installments.view_all_accounts` to every role (and person with a personal grant) that could open
+  installments, except roles coded `employee` and `collector`.
+- Owner and Admin can assign, as `installments.assign_to_employee` already said; Accountant cannot
+  until given that permission.
+- Anyone who may record payments in the shop can be given accounts; collectors are listed first.
+- A collector who leaves is not silently replaced: their accounts show as not assigned.
+- Migration `20261227170000_one_collector_per_account` keeps the newest active row if an account had
+  several.
 
 2026-12-27 (remaining bugs from the first review; the owner asked for everything to be fixed without
 questions, so these are the chats' choices):

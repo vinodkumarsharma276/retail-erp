@@ -141,7 +141,11 @@ describe('CP. Sale details in customer responses', () => {
     }
   });
 
-  it('CP5 a collector (installments, no sales access) keeps the summaries but gets no sale terms or cost', async () => {
+  it('CP5 a collector (installments, no sales access) keeps the summaries of an assigned customer but gets no sale terms or cost', async () => {
+    const collector = await prisma.user.findFirstOrThrow({ where: { tenantId: sale.tenantId, customRole: { code: 'collector' } } });
+    await prisma.employeeCollectionAssignment.create({
+      data: { tenantId: sale.tenantId, scheduleId: sale.scheduleId, employeeId: collector.id, shopId: sale.shopId },
+    });
     expect(await data('collector', `${detail()}/reliability`)).toMatchObject({ totalOutstanding: 6000 });
     expect(await data('collector', `${detail()}/installment-history`)).toMatchObject({ totalSchedules: 1, totalInstallments: 2 });
     const customer = await data('collector', detail());

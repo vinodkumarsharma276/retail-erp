@@ -1,5 +1,5 @@
 import { InstallmentPromiseStatus } from '@prisma/client';
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { ReliabilityMetrics } from '@retailerp/shared-types';
 import { computeDaysOverdue } from '../installments/installments.derivations.js';
 
@@ -13,6 +13,8 @@ export async function computeCustomerReliability(
   customerId: string,
   tenantId: string,
   windowDays = 365,
+  /** A collector's figures cover only the accounts assigned to them. */
+  accounts: Prisma.InstallmentScheduleWhereInput = {},
 ): Promise<ReliabilityMetrics | null> {
   const customer = await prisma.customer.findFirst({
     where: { id: customerId, tenantId },
@@ -24,18 +26,18 @@ export async function computeCustomerReliability(
 
   const [promises, installments, payments] = await Promise.all([
     prisma.installmentPromise.findMany({
-      where: { tenantId, customerId, createdAt: { gte: windowStart } },
+      where: { tenantId, customerId, createdAt: { gte: windowStart }, schedule: accounts },
       select: { status: true, coveredInstallmentIds: true },
     }),
     prisma.installment.findMany({
-      where: { tenantId, schedule: { sale: { customerId } } },
+      where: { tenantId, schedule: { ...accounts, sale: { customerId } } },
       select: { dueDate: true, remainingAmount: true, isRescheduled: true, isClosed: true },
     }),
     prisma.installmentPayment.findMany({
       where: {
         tenantId,
         paymentDate: { gte: windowStart },
-        installment: { schedule: { sale: { customerId } } },
+        installment: { schedule: { ...accounts, sale: { customerId } } },
       },
       select: {
         installmentId: true,

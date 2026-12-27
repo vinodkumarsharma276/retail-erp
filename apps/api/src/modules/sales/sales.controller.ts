@@ -3,6 +3,7 @@ import { SaleError, salesService, type SaleInput } from './sales.service.js';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { getCurrentUserPermissions } from '../../middleware/permissions.js';
+import { hideOthersAccounts } from '../installments/installments.access.js';
 import { getTenantFeatureSnapshot } from '../../middleware/feature-gate.js';
 import { FeatureKey } from '@retailerp/shared-types';
 
@@ -77,7 +78,7 @@ export const salesController = {
         },
       );
 
-      return sendPaginated(reply, sales, { page, pageSize, totalItems });
+      return sendPaginated(reply, await hideOthersAccounts<object>(request, sales), { page, pageSize, totalItems });
     } catch (error) {
       return sendFailure(reply, error, 'Failed to fetch sales');
     }
@@ -122,7 +123,7 @@ export const salesController = {
       if (!sale) {
         return sendError(reply, 'Sale not found', 404);
       }
-      return sendSuccess(reply, sale);
+      return sendSuccess(reply, (await hideOthersAccounts<object>(request, [sale]))[0]);
     } catch (error) {
       return sendFailure(reply, error, 'Failed to fetch sale');
     }
@@ -139,7 +140,7 @@ export const salesController = {
       const userId = request.currentUser!.userId;
       const perms = await getCurrentUserPermissions(request);
       const sale = await salesService.update(request.params.id, request.body, userId, (type) => perms.includes(SALE_TYPE_PERMISSION[type]));
-      return sendSuccess(reply, sale);
+      return sendSuccess(reply, sale && (await hideOthersAccounts<object>(request, [sale]))[0]);
     } catch (error) {
       return sendFailure(reply, error, 'Failed to update sale');
     }
@@ -154,7 +155,7 @@ export const salesController = {
       if (schedule === null) {
         return sendError(reply, 'Sale not found', 404);
       }
-      if (!schedule) {
+      if (!schedule || !(await hideOthersAccounts(request, [{ installmentSchedule: schedule }]))[0].installmentSchedule) {
         return sendError(reply, 'No installment schedule found for this sale', 404);
       }
       return sendSuccess(reply, schedule);

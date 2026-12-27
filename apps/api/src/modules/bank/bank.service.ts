@@ -319,7 +319,7 @@ export const bankService = {
     return updated;
   },
 
-  async getSuggestedMatches(transactionId: string) {
+  async getSuggestedMatches(transactionId: string, accounts: Prisma.InstallmentScheduleWhereInput = {}) {
     const transaction = await prisma.bankTransaction.findUnique({
       where: { id: transactionId },
       include: {
@@ -455,6 +455,7 @@ export const bankService = {
         amount: { gte: amountLow, lte: amountHigh },
         installment: {
           schedule: {
+            ...accounts,
             sale: { shopId },
           },
         },

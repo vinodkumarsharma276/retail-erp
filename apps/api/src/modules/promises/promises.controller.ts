@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sendError, sendSuccess } from '../../utils/response.js';
-import { shopsInView } from '../../middleware/shop-view.js';
+import { accountsInView } from '../installments/installments.access.js';
 import { promisesService } from './promises.service.js';
 
 export const promisesController = {
@@ -37,7 +37,7 @@ export const promisesController = {
     reply: FastifyReply,
   ) {
     try {
-      const promises = await promisesService.list(request.query, request.tenant!.id, shopsInView(request.shopFilter!));
+      const promises = await promisesService.list(request.query, request.tenant!.id, await accountsInView(request));
       return sendSuccess(reply, promises);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to list promises';

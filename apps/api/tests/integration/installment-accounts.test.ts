@@ -209,7 +209,7 @@ describe('Q. Accounts of another shop', () => {
 
 // ---------------------------------------------------------------------------
 describe('R. Whose scheduled collections a person sees', () => {
-  it('R1 follows the current role: an Employee sees only accounts assigned to them, whatever their login says', async () => {
+  it('R1 follows the permissions held now, not a role label: without "see every account", only accounts assigned to them', async () => {
     const a = await account({ emis: monthly(['2026-10-04', '2026-11-04']) });
     const person = async (username: string, label: 'employee' | 'others', roleId: string, loginLabel: string) => {
       const user = await prisma.user.create({
@@ -226,8 +226,8 @@ describe('R. Whose scheduled collections a person sees', () => {
       return counts;
     };
     const employeeRole = await a.role('employee', true, ROLE_EMPLOYEE_PERMISSIONS);
-    const staffRole = await a.role('others', true, ROLE_EMPLOYEE_PERMISSIONS);
     const customRole = await a.role('collector', false, ROLE_EMPLOYEE_PERMISSIONS);
+    const managerRole = await a.role('manager', false, [...ROLE_EMPLOYEE_PERMISSIONS, 'installments.view_all_accounts']);
 
     // Made an Employee since they last signed in: their login still carries the old label.
     const collector = await person('now-employee', 'employee', employeeRole, 'others');
@@ -236,11 +236,10 @@ describe('R. Whose scheduled collections a person sees', () => {
       data: { tenantId: a.tenantId, employeeId: collector.id, scheduleId: a.scheduleId, shopId: a.shopId },
     });
     expect(await seen(collector)).toEqual([1, 1, 1]);
-    // No longer an Employee, still signed in with the old label.
-    expect(await seen(await person('was-employee', 'others', staffRole, 'employee'))).toEqual([1, 1, 1]);
-    // The role held now decides, not a label left from an earlier one.
-    expect(await seen(await person('custom-field', 'employee', customRole, 'employee'))).toEqual([1, 1, 1]);
-    expect(await seen(await person('custom-staff', 'others', customRole, 'others'))).toEqual([1, 1, 1]);
+    // Promoted, but the login and the stored label still say Employee.
+    expect(await seen(await person('was-employee', 'employee', managerRole, 'employee'))).toEqual([1, 1, 1]);
+    // A tenant's own collector role is limited like the built-in one.
+    expect(await seen(await person('custom-staff', 'others', customRole, 'others'))).toEqual([0, 0, 0]);
   });
 
   it('R2 the lists use the right day: due today is scheduled, due yesterday is overdue', async () => {

@@ -22,6 +22,9 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useScheduleDetailQuery, useRevertPaymentMutation, useMovePaymentMutation, useCorrectPaymentMutation, useInstallmentPromisesQuery, useUpdatePenaltyPerDayMutation } from '../../hooks/useInstallments';
+import { useAssignAccountsMutation, useAssignmentSummaryQuery } from '../../hooks/useCollectorAssignments';
+import { CollectorOptions } from './CollectorOptions';
+import { Select } from '../../components/ui/select';
 import { useToastStore } from '../../stores/toast-store';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PaymentTimeline } from '../../components/PaymentTimeline';
@@ -157,7 +160,7 @@ export function InstallmentDetailPage() {
         <AlertCircle className="h-12 w-12 text-destructive mb-4" />
         <h2 className="text-lg font-medium mb-2">Schedule Not Found</h2>
         <p className="text-sm text-muted-foreground mb-4">
-          The installment schedule you are looking for does not exist.
+          This installment account does not exist, belongs to another shop, or is not assigned to you.
         </p>
         <button
           onClick={() => navigate(-1)}
@@ -170,7 +173,7 @@ export function InstallmentDetailPage() {
     );
   }
 
-  const { schedule, installments, sale, customer, product } = data;
+  const { schedule, installments, sale, customer, product, collectionAssigns } = data;
 
   const rescheduledCount = installments.filter(
     (i: any) => i.status === InstallmentStatus.RESCHEDULED,
@@ -257,6 +260,12 @@ export function InstallmentDetailPage() {
             {Number(schedule.creditBalance ?? 0) > 0 && (
               <InfoRow label="Credit (paid extra)" value={formatINR(Number(schedule.creditBalance))} />
             )}
+            <CollectorRow
+              scheduleId={schedule.id}
+              collector={collectionAssigns[0]?.employee}
+              canAssign={can('installments.assign_to_employee') && schedule.status === 'active'}
+              onError={showRefusal}
+            />
           </dl>
         </div>
 
@@ -1333,6 +1342,36 @@ function PenaltyRateRow({
           )}
         </dd>
       )}
+    </div>
+  );
+}
+
+/** Who collects this account; anyone who may assign accounts can change it here. */
+function CollectorRow({ scheduleId, collector, canAssign, onError }: {
+  scheduleId: string;
+  collector?: { id: string; fullName: string };
+  canAssign: boolean;
+  onError: (error: unknown) => void;
+}) {
+  const { data } = useAssignmentSummaryQuery(canAssign);
+  const assign = useAssignAccountsMutation();
+  if (!canAssign) return <InfoRow label="Collector" value={collector?.fullName ?? 'Not assigned'} />;
+  return (
+    <div>
+      <dt>
+        <label htmlFor="account-collector" className="text-sm font-medium text-muted-foreground">Collector</label>
+      </dt>
+      <dd className="mt-0.5">
+        <Select
+          id="account-collector"
+          value={collector?.id ?? ''}
+          disabled={!data || assign.isPending}
+          onChange={(e) => assign.mutate({ scheduleIds: [scheduleId], collectorId: e.target.value || null }, { onError })}
+        >
+          <option value="">Not assigned</option>
+          {data ? <CollectorOptions collectors={data.collectors} /> : collector && <option value={collector.id}>{collector.fullName}</option>}
+        </Select>
+      </dd>
     </div>
   );
 }

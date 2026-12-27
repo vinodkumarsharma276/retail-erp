@@ -24,13 +24,17 @@ import { PERMISSION_GROUPS } from '@retailerp/shared-types';
  * add entries; accountant also edits and exports; import and delete are owner/admin.
  *
  * `employees.view_private` (2026-12): salary and Aadhaar, owner/admin.
+ *
+ * `installments.view_all_accounts` (2026-12): everyone but collectors; without it a
+ * person sees only accounts assigned to them. Its migration also covers custom roles.
  */
 const CUSTOMER_SEARCH_BASE = ['nav.customer_search', 'customer_search.list', 'customer_search.detail', 'customer_search.create'];
 const CUSTOMER_SEARCH_ALL = [...CUSTOMER_SEARCH_BASE, 'customer_search.edit', 'customer_search.delete', 'customer_search.import', 'customer_search.export'];
 
 const NEW_DEFAULTS: Record<string, string[]> = {
-  owner: ['bank.manage_feeds', 'installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', 'employees.view_private', ...CUSTOMER_SEARCH_ALL],
+  owner: ['installments.view_all_accounts', 'bank.manage_feeds', 'installments.revert_payment', 'purchases.create_unbilled', 'distributors.delete', 'distributors.merge', 'distributors.clear_payments', 'employees.view_private', ...CUSTOMER_SEARCH_ALL],
   admin: [
+    'installments.view_all_accounts',
     'bank.manage_feeds',
     'roles.list',
     'installments.revert_payment',
@@ -41,6 +45,7 @@ const NEW_DEFAULTS: Record<string, string[]> = {
     ...CUSTOMER_SEARCH_ALL,
   ],
   accountant: [
+    'installments.view_all_accounts',
     'settings.view',
     'installments.revert_payment',
     'purchases.create_unbilled',

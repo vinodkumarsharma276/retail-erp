@@ -11,6 +11,7 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  UserCheck,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/PageHeader';
@@ -20,7 +21,10 @@ import { DateInput } from '../../components/DateInput';
 import { StatusBadge } from '../../components/StatusBadge';
 import { RecordPaymentDialog } from '../../components/RecordPaymentDialog';
 import { ViewSaleButton } from '../../components/ViewSaleButton';
+import { EmptyState } from '../../components/EmptyState';
 import { CallListTab } from './CallListTab';
+import { AssignCollectorsTab } from './AssignCollectorsTab';
+import { useAssignmentSummaryQuery, useOwnAccountsQuery } from '../../hooks/useCollectorAssignments';
 import {
   useOverdueInstallmentsQuery,
   useCollectionsRangeQuery,
@@ -124,7 +128,7 @@ const SEARCH_FILTERS = [
 // ---------------------------------------------------------------------------
 // Tabs
 // ---------------------------------------------------------------------------
-type TabKey = 'calls' | 'collections' | 'overdue' | 'paid' | 'search';
+type TabKey = 'calls' | 'collections' | 'overdue' | 'paid' | 'search' | 'assign';
 
 /** Permission each tab needs. */
 const TAB_PERMISSION: Record<TabKey, string> = {
@@ -133,6 +137,7 @@ const TAB_PERMISSION: Record<TabKey, string> = {
   overdue: 'installments.tab.all_overdue',
   paid: 'installments.list',
   search: 'installments.tab.search',
+  assign: 'installments.assign_to_employee',
 };
 
 const tabs: { key: TabKey; label: string }[] = [
@@ -141,6 +146,7 @@ const tabs: { key: TabKey; label: string }[] = [
   { key: 'overdue', label: 'All Overdue' },
   { key: 'paid', label: 'Paid' },
   { key: 'search', label: 'Search Installment' },
+  { key: 'assign', label: 'Assign Collectors' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -155,6 +161,11 @@ export function InstallmentListPage() {
 
   const requestedTab = (searchParams.get('tab') as TabKey) || 'calls';
   const activeTab: TabKey = allowedTabs.some((t) => t.key === requestedTab) ? requestedTab : (allowedTabs[0]?.key ?? 'calls');
+
+  const { data: assignments } = useAssignmentSummaryQuery(can(TAB_PERMISSION.assign));
+  const { data: own } = useOwnAccountsQuery();
+  // Paid and Search can still hold a collector's finished accounts.
+  const nothingAssigned = own?.onlyAssigned && own.here === 0 && ['calls', 'collections', 'overdue'].includes(activeTab);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -213,11 +224,24 @@ export function InstallmentListPage() {
             aria-label="Installment view"
             value={activeTab}
             onChange={(key) => setActiveTab(key as TabKey)}
-            items={allowedTabs.map((tab) => ({ value: tab.key, label: tab.label }))}
+            items={allowedTabs.map((tab) => ({
+              value: tab.key,
+              label: tab.label,
+              // Accounts nobody is working on.
+              count: tab.key === 'assign' && assignments?.unassigned ? assignments.unassigned : undefined,
+            }))}
             className="max-w-full overflow-x-auto"
           />
         }
       />
+
+      {own?.onlyAssigned && own.here > 0 && (
+        <p className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+          <UserCheck className="h-4 w-4 shrink-0" />
+          Showing the {own.here} open account{own.here === 1 ? '' : 's'} assigned to you
+          {own.otherShops > 0 && ` in this shop. ${own.otherShops} more in your other shops`}.
+        </p>
+      )}
 
       {/* Search tab content */}
       {activeTab === 'search' && (
@@ -471,9 +495,24 @@ export function InstallmentListPage() {
       )}
 
       {/* Tab content */}
-      {activeTab === 'calls' && <CallListTab />}
-      {activeTab === 'collections' && <CollectionsTab />}
-      {activeTab === 'overdue' && <OverdueTab />}
+      {nothingAssigned ? (
+        <EmptyState
+          icon={UserCheck}
+          title="No accounts are assigned to you in this shop"
+          description={
+            own.otherShops > 0
+              ? `${own.otherShops} account${own.otherShops === 1 ? ' is' : 's are'} assigned to you in your other shops. Change the shop at the top of the page to see ${own.otherShops === 1 ? 'it' : 'them'}.`
+              : 'You see only the accounts assigned to you. Ask the person in charge of collections to assign some.'
+          }
+        />
+      ) : (
+        <>
+          {activeTab === 'calls' && <CallListTab />}
+          {activeTab === 'collections' && <CollectionsTab />}
+          {activeTab === 'overdue' && <OverdueTab />}
+        </>
+      )}
+      {activeTab === 'assign' && <AssignCollectorsTab zones={ZONE_OPTIONS} />}
       {activeTab === 'paid' && <PaidTab />}
 
       {/* Payment dialog for search results */}

@@ -6,6 +6,7 @@ import { validate } from '../../middleware/validate.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { accountInView, chargeAllowed, chargeInView, emiInView, paymentInView } from './installments.access.js';
 import {
+  assignAccountsSchema,
   recordPaymentSchema,
   finalSettlementSchema,
   applyInterestSchema,
@@ -41,6 +42,16 @@ export async function installmentRoutes(app: FastifyInstance) {
 
   // Search installment schedules (admin, accountant, employee — shop-scoped)
   app.get('/search', { preHandler: [authenticate, shopScope, requirePermission('installments.tab.search')] }, installmentsController.searchSchedules as any);
+
+  // ---- Collectors ---------------------------------------------------------
+  // Everything in this file shows a collector only the accounts assigned to them
+  // (installments.access.ts). These routes hand the accounts out.
+  app.get('/my-accounts', { preHandler: [authenticate, shopScope, requirePermission('installments.list')] }, installmentsController.getOwnAccounts as any);
+  app.get('/assignments', { preHandler: [authenticate, shopScope, requirePermission('installments.assign_to_employee')] }, installmentsController.listAssignments as any);
+  app.get('/assignments/summary', { preHandler: [authenticate, shopScope, requirePermission('installments.assign_to_employee')] }, installmentsController.getAssignmentSummary as any);
+  app.post('/assignments', {
+    preHandler: [authenticate, shopScope, requirePermission('installments.assign_to_employee'), validate(assignAccountsSchema)],
+  }, installmentsController.assignAccounts as any);
 
   // Get schedule detail (admin, accountant, employee)
   app.get('/:scheduleId', { preHandler: [authenticate, shopScope, requirePermission('installments.detail'), accountInView] }, installmentsController.getScheduleDetail as any);

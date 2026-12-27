@@ -1,6 +1,7 @@
 import { prisma } from '../../config/database.js';
 import type { Prisma } from '@prisma/client';
 import { computeNetProfit, computeNetProfitPct } from '../sales/sales.service.js';
+import { assignedTo, type AccountScope } from '../installments/installments.access.js';
 
 /**
  * Scope for read endpoints. `shopId` is always set; `shopIds` is set when
@@ -324,7 +325,7 @@ export const dashboardService = {
    * Joins through schedule -> sale -> customer + product.
    */
   async getOverdueInstallments(
-    scope: ReadScope,
+    scope: AccountScope,
     dateFrom?: string,
     dateTo?: string,
   ) {
@@ -358,6 +359,7 @@ export const dashboardService = {
         status: { notIn: ['paid', 'rescheduled'] },
         isRescheduled: false,
         schedule: {
+          ...assignedTo(scope.collectorId),
           sale: { shopId: shopIdFilter(scope) as any },
           status: 'active',
         },
@@ -429,7 +431,7 @@ export const dashboardService = {
    * Summary Metrics — key numbers for dashboard header cards.
    * Uses Promise.all for parallel execution of independent queries.
    */
-  async getSummary(scope: ReadScope) {
+  async getSummary(scope: AccountScope) {
     const { firstDay: thisMonthStart, lastDay: thisMonthEnd } = currentMonthRange();
     const { firstDay: lastMonthStart, lastDay: lastMonthEnd } = previousMonthRange();
     const { firstDay: fyStart, lastDay: fyEnd } = currentFinancialYearRange();
@@ -472,6 +474,7 @@ export const dashboardService = {
           status: { notIn: ['paid', 'rescheduled'] },
           isRescheduled: false,
           schedule: {
+            ...assignedTo(scope.collectorId),
             sale: { shopId: shopFilter },
             status: 'active',
           },
@@ -497,6 +500,7 @@ export const dashboardService = {
           status: { notIn: ['paid', 'rescheduled'] },
           isRescheduled: false,
           schedule: {
+            ...assignedTo(scope.collectorId),
             sale: { shopId: shopFilter },
             status: 'active',
           },
@@ -511,6 +515,7 @@ export const dashboardService = {
           paymentDate: today,
           installment: {
             schedule: {
+              ...assignedTo(scope.collectorId),
               sale: { shopId: shopFilter },
             },
           },

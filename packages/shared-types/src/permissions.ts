@@ -153,6 +153,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
 
   g('installments', 'Installments', [
     ['installments.list', 'Open installment list'],
+    ['installments.view_all_accounts', 'See every account of the shop (without this: only accounts assigned to them)'],
     ['installments.tab.todays_scheduled', "See Today's Scheduled tab"],
     ['installments.tab.all_overdue', 'See All Overdue tab'],
     ['installments.tab.search', 'See Search tab'],
@@ -161,7 +162,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ['installments.reschedule_full', 'Reschedule full schedule'],
     ['installments.reschedule_partial', 'Partial pay + reschedule'],
     ['installments.waive_amount', 'Waive part of dues'],
-    ['installments.assign_to_employee', 'Assign collection to employee'],
+    ['installments.assign_to_employee', 'Assign accounts to collectors'],
     ['installments.cancel_schedule', 'Cancel installment schedule'],
     ['installments.view_interest_rate', 'See interest rate'],
     ['installments.view_guarantor_contact', 'See guarantor contact info'],
@@ -365,7 +366,8 @@ export const ROLE_ACCOUNTANT_PERMISSIONS: string[] = [
   'sales.section.payment_breakdown', 'sales.section.guarantor', 'sales.section.audit_trail',
   'sales.record_company_finance_payment', 'sales.mark_partial_settled', 'sales.export',
   // Installments
-  'installments.list', 'installments.tab.todays_scheduled', 'installments.tab.all_overdue',
+  'installments.list', 'installments.view_all_accounts',
+  'installments.tab.todays_scheduled', 'installments.tab.all_overdue',
   'installments.tab.search', 'installments.detail', 'installments.record_payment',
   'installments.view_interest_rate', 'installments.view_guarantor_contact',
   'installments.payment_timeline', 'installments.interest.apply', 'installments.revert_payment',
@@ -400,7 +402,8 @@ export const ROLE_OTHERS_PERMISSIONS: string[] = [
 ];
 
 export const ROLE_EMPLOYEE_PERMISSIONS: string[] = [
-  // Mobile-only — minimal web access. Mainly installments collection.
+  // Mobile-only — minimal web access. Mainly installments collection, on the
+  // accounts assigned to them (no `installments.view_all_accounts`).
   'nav.installments',
   'installments.list', 'installments.tab.todays_scheduled', 'installments.tab.all_overdue',
   'installments.detail', 'installments.record_payment',
