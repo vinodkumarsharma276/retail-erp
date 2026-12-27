@@ -1,9 +1,14 @@
 import { apiClient } from '../lib/api-client';
-import type { PermissionDef, PermissionGroup, ShopListItem } from '@retailerp/shared-types';
+import type { PermissionDef, PermissionGroup, Shop, ShopListItem } from '@retailerp/shared-types';
 
 /** The catalog as this user sees it: `canGrant` is false for access only an Owner can give. */
 export type GrantablePermission = PermissionDef & { canGrant: boolean };
 export type GrantableGroup = Omit<PermissionGroup, 'permissions'> & { permissions: GrantablePermission[] };
+
+/** An active shop; `canAssign` is false for one this user can't give or take away. */
+export type AssignableShop = ShopListItem & { canAssign: boolean };
+
+export type ShopRecord = Omit<Shop, 'createdAt' | 'updatedAt'> & { access: { edit: boolean } };
 
 export interface RoleSummary {
   id: string;
@@ -41,7 +46,25 @@ const unwrap = <T>(p: Promise<{ data: { data: T } }>) => p.then((r) => r.data.da
 
 export const rolesApi = {
   catalog: () => unwrap<GrantableGroup[]>(apiClient.get('/roles/permissions/catalog')),
-  listShops: () => unwrap<ShopListItem[]>(apiClient.get('/auth/shops')),
+  listAssignableShops: () => unwrap<AssignableShop[]>(apiClient.get('/users/assignable-shops')),
+  listShopDetails: () => unwrap<ShopRecord[]>(apiClient.get('/shops')),
+  updateShop: (id: string, changes: { [field: string]: string | null }) =>
+    unwrap<Shop>(apiClient.put(`/shops/${id}`, changes)),
+  createUser: (input: {
+    username: string;
+    password: string;
+    fullName: string;
+    phone: string;
+    email: string | null;
+    isMobileOnly: boolean;
+    roleId: string;
+    shopIds: string[];
+  }) => unwrap<{ id: string }>(apiClient.post('/users', input)),
+  updateUser: (
+    id: string,
+    changes: { fullName?: string; phone?: string; email?: string | null; isMobileOnly?: boolean; isActive?: boolean },
+  ) => unwrap<{ id: string }>(apiClient.put(`/users/${id}`, changes)),
+  switchOffUser: (id: string) => unwrap<{ message: string }>(apiClient.delete(`/users/${id}`)),
   listRoles: () => unwrap<RoleSummary[]>(apiClient.get('/roles')),
   getRole: (id: string) => unwrap<RoleSummary>(apiClient.get(`/roles/${id}`)),
   createRole: (input: { code: string; name: string; description?: string }) =>

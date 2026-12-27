@@ -36,10 +36,12 @@ interface AddCategoryDialogProps {
    * an existing category would not do what it needs.
    */
   onUseExisting?: (category: ProductCategory) => void;
+  /** Also ask for the tax (HSN) code, where the type itself is being set up. */
+  askHsnCode?: boolean;
   onClose: () => void;
 }
 
-const MODE_LABELS: Array<{ value: PurchaseMode; label: string; hint: string }> = [
+export const MODE_LABELS: Array<{ value: PurchaseMode; label: string; hint: string }> = [
   { value: 'billed', label: 'With a bill', hint: 'Arrives on a supplier invoice, with tax.' },
   { value: 'unbilled', label: 'Without a bill', hint: 'No supplier invoice; the shop numbers it itself.' },
   { value: 'both', label: 'Either way', hint: 'Sometimes billed, sometimes not.' },
@@ -62,13 +64,15 @@ export function AddCategoryDialog({
   initialName = '',
   onCreated,
   onUseExisting,
+  askHsnCode = false,
   onClose,
 }: AddCategoryDialogProps) {
   const [name, setName] = useState(initialName);
   const [parentId, setParentId] = useState<string>(initialParentId ?? '');
   const [mode, setMode] = useState<PurchaseMode>(defaultPurchaseMode);
+  const [hsnCode, setHsnCode] = useState('');
   const create = useCreateCategoryMutation();
-  const { data: tree } = useCategoryTreeQuery();
+  const { data: tree, refetch: refetchTree } = useCategoryTreeQuery();
 
   // The same product type may already be on the list, spelt the same or
   // under another name — an "Almirah" is the shop's "Furniture › Wardrobe".
@@ -107,8 +111,12 @@ export function AddCategoryDialog({
         // Nothing is filed under it yet, so it is where products go.
         isLeaf: true,
         purchaseModes: mode,
+        hsnCode: hsnCode.trim() || undefined,
+        // The match is on screen beside a button that says so.
+        allowSimilar: existing ? true : undefined,
       },
-      { onSuccess: onCreated },
+      // The server knows of a type this list doesn't: show it, so the user can choose.
+      { onSuccess: onCreated, onError: () => void refetchTree() },
     );
   };
 
@@ -200,6 +208,19 @@ export function AddCategoryDialog({
             </p>
           </div>
 
+          {askHsnCode && (
+            <div>
+              <Label htmlFor="new-category-hsn">HSN code (optional)</Label>
+              <Input
+                id="new-category-hsn"
+                value={hsnCode}
+                onChange={(event) => setHsnCode(event.target.value)}
+                placeholder="e.g. 8528"
+                maxLength={8}
+              />
+            </div>
+          )}
+
           {create.isError && (
             <p className="text-sm text-destructive">{errorText(create.error)}</p>
           )}
@@ -210,7 +231,7 @@ export function AddCategoryDialog({
             </Button>
             <Button type="submit" disabled={!name.trim() || create.isPending}>
               {create.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
-              Add type
+              {existing ? 'Add it anyway' : 'Add type'}
             </Button>
           </div>
         </form>

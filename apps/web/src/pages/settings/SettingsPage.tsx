@@ -1,7 +1,7 @@
 import { NavLink, Outlet, Navigate, useLocation } from 'react-router-dom';
-import { FileText, FolderTree, Shield } from 'lucide-react';
+import { FileText, FolderTree, Shield, Store } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useAnyPermission } from '../../hooks/usePermission';
+import { useCanCheck } from '../../hooks/usePermission';
 
 const settingsNavItems = [
   {
@@ -25,20 +25,19 @@ const settingsNavItems = [
     description: 'Manage roles, permissions, and user assignments',
     perms: ['roles.list', 'users.list'],
   },
+  {
+    to: '/settings/shops',
+    label: 'Shops',
+    icon: Store,
+    description: 'Edit shop details',
+    perms: ['shops.edit'],
+  },
 ];
 
 export function SettingsPage() {
   const location = useLocation();
-  const canRoles = useAnyPermission('roles.list', 'users.list');
-  const canForms = useAnyPermission('forms.view');
-  const canCategories = useAnyPermission('categories.list');
-
-  const visibleItems = settingsNavItems.filter((it) => {
-    if (it.to.endsWith('/roles')) return canRoles;
-    if (it.to.endsWith('/forms')) return canForms;
-    if (it.to.endsWith('/categories')) return canCategories;
-    return true;
-  });
+  const can = useCanCheck();
+  const visibleItems = settingsNavItems.filter((it) => it.perms.some(can));
 
   // If at /settings exactly, redirect to first available child
   if (location.pathname === '/settings') {
@@ -52,7 +51,7 @@ export function SettingsPage() {
       <div className="mb-6">
         <h1 className="text-display">Settings</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Configure forms, categories, and system settings.
+          Configure forms, categories, people and shops.
         </p>
       </div>
 

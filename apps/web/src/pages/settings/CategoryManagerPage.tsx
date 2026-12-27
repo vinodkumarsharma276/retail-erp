@@ -19,13 +19,14 @@ import { cn } from '../../lib/utils';
 import {
   useCategoryTreeQuery,
   useCategoryAttributesQuery,
-  useCreateCategoryMutation,
   useUpdateCategoryMutation,
-  
   useCreateCategoryAttributeMutation,
   useUpdateCategoryAttributeMutation,
   useDeleteCategoryAttributeMutation } from '../../hooks/useProducts';
 import type { ProductCategory, CategoryAttribute } from '@retailerp/shared-types';
+import { AddCategoryDialog, MODE_LABELS, type PurchaseMode } from '../../components/AddCategoryDialog';
+import { allWithPaths } from '../../components/CategorySelect';
+import { apiErrorText } from '../../lib/api-error';
 
 // ---------------------------------------------------------------------------
 // Attribute type options
@@ -61,6 +62,21 @@ export function CategoryManagerPage() {
       else next.add(id);
       return next;
     });
+  };
+
+  /** Select a category and open every family above it, so it can be seen in the tree. */
+  const reveal = (id: string, parentId?: string | null) => {
+    const above: string[] = [];
+    const find = (nodes: ProductCategory[], trail: string[]): boolean =>
+      nodes.some((node) => {
+        const here = [...trail, node.id];
+        if (node.id === parentId) above.push(...here);
+        return node.id === parentId || find(node.children ?? [], here);
+      });
+    find(categories ?? [], []);
+    setExpandedIds((prev) => new Set([...prev, ...above]));
+    setSelectedCategoryId(id);
+    setShowAddCategory(false);
   };
 
   // Find selected category across all levels
@@ -145,8 +161,12 @@ export function CategoryManagerPage() {
 
         {/* Add category form */}
         {showAddCategory && (
-          <AddCategoryForm
+          <AddCategoryDialog
+            parentChoices={allWithPaths(categories)}
             parentId={addCategoryParentId}
+            askHsnCode
+            onCreated={(category) => reveal(category.id, category.parentId)}
+            onUseExisting={(category) => reveal(category.id, category.parentId)}
             onClose={() => setShowAddCategory(false)}
           />
         )}
@@ -258,7 +278,7 @@ function CategoryTree({
               </span>
 
               {/* Add subcategory */}
-              {canAdd && !cat.isLeaf && (
+              {canAdd && (
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -297,85 +317,6 @@ function CategoryTree({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Add category form
-// ---------------------------------------------------------------------------
-function AddCategoryForm({
-  parentId,
-  onClose,
-}: {
-  parentId?: string;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState('');
-  const [icon, setIcon] = useState('');
-  const [hsnCode, setHsnCode] = useState('');
-  const createMutation = useCreateCategoryMutation();
-
-  const handleCreate = () => {
-    if (!name.trim()) return;
-    createMutation.mutate(
-      {
-        name: name.trim(),
-        parentId: parentId || undefined,
-        icon: icon.trim() || undefined,
-        hsnCode: hsnCode.trim() || undefined,
-      },
-      { onSuccess: () => onClose() },
-    );
-  };
-
-  return (
-    <div className="border-t p-3 space-y-2">
-      <p className="text-xs font-medium text-muted-foreground">
-        {parentId ? 'Add Subcategory' : 'Add Root Category'}
-      </p>
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Category name"
-        className="w-full rounded-md border bg-field px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-        autoFocus
-      />
-      <input
-        type="text"
-        value={icon}
-        onChange={(e) => setIcon(e.target.value)}
-        placeholder="Icon (optional)"
-        className="w-full rounded-md border bg-field px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-      />
-      <input
-        type="text"
-        value={hsnCode}
-        onChange={(e) => setHsnCode(e.target.value)}
-        placeholder="HSN Code (e.g., 8528)"
-        maxLength={8}
-        className="w-full rounded-md border bg-field px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-      />
-      <div className="flex items-center gap-2">
-        <button
-          onClick={handleCreate}
-          disabled={createMutation.isPending || !name.trim()}
-          className="flex-1 flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
-        >
-          {createMutation.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Plus className="h-3.5 w-3.5" />
-          )}
-          Create
-        </button>
-        <button
-          onClick={onClose}
-          className="rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted transition-colors"
-        >
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Category detail panel
@@ -394,6 +335,7 @@ function CategoryDetail({
   const [editName, setEditName] = useState(category.name);
   const [editIcon, setEditIcon] = useState(category.icon ?? '');
   const [editHsnCode, setEditHsnCode] = useState(category.hsnCode ?? '');
+  const [editMode, setEditMode] = useState<PurchaseMode>(category.purchaseModes ?? 'billed');
 
   const updateMutation = useUpdateCategoryMutation();
 
@@ -405,6 +347,7 @@ function CategoryDetail({
           name: editName.trim(),
           icon: editIcon.trim() || undefined,
           hsnCode: editHsnCode.trim() || undefined,
+          purchaseModes: editMode,
         },
       },
       { onSuccess: () => setIsEditing(false) },
@@ -416,6 +359,8 @@ function CategoryDetail({
     setEditName(category.name);
     setEditIcon(category.icon ?? '');
     setEditHsnCode(category.hsnCode ?? '');
+    setEditMode(category.purchaseModes ?? 'billed');
+    updateMutation.reset();
     setIsEditing(false);
   };
 
@@ -446,6 +391,25 @@ function CategoryDetail({
               maxLength={8}
               className="w-full rounded-md border bg-field px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
+            <label className="block text-xs font-medium text-muted-foreground">
+              How is it bought?
+              <select
+                value={editMode}
+                onChange={(e) => setEditMode(e.target.value as PurchaseMode)}
+                className="mt-1 w-full rounded-md border bg-field px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                {MODE_LABELS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {updateMutation.isError && (
+              <p role="alert" className="text-sm text-destructive">
+                {apiErrorText(updateMutation.error, 'Could not save the category.')}
+              </p>
+            )}
             <div className="flex items-center gap-2">
               <button
                 onClick={handleSave}
@@ -474,6 +438,7 @@ function CategoryDetail({
               <div className="flex items-center gap-3 mt-1 text-sm text-muted-foreground">
                 <span>Slug: {category.slug}</span>
                 <span>Level: {category.level}</span>
+                <span>Bought: {MODE_LABELS.find((m) => m.value === (category.purchaseModes ?? 'billed'))?.label.toLowerCase()}</span>
                 {category.hsnCode && (
                   <span>HSN: {category.hsnCode}</span>
                 )}
@@ -505,6 +470,7 @@ function CategoryDetail({
                   setEditName(category.name);
                   setEditIcon(category.icon ?? '');
                   setEditHsnCode(category.hsnCode ?? '');
+                  setEditMode(category.purchaseModes ?? 'billed');
                   setIsEditing(true);
                 }}
                 className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"

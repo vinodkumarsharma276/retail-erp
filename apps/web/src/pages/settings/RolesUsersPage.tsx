@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Shield, Users, Plus, Save, Trash2, Copy, Search, X, Eye, EyeOff, RefreshCw, Check, ChevronRight, ChevronDown, ListChecks, Store, ShieldCheck, ShieldAlert, ShieldOff, KeyRound, Loader2 } from 'lucide-react';
+import { Shield, Users, Plus, Save, Trash2, Copy, Search, X, Eye, EyeOff, RefreshCw, Check, ChevronRight, ChevronDown, ListChecks, Store, ShieldCheck, ShieldAlert, ShieldOff, KeyRound, Loader2, UserPlus, Pencil, Power } from 'lucide-react';
 import { rolesApi, type GrantableGroup, type RoleSummary, type UserSummary } from '../../api/roles-api';
 import { dependentsOf, prerequisitesFor } from '@retailerp/shared-types';
 import { useToastStore } from '../../stores/toast-store';
@@ -8,11 +8,17 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { usePermission, useCanCheck } from '../../hooks/usePermission';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { RefreshButton } from '../../components/ui/refresh-button';
+import { Button } from '../../components/ui/button';
+import { useAuthStore } from '../../stores/auth-store';
+import { apiErrorText } from '../../lib/api-error';
+import { UserFormDialog } from './UserFormDialog';
 
 type Tab = 'roles' | 'users';
 
 const OWNER_ONLY_ACCOUNT = "Only an Owner can change an Owner's account";
 const OWNER_ONLY_ACCESS = 'Only an Owner can give access you do not have yourself';
+const OWNER_ONLY_SHOP = 'Only an Owner can give or take away a shop you do not have yourself';
+const LAST_OWNER = 'The only active Owner. Make someone else an Owner first.';
 
 export default function RolesUsersPage() {
   const [tab, setTab] = useState<Tab>('roles');
@@ -565,10 +571,18 @@ function UsersPanel() {
   const toast = useToastStore((s) => s.addToast);
   const usersQ = useQuery({ queryKey: ['rbac', 'users'], queryFn: rolesApi.listUsers });
   const rolesQ = useQuery({ queryKey: ['rbac', 'roles'], queryFn: rolesApi.listRoles });
-  const shopsQ = useQuery({ queryKey: ['rbac', 'shops'], queryFn: rolesApi.listShops });
+  const can = useCanCheck();
+  const shopsQ = useQuery({
+    queryKey: ['rbac', 'shops'],
+    queryFn: rolesApi.listAssignableShops,
+    enabled: can('users.create') || can('users.assign_to_shops'),
+  });
   const catalogQ = useQuery({ queryKey: ['rbac', 'catalog'], queryFn: rolesApi.catalog });
   const canEditUserPerms = usePermission('users.edit_permissions');
-  const can = useCanCheck();
+  const myId = useAuthStore((s) => s.user?.id);
+  /** The person being edited, or 'new' while adding one. */
+  const [formTarget, setFormTarget] = useState<UserSummary | 'new' | null>(null);
+  const [powerTarget, setPowerTarget] = useState<UserSummary | null>(null);
   const [search, setSearch] = useState('');
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [resetTarget, setResetTarget] = useState<UserSummary | null>(null);
@@ -578,7 +592,7 @@ function UsersPanel() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
-  const [resetResult, setResetResult] = useState<{ username: string; password: string } | null>(null);
+  const [resetResult, setResetResult] = useState<{ username: string; password: string; isNew?: boolean } | null>(null);
 
   const assignMut = useMutation({
     mutationFn: ({ userId, roleId }: { userId: string; roleId: string | null }) =>
@@ -603,6 +617,19 @@ function UsersPanel() {
     },
     onError: (e: any) =>
       toast({ type: 'error', message: e?.response?.data?.error ?? 'Shop update failed' }),
+  });
+
+  const powerMut = useMutation({
+    mutationFn: async (user: UserSummary) => {
+      if (user.isActive) await rolesApi.switchOffUser(user.id);
+      else await rolesApi.updateUser(user.id, { isActive: true });
+    },
+    onSuccess: (_data, user) => {
+      toast({ type: 'success', message: `${user.fullName} switched ${user.isActive ? 'off' : 'on'}` });
+      qc.invalidateQueries({ queryKey: ['rbac', 'users'] });
+    },
+    onError: (e) => toast({ type: 'error', message: apiErrorText(e, 'Could not change this user') }),
+    onSettled: () => setPowerTarget(null),
   });
 
   const resetMut = useMutation({
@@ -700,19 +727,30 @@ function UsersPanel() {
               : ''}
           </p>
           <RefreshButton />
+          {can('users.create') && (
+            <Button
+              size="sm"
+              icon={<UserPlus className="h-3.5 w-3.5" />}
+              disabled={!rolesQ.data || !shopsQ.data}
+              onClick={() => setFormTarget('new')}
+            >
+              New user
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-md border bg-card">
+      <div className="overflow-x-auto rounded-md border bg-card">
         <table className="w-full text-sm">
           <thead className="bg-muted/50">
             <tr className="border-b">
               <th className="px-3 py-2 text-left font-medium">User</th>
-              <th className="px-3 py-2 text-left font-medium">Phone</th>
+
               <th className="px-3 py-2 text-left font-medium">Shops</th>
               <th className="px-3 py-2 text-left font-medium">Role</th>
               <th className="px-3 py-2 text-left font-medium">Password</th>
               <th className="px-3 py-2 text-left font-medium">Active</th>
+
             </tr>
           </thead>
           <tbody className="divide-y">
@@ -721,13 +759,22 @@ function UsersPanel() {
               const hasKnown = !!u.knownPassword;
               const ownerOnly = u.access.manage ? undefined : OWNER_ONLY_ACCOUNT;
               const canReset = can('users.reset_password') && u.access.resetPassword;
+              // `changeRole` is refused for the only active Owner, who can't be switched off either.
+              const powerRefused = !u.access.manage
+                ? OWNER_ONLY_ACCOUNT
+                : u.id === myId
+                  ? 'You cannot switch yourself off'
+                  : u.isActive && !u.access.changeRole
+                    ? LAST_OWNER
+                    : undefined;
               return (
                 <tr key={u.id} className="hover:bg-accent/50">
                   <td className="px-3 py-2">
                     <div className="font-medium">{u.fullName}</div>
-                    <div className="text-xs text-muted-foreground">@{u.username}</div>
+                    <div className="whitespace-nowrap text-xs text-muted-foreground">
+                      @{u.username} · {u.phone}
+                    </div>
                   </td>
-                  <td className="px-3 py-2 text-muted-foreground">{u.phone}</td>
                   <td className="px-3 py-2">
                     <button
                       type="button"
@@ -751,12 +798,12 @@ function UsersPanel() {
                         disabled={!can('users.change_role') || !u.access.changeRole}
                         title={
                           ownerOnly ??
-                          (u.access.changeRole ? undefined : 'The only active Owner. Make someone else an Owner first.')
+                          (u.access.changeRole ? undefined : LAST_OWNER)
                         }
                         onChange={(e) =>
                           assignMut.mutate({ userId: u.id, roleId: e.target.value || null })
                         }
-                        className="rounded-md border bg-field px-2 py-1 text-sm"
+                        className="w-32 rounded-md border bg-field px-2 py-1 text-sm"
                       >
                         <option value="">— Legacy ({u.role}) —</option>
                         {rolesQ.data?.map((r) => (
@@ -816,22 +863,48 @@ function UsersPanel() {
                     </div>
                   </td>
                   <td className="px-3 py-2">
-                    <span
-                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
-                        u.isActive
-                          ? 'bg-green-100 text-green-800'
-                          : 'bg-gray-200 text-gray-700'
-                      }`}
-                    >
-                      {u.isActive ? 'Active' : 'Inactive'}
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <span
+                        className={`mr-1 inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                          u.isActive
+                            ? 'bg-green-100 text-green-800'
+                            : 'bg-gray-200 text-gray-700'
+                        }`}
+                      >
+                        {u.isActive ? 'Active' : 'Inactive'}
+                      </span>
+                      {can('users.edit') && (
+                        <button
+                          type="button"
+                          onClick={() => setFormTarget(u)}
+                          disabled={!u.access.manage}
+                          title={ownerOnly ?? 'Edit name and contact details'}
+                          aria-label={`Edit ${u.fullName}`}
+                          className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {can('users.deactivate') && (u.isActive || can('users.edit')) && (
+                        <button
+                          type="button"
+                          onClick={() => setPowerTarget(u)}
+                          disabled={!!powerRefused}
+                          title={powerRefused ?? (u.isActive ? 'Switch off this user' : 'Switch this user back on')}
+                          aria-label={`Switch ${u.isActive ? 'off' : 'on'} ${u.fullName}`}
+                          className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
             })}
             {usersQ.isLoading && (
               <tr>
-                <td colSpan={6} className="px-3 py-10">
+                <td colSpan={5} className="px-3 py-10">
                   <div className="flex items-center justify-center gap-2 text-muted-foreground">
                     <Loader2 className="h-5 w-5 animate-spin text-primary" /> Loading users…
                   </div>
@@ -840,7 +913,7 @@ function UsersPanel() {
             )}
             {usersQ.isError && (
               <tr>
-                <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
+                <td colSpan={5} className="px-3 py-8 text-center text-muted-foreground">
                   Couldn't load users.{' '}
                   <button type="button" onClick={() => usersQ.refetch()} className="font-medium text-primary hover:underline">
                     Try again
@@ -850,7 +923,7 @@ function UsersPanel() {
             )}
             {usersQ.isSuccess && filtered.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
+                <td colSpan={5} className="px-3 py-8 text-center text-muted-foreground">
                   {search ? 'No users match your search' : 'No users'}
                 </td>
               </tr>
@@ -858,6 +931,34 @@ function UsersPanel() {
           </tbody>
         </table>
       </div>
+
+      {formTarget && (
+        <UserFormDialog
+          user={formTarget === 'new' ? undefined : formTarget}
+          roles={rolesQ.data ?? []}
+          shops={shopsQ.data ?? []}
+          onClose={() => setFormTarget(null)}
+          onCreated={(result) => {
+            setFormTarget(null);
+            setResetResult({ ...result, isNew: true });
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        isOpen={!!powerTarget}
+        title={`Switch ${powerTarget?.isActive ? 'off' : 'on'} ${powerTarget?.fullName}?`}
+        message={
+          powerTarget?.isActive
+            ? 'They are signed out everywhere at once and cannot sign in. Everything they recorded stays.'
+            : 'They can sign in again with their old password, role and shops.'
+        }
+        confirmText={powerTarget?.isActive ? 'Switch off' : 'Switch on'}
+        variant={powerTarget?.isActive ? 'danger' : 'default'}
+        loading={powerMut.isPending}
+        onConfirm={() => powerTarget && powerMut.mutate(powerTarget)}
+        onCancel={() => setPowerTarget(null)}
+      />
 
       {resetTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -961,7 +1062,8 @@ function UsersPanel() {
                   return (
                     <label
                       key={shop.id}
-                      className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm transition ${
+                      title={shop.canAssign ? undefined : OWNER_ONLY_SHOP}
+                      className={`flex items-center gap-3 rounded-md border px-3 py-2 text-sm transition ${shop.canAssign ? 'cursor-pointer' : 'opacity-60'} ${
                         checked ? 'border-primary/40 bg-primary/5' : 'border-transparent hover:bg-accent/50'
                       }`}
                     >
@@ -969,6 +1071,7 @@ function UsersPanel() {
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleDraftShop(shop.id)}
+                        disabled={!shop.canAssign}
                         className="h-4 w-4"
                       />
                       <Store className="h-4 w-4 text-muted-foreground" />
@@ -1014,13 +1117,13 @@ function UsersPanel() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-lg border bg-card p-6 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Password reset</h3>
+              <h3 className="text-lg font-semibold">{resetResult.isNew ? 'User added' : 'Password reset'}</h3>
               <button onClick={() => setResetResult(null)} className="rounded p-1 hover:bg-accent">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <p className="mt-3 text-sm text-muted-foreground">
-              New password for <span className="font-mono font-medium text-foreground">@{resetResult.username}</span>:
+              {resetResult.isNew ? 'First password' : 'New password'} for <span className="font-mono font-medium text-foreground">@{resetResult.username}</span>:
             </p>
             <div className="mt-3 flex items-center gap-2 rounded-md border bg-muted px-3 py-2">
               <code className="flex-1 text-base font-mono font-semibold">{resetResult.password}</code>
