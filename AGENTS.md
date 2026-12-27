@@ -216,6 +216,9 @@ those gaps are not approval to reproduce unsafe behavior in Flutter or expand ac
   controllers return via `sendSuccess` / `sendPaginated` / `sendError` (`utils/response.ts`) and
   `parsePagination` (`utils/pagination.ts`). Use the `add-api-module` skill for new modules.
 - ESM: relative imports in the API end in `.js` (e.g. `'./expenses.service.js'`).
+- "Today" is the shops' calendar day: `businessToday()` (`apps/api/src/utils/business-date.ts`, uses
+  `SCHEDULER_TZ`, default India) in the API and `dateInIndia()` (shared-utils) in the web. Keep
+  `new Date()` for timestamps; its UTC date is yesterday in India until 5:30 am.
 - Money: Prisma `Decimal` in the API; it serialises as a string — coerce with `Number()` in UI code.
 - Web data access: one TanStack Query hook file per domain in `apps/web/src/hooks/`, calling
   `lib/api-client.ts` (adds JWT, `X-Shop-Id`, tenant header; refreshes on 401). Gate screens with

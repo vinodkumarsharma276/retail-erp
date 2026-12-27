@@ -1,5 +1,6 @@
 import { InstallmentPromiseStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
+import { businessToday } from '../../utils/business-date.js';
 
 const D = (value: Prisma.Decimal | number | string) => new Prisma.Decimal(value);
 
@@ -24,12 +25,6 @@ function dateOnly(value: string): Date {
   return new Date(`${value.slice(0, 10)}T00:00:00.000Z`);
 }
 
-/** Today's date (UTC midnight) so it compares cleanly with `@db.Date` values. */
-function todayDateOnly(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-}
-
 /**
  * A promise is a note: "customer will pay ₹X on date Y for these EMIs". It
  * never moves an EMI or changes what is owed. EMIs keep their own due dates;
@@ -46,7 +41,7 @@ export const promisesService = {
    */
   async createInTx(tx: Tx, input: CreatePromiseInput, ctx: PromiseContext) {
     const promisedDate = dateOnly(input.promisedDate);
-    if (promisedDate < todayDateOnly()) throw new Error('Promise date cannot be in the past');
+    if (promisedDate < businessToday()) throw new Error('Promise date cannot be in the past');
     if (!(input.promisedAmount > 0)) throw new Error('Promised amount must be more than zero');
     if (input.coveredInstallmentIds.length === 0) throw new Error('Pick at least one EMI for the promise');
 
@@ -121,7 +116,7 @@ export const promisesService = {
         tenantId: ctx.tenantId,
         scheduleId: input.scheduleId,
         eventType: 'promise_created',
-        eventDate: todayDateOnly(),
+        eventDate: businessToday(),
         displayMessage:
           `Promise of ₹${Number(input.promisedAmount).toLocaleString('en-IN')} for ${input.promisedDate} ` +
           `on EMI ${numbers}.` +
@@ -237,7 +232,7 @@ export const promisesService = {
           tenantId: ctx.tenantId,
           scheduleId: promise.scheduleId,
           eventType: 'promise_cancelled',
-          eventDate: todayDateOnly(),
+          eventDate: businessToday(),
           displayMessage: reason ? `Promise cancelled: ${reason}` : 'Promise cancelled.',
           metadata: { promiseId: promise.id, reason },
           actorUserId: ctx.actorUserId,

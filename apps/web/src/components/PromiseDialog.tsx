@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CalendarClock, X } from 'lucide-react';
-import { formatINR, formatDateIN } from '@retailerp/shared-utils';
+import { dateInIndia, formatINR, formatDateIN } from '@retailerp/shared-utils';
 import type { InstallmentPromiseRecord } from '@retailerp/shared-types';
 import { useCreateInstallmentPromiseMutation, useInstallmentPromisesQuery } from '../hooks/useInstallments';
 import { useToastStore } from '../stores/toast-store';
@@ -29,12 +29,6 @@ interface PromiseDialogProps {
   onCreated?: (promise: InstallmentPromiseRecord) => void;
 }
 
-function localTodayIso(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 /**
  * "Customer will pay on <date>" with no money taken today. A promise is a
  * note: EMIs keep their due dates, nothing owed changes. It only keeps the
@@ -52,7 +46,7 @@ export function PromiseDialog({
 }: PromiseDialogProps) {
   useEscapeKey(true, onClose);
 
-  const today = localTodayIso();
+  const today = dateInIndia();
   const addToast = useToastStore((s) => s.addToast);
   const { data: promises } = useInstallmentPromisesQuery({ scheduleId });
   const mutation = useCreateInstallmentPromiseMutation();

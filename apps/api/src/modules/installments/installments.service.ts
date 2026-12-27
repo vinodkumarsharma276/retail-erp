@@ -4,6 +4,7 @@ import { markOverdueForToday } from './installments.rules.js';
 import { computeLatePenalty } from '@retailerp/shared-utils';
 import { computeDaysOverdue, mergeInstallmentSettings, toDateOnly } from './installments.derivations.js';
 import type { CallListResponse, CallListRow } from '@retailerp/shared-types';
+import { businessDay, businessToday } from '../../utils/business-date.js';
 import { promisesService } from '../promises/promises.service.js';
 
 /**
@@ -327,7 +328,7 @@ export const installmentsService = {
   },
 
   async getOverdue(scope: ReadScope, opts?: { zone?: string }) {
-    const today = toDateOnly(new Date());
+    const today = businessToday();
 
     // Stored statuses only move when something reads or pays them; bring them up to date first.
     await markOverdueForToday(prisma, today, { shopId: scope.shopId, shopIds: scope.shopIds });
@@ -437,7 +438,7 @@ export const installmentsService = {
   ) {
     const targetDate = toDateOnly(new Date(date));
 
-    const today = toDateOnly(new Date());
+    const today = businessToday();
 
     // Bring stored statuses up to date, only when looking at today.
     if (targetDate.getTime() === today.getTime()) {
@@ -699,7 +700,7 @@ export const installmentsService = {
     const fromDate = toDateOnly(new Date(dateFrom));
     const toDate = toDateOnly(new Date(dateTo));
 
-    const today = toDateOnly(new Date());
+    const today = businessToday();
 
     // Bring stored statuses up to date if the range includes today.
     if (toDate.getTime() >= today.getTime()) {
@@ -863,7 +864,7 @@ export const installmentsService = {
    */
   async getScheduleDetail(scheduleId: string) {
     // Bring the EMI statuses up to date. The sale is only changed by payments, never by reading.
-    const today = toDateOnly(new Date());
+    const today = businessToday();
     await markOverdueForToday(prisma, today, { scheduleId });
 
     const schedule = await prisma.installmentSchedule.findUnique({
@@ -1225,14 +1226,14 @@ export const installmentsService = {
       schedule.sale.penaltyPerDay !== null && schedule.sale.penaltyPerDay !== undefined
         ? Number(schedule.sale.penaltyPerDay)
         : settings.defaultPenaltyPerDay;
-    const today = new Date();
+    const today = businessToday();
 
     // Penalty is per SALE: one clock for the whole schedule, starting at the
     // oldest EMI still owing and resuming after the last day already charged.
     let chargedThrough: Date | null = null;
     for (const inst of schedule.installments) {
       for (const app of inst.interestApplications) {
-        const covered = app.chargedThrough ?? app.appliedAt;
+        const covered = app.chargedThrough ?? businessDay(app.appliedAt);
         if (!chargedThrough || covered > chargedThrough) chargedThrough = covered;
       }
     }
@@ -1280,7 +1281,7 @@ export const installmentsService = {
  * Flatten nested Prisma collection data into flat objects for the frontend.
  */
 function flattenCollections(collections: any[]) {
-  const today = toDateOnly(new Date());
+  const today = businessToday();
 
   return collections.map((inst: any) => {
     const sale = inst.schedule?.sale;

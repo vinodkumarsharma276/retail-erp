@@ -1,5 +1,6 @@
 import { InstallmentStatus, Prisma } from '@prisma/client';
 import { DEFAULT_TENANT_INSTALLMENT_SETTINGS, type TenantInstallmentSettings } from '@retailerp/shared-types';
+import { businessToday } from '../../utils/business-date.js';
 
 const D = (value: Prisma.Decimal | number | string) => new Prisma.Decimal(value);
 
@@ -13,7 +14,7 @@ export function daysBetween(from: Date, to: Date): number {
   return Math.floor((toDay - fromDay) / (1000 * 60 * 60 * 24));
 }
 
-export function computeDaysOverdue(dueDate: Date, asOf: Date = new Date()): number {
+export function computeDaysOverdue(dueDate: Date, asOf: Date = businessToday()): number {
   return Math.max(0, daysBetween(dueDate, asOf));
 }
 
@@ -23,7 +24,7 @@ export function computeInstallmentStatus(
     amountPaid: Prisma.Decimal | number | string;
     remainingAmount: Prisma.Decimal | number | string;
   },
-  asOf: Date = new Date(),
+  asOf: Date = businessToday(),
 ): InstallmentStatus {
   const remaining = D(installment.remainingAmount);
   const paid = D(installment.amountPaid);

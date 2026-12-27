@@ -1,6 +1,7 @@
 import { InstallmentStatus, type PaymentMode, Prisma, type PrismaClient } from '@prisma/client';
 import { computeEarlyPaymentDeduction, computeLatePenalty } from '@retailerp/shared-utils';
 import type { PaymentPreview } from '@retailerp/shared-types';
+import { businessDay, businessToday } from '../../utils/business-date.js';
 import { promisesService } from '../promises/promises.service.js';
 import { allocatePayment } from './installments.allocator.js';
 import {
@@ -366,7 +367,7 @@ async function loadAdjustmentContext(client: Client, installmentId: string, tena
   // charges predate `chargedThrough`, so their applied date stands in for it.
   let chargedThrough: Date | null = null;
   for (const app of installment.schedule.interestApplications) {
-    const covered = app.chargedThrough ?? toDateOnly(app.appliedAt);
+    const covered = app.chargedThrough ?? businessDay(app.appliedAt);
     if (!chargedThrough || covered > chargedThrough) chargedThrough = covered;
   }
   const alreadyCharged = installment.schedule.interestApplications.reduce(
@@ -468,7 +469,7 @@ export async function buildPaymentPreview(
   input: { paymentDate?: Date; targetInstallmentId?: string },
   ctx: { tenantId: string },
 ): Promise<PaymentPreview> {
-  const asOf = toDateOnly(input.paymentDate ?? new Date());
+  const asOf = toDateOnly(input.paymentDate ?? businessToday());
   const opened = await prisma.installment.findFirst({
     where: { id: installmentId, tenantId: ctx.tenantId },
     select: { scheduleId: true },
@@ -576,7 +577,7 @@ async function recordPaymentInTx(
   firstPaymentId?: string,
 ) {
   if (input.amount <= 0) throw new Error('Amount must be positive');
-  const paymentDate = input.paymentDate ?? new Date();
+  const paymentDate = input.paymentDate ?? businessToday();
   const parts = resolvePaymentParts(input);
   const isSplit = parts.length > 1;
 
@@ -889,7 +890,7 @@ async function takeBackDeduction(
     data: {
       amountDue: D(target.amountDue).plus(rebate.amount),
       remainingAmount,
-      status: computeInstallmentStatus({ ...target, remainingAmount }, new Date()),
+      status: computeInstallmentStatus({ ...target, remainingAmount }),
     },
   });
   await tx.installmentRebate.update({
@@ -902,7 +903,7 @@ async function takeBackDeduction(
       scheduleId: rebate.scheduleId,
       installmentId: target.id,
       eventType: 'early_payment_deduction_reversed',
-      eventDate: new Date(),
+      eventDate: businessToday(),
       displayMessage: `${label} (₹${D(rebate.amount).toFixed(2)}) put back on EMI #${target.installmentNumber} because a payment was ${cause}.`,
       metadata: { rebateId: rebate.id, paymentId, amount: rebate.amount.toString() },
       actorUserId: ctx.actorUserId,
@@ -938,7 +939,7 @@ async function removePayment(
       const amount = sumParts(credit.parts);
       if (amount.lte(0)) continue;
       await changeCredit(tx, installment.scheduleId, credit.id, {
-        type: 'credit_removed', amount, paymentId: payment.id, on: new Date(),
+        type: 'credit_removed', amount, paymentId: payment.id, on: businessToday(),
         message: `Credit of ₹${amount.toFixed(2)} removed because the payment it came with was undone.`,
       }, ctx);
     }
@@ -948,7 +949,7 @@ async function removePayment(
       if (!use) continue;
       const amount = Prisma.Decimal.min(use.amount, payment.amount);
       await changeCredit(tx, installment.scheduleId, credit.id, {
-        type: 'credit_returned', amount, paymentId: payment.id, on: new Date(),
+        type: 'credit_returned', amount, paymentId: payment.id, on: businessToday(),
         message: `₹${amount.toFixed(2)} went back to credit.`,
       }, ctx);
     }
@@ -956,7 +957,7 @@ async function removePayment(
 
   const amountPaid = D(installment.amountPaid).minus(payment.amount);
   const remainingAmount = D(installment.remainingAmount).plus(owedAfterTaking(D(payment.amount), installment));
-  const status = computeInstallmentStatus({ ...installment, amountPaid, remainingAmount }, new Date());
+  const status = computeInstallmentStatus({ ...installment, amountPaid, remainingAmount });
 
   await tx.installmentPayment.delete({ where: { id: payment.id } });
   await tx.installment.update({
@@ -994,7 +995,7 @@ async function removePayment(
       data: {
         amountDue: targetDue,
         remainingAmount: targetRemaining,
-        status: computeInstallmentStatus({ ...target, remainingAmount: targetRemaining }, new Date()),
+        status: computeInstallmentStatus({ ...target, remainingAmount: targetRemaining }),
       },
     });
     const source = await tx.installment.findUniqueOrThrow({ where: { id: carry.fromInstallmentId } });
@@ -1004,7 +1005,7 @@ async function removePayment(
       data: {
         amountDue: D(source.amountDue).plus(carry.amount),
         remainingAmount: sourceRemaining,
-        status: computeInstallmentStatus({ ...source, remainingAmount: sourceRemaining }, new Date()),
+        status: computeInstallmentStatus({ ...source, remainingAmount: sourceRemaining }),
       },
     });
     await tx.installmentCarryForward.update({
@@ -1019,7 +1020,7 @@ async function removePayment(
         scheduleId: installment.scheduleId,
         installmentId: installment.id,
         eventType: 'shortfall_spread_reversed',
-        eventDate: new Date(),
+        eventDate: businessToday(),
         displayMessage: `Spread shortfall of ₹${carries.reduce((s, c) => s.plus(c.amount), D(0)).toFixed(2)} moved back to EMI #${installment.installmentNumber}.`,
         metadata: { paymentId: payment.id, carryIds: carries.map((c) => c.id) },
         actorUserId: ctx.actorUserId,
@@ -1044,7 +1045,7 @@ export async function revertPayment(
         scheduleId: installment.scheduleId,
         installmentId: installment.id,
         eventType: 'payment_reverted',
-        eventDate: new Date(),
+        eventDate: businessToday(),
         displayMessage: `Payment of ₹${payment.amount.toFixed(2)} reverted from EMI #${installment.installmentNumber}.`,
         metadata: { paymentId: payment.id, amount: payment.amount.toString(), reason },
         actorUserId: ctx.actorUserId,
@@ -1099,7 +1100,7 @@ export async function movePayment(
         scheduleId: source.scheduleId,
         installmentId: source.id,
         eventType: 'payment_moved',
-        eventDate: new Date(),
+        eventDate: businessToday(),
         displayMessage:
           `Payment of ₹${payment.amount.toFixed(2)} moved from EMI #${source.installmentNumber} to EMI #${target.installmentNumber}. ` +
           `Reason: ${input.reason}`,
@@ -1211,7 +1212,7 @@ export async function correctPayment(
         scheduleId: installment.scheduleId,
         installmentId: installment.id,
         eventType: 'payment_corrected',
-        eventDate: new Date(),
+        eventDate: businessToday(),
         displayMessage:
           `Payment on EMI #${installment.installmentNumber} corrected from ₹${payment.amount.toFixed(2)} to ₹${correctAmount.toFixed(2)}. ` +
           (shortfall.gt(0) ? `₹${shortfall.toFixed(2)} is owed on this EMI again. ` : '') +
@@ -1328,7 +1329,7 @@ export async function recordFinalSettlement(
       );
     }
 
-    const paymentDate = toDateOnly(input.paymentDate ?? new Date());
+    const paymentDate = toDateOnly(input.paymentDate ?? businessToday());
     const newPaymentIds: string[] = [];
     let creditLeft = creditUsed;
     for (const line of lines) {
@@ -1501,7 +1502,7 @@ async function applyInterestInTx(
       // `perDay` instead and leave this at 0.
       dailyRate: input.perDay !== undefined ? D(0) : D(0.01).div(30).toDecimalPlaces(6),
       perDay: input.perDay !== undefined ? D(input.perDay) : null,
-      chargedThrough: toDateOnly(input.chargedThrough ?? new Date()),
+      chargedThrough: toDateOnly(input.chargedThrough ?? businessToday()),
       baseAmount: installment.remainingAmount,
       appliedAmount: amount,
       appliedBy: ctx.actorUserId,
@@ -1523,7 +1524,7 @@ async function applyInterestInTx(
       scheduleId: installment.scheduleId,
       installmentId: installment.id,
       eventType: 'interest_applied',
-      eventDate: new Date(),
+      eventDate: businessToday(),
       displayMessage: `Overdue interest of ₹${amount.toFixed(2)} applied to EMI #${installment.installmentNumber}.`,
       metadata: { applicationId: application.id, amount: amount.toString(), daysOverdue },
       actorUserId: ctx.actorUserId,
@@ -1574,7 +1575,7 @@ export async function rollbackInterest(
         scheduleId: installment.scheduleId,
         installmentId: installment.id,
         eventType: 'interest_rollback',
-        eventDate: new Date(),
+        eventDate: businessToday(),
         displayMessage: `Overdue interest of ₹${application.appliedAmount.toFixed(2)} rolled back from EMI #${installment.installmentNumber}.`,
         metadata: { applicationId: application.id, amount: application.appliedAmount.toString(), reason },
         actorUserId: ctx.actorUserId,

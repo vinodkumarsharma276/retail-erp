@@ -4,7 +4,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { shopScope } from '../../middleware/shop-scope.js';
 import { validate } from '../../middleware/validate.js';
 import { requirePermission } from '../../middleware/permissions.js';
-import { accountInView, chargeInView, emiInView, paymentInView } from './installments.access.js';
+import { accountInView, chargeAllowed, chargeInView, emiInView, paymentInView } from './installments.access.js';
 import {
   recordPaymentSchema,
   finalSettlementSchema,
@@ -65,7 +65,7 @@ export async function installmentRoutes(app: FastifyInstance) {
 
   // Record payment (admin, accountant, employee — the main action)
   app.post('/:installmentId/pay', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.record_payment'), emiInView, validate(recordPaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.record_payment'), emiInView, validate(recordPaymentSchema), chargeAllowed],
   }, installmentsController.recordPayment as any);
 
   // Roll log (audit trail for a schedule — admin, accountant, employee)
@@ -78,12 +78,12 @@ export async function installmentRoutes(app: FastifyInstance) {
 
   // Move a mis-recorded payment to the correct installment (admin, accountant)
   app.post('/payments/:paymentId/move', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(movePaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(movePaymentSchema), chargeAllowed],
   }, installmentsController.movePayment as any);
 
   // Correct a payment recorded with the wrong (higher) amount (admin, accountant)
   app.post('/payments/:paymentId/correct', {
-    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(correctPaymentSchema)],
+    preHandler: [authenticate, shopScope, requirePermission('installments.revert_payment'), paymentInView, validate(correctPaymentSchema), chargeAllowed],
   }, installmentsController.correctPayment as any);
 
   // ---- Final settlement (early closure) ----------------------------------
