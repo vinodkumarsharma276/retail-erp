@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCanCheck } from '../../hooks/usePermission';
 import {
@@ -111,6 +111,23 @@ export function ProductListPage() {
   // confusing. The user must pick a specific shop first.
   const currentShopId = useShopStore((s) => s.currentShopId);
   const allShopsMode = isAllShops(currentShopId);
+
+  // Another shop chosen in the header while here: show the category last chosen in that shop.
+  const shownShopId = useRef(currentShopId);
+  useEffect(() => {
+    if (shownShopId.current === currentShopId) return;
+    shownShopId.current = currentShopId;
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      const hadCategory = next.has('rootCategoryId');
+      for (const name of ['rootCategoryId', 'subCategoryId', 'page']) next.delete(name);
+      // A search across every category stays one. An address left empty takes the saved category itself.
+      if (next.toString() !== '' && (hadCategory || !next.has('searchText'))) {
+        for (const [name, value] of Object.entries(savedCategory)) next.set(name, value);
+      }
+      return next;
+    }, { replace: true });
+  }, [currentShopId, savedCategory, setSearchParams]);
 
   // How many units sit in each category, counting everything under it.
   const countsQuery = useProductCategoryCountsQuery(statusFilter || undefined);

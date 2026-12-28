@@ -1,14 +1,17 @@
 import { useCallback, useState } from 'react';
 import { useAuthStore } from '../stores/auth-store';
+import { useShopStore } from '../stores/shop-store';
 
 /** Filter values as the page's address carries them. Empty ones are not kept. */
 export type SavedFilters = Record<string, string>;
 
 /**
- * One key per screen and person: people share the shop's computer, and one's choice should not
- * greet the next. Kept through signing out, so it is there when they come back.
+ * One key per screen, shop and person: each shop sells different things, and people share the
+ * shop's computer. "All Shops" counts as a shop of its own. Kept through signing out, so it is
+ * there when they come back.
  */
-const storageKey = (screen: string, userId: string) => `saved-filters:${screen}:${userId}`;
+const storageKey = (screen: string, shopName: string, userId: string) =>
+  `saved-filters:${screen}:${shopName}:${userId}`;
 
 function read(key: string | null): SavedFilters {
   if (!key) return {};
@@ -23,7 +26,8 @@ function read(key: string | null): SavedFilters {
 }
 
 /**
- * Remembers the filters someone chose on a screen, in this browser, for their next visit.
+ * Remembers the filters someone chose on a screen, in this browser, for their next visit to it in
+ * the same shop. `saved` follows the shop chosen in the header.
  *
  * `screen` names the storage key, so give every screen its own. Save only what the person picked
  * by hand, and let an address that carries filters win: a link to one invoice's products must not
@@ -32,13 +36,19 @@ function read(key: string | null): SavedFilters {
  */
 export function useSavedFilters(screen: string) {
   const userId = useAuthStore((s) => s.user?.id);
-  const key = userId ? storageKey(screen, userId) : null;
-  const [saved, setSaved] = useState<SavedFilters>(() => read(key));
+  const shopName = useShopStore((s) => s.currentShopName);
+  const key = userId && shopName ? storageKey(screen, shopName, userId) : null;
+  const [held, setHeld] = useState(() => ({ key, filters: read(key) }));
+  let saved = held.filters;
+  if (held.key !== key) {
+    saved = read(key);
+    setHeld({ key, filters: saved });
+  }
 
   const save = useCallback(
     (filters: SavedFilters) => {
       const kept = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ''));
-      setSaved(kept);
+      setHeld({ key, filters: kept });
       if (!key) return;
       try {
         if (Object.keys(kept).length === 0) localStorage.removeItem(key);
