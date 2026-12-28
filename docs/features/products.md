@@ -33,9 +33,11 @@ source of truth, including for future Flutter clients.
 - **The stock list opens on the category last chosen there, else on every category** (owner,
   2026-12-28; from 2026-12-04 it opened on the first one with stock, which was arbitrary because most
   top-level types share display order 0). The category and sub-category picked by hand are kept in
-  the browser under `saved-filters:products:<user id>` by
+  the browser under `saved-filters:products:<shop name>:<user id>` (each shop has its own, and so does
+  All Shops; owner, 2026-12-29) by
   [useSavedFilters](../../apps/web/src/hooks/useSavedFilters.ts), which other screens can use with a
-  screen name of their own. They apply only when the address has no filters, so a link is never
+  screen name of their own. Switching shop on the page brings up that shop's category; renaming a
+  shop starts it afresh. They apply only when the address has no filters, so a link is never
   narrowed by them; choosing All categories or Clear filters forgets them, and a saved category that
   is no longer on the list counts as all. An older link's `rootCategoryId=all` still works. The
   pickers show unit counts ("TV (12)") rolled up through sub-categories, from
