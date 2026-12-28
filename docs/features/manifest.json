@@ -61,6 +61,7 @@
         "apps/api/prisma/seed/check-category-synonyms.ts",
         "apps/api/tests/integration/category-duplicates.test.ts",
         "apps/web/src/hooks/useTablePreferences.ts",
+        "apps/web/src/hooks/useSavedFilters.ts",
         "apps/api/prisma/seed/categories.seed.ts"
       ]
     },

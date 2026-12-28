@@ -30,15 +30,20 @@ source of truth, including for future Flutter clients.
   matches `dynamicAttributes.imeiNumbers`; purchase-date filters require a linked Purchase.
   A category filter includes **every category under it at any depth** (by `path` prefix,
   2026-12-04; before, only immediate children).
-- **The stock list opens on every category** (owner, 2026-12-27; from 2026-12-04 it opened on the first
-  one with stock, which was arbitrary because most top-level types share display order 0). No
-  `rootCategoryId` in the URL means all; an older link's `rootCategoryId=all` still works. The
+- **The stock list opens on the category last chosen there, else on every category** (owner,
+  2026-12-28; from 2026-12-04 it opened on the first one with stock, which was arbitrary because most
+  top-level types share display order 0). The category and sub-category picked by hand are kept in
+  the browser under `saved-filters:products:<user id>` by
+  [useSavedFilters](../../apps/web/src/hooks/useSavedFilters.ts), which other screens can use with a
+  screen name of their own. They apply only when the address has no filters, so a link is never
+  narrowed by them; choosing All categories or Clear filters forgets them, and a saved category that
+  is no longer on the list counts as all. An older link's `rootCategoryId=all` still works. The
   pickers show unit counts ("TV (12)") rolled up through sub-categories, from
   `GET /products/category-counts` (units per category id, shop-scoped, optional status), and the
   Category column shows the full path ("TV › LED TV") so a sub-type no longer reads as a family of
   its own.
-- **A search covers every category unless one is chosen** (2026-12-27). In a chosen category with no
-  match, the page says how many models match elsewhere and offers **Search all categories**. After
+- **A search covers every category unless one is chosen** (2026-12-27). In a chosen category with
+  nothing to show, the page says how many models there are elsewhere and offers **Show all categories**. After
   importing one invoice, **See its products** opens the list on that invoice.
 - With a category chosen, its details become columns: `GET /categories/:id/attributes
   ?includeSubcategories=true` returns the attributes of the category and everything under it,

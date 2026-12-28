@@ -23,6 +23,7 @@ import { DateInput } from '../../components/DateInput';
 import { PageHeader } from '../../components/PageHeader';
 import { FilterBar, FilterField } from '../../components/FilterBar';
 import { Button } from '../../components/ui/button';
+import { useSavedFilters } from '../../hooks/useSavedFilters';
 import { Select } from '../../components/ui/select';
 import { Tabs } from '../../components/ui/tabs';
 import {
@@ -64,20 +65,35 @@ export function ProductListPage() {
   const [refiling, setRefiling] = useState<ProductGroupRow | null>(null);
 
   // ------ Filters state (URL search params) ------
-  const page = Number(searchParams.get('page')) || 1;
-  // None = every category. Links saved while the list opened on one category say "all" for that.
-  const rootCategoryParam = searchParams.get('rootCategoryId') || '';
-  const rootCategoryId = rootCategoryParam === 'all' ? '' : rootCategoryParam;
-  const subCategoryId = searchParams.get('subCategoryId') || '';
-  const statusFilter = searchParams.get('statusFilter') || '';
-  const searchText = searchParams.get('searchText') || '';
-  const dateFrom = searchParams.get('dateFrom') || '';
-  const dateTo = searchParams.get('dateTo') || '';
+  // Opened plainly, the list comes back on the category last chosen here; an address with filters
+  // of its own (a link to one invoice's products) is taken as it is.
+  const { saved: savedCategory, save: saveCategory } = useSavedFilters('products');
+  const filtersIn = (address: URLSearchParams) =>
+    new URLSearchParams(address.toString() === '' ? savedCategory : address);
+  const filters = filtersIn(searchParams);
+
+  const { data: categoryTree } = useCategoryTreeQuery();
+  const rootCategories = categoryTree ?? [];
+  // No category = every category, and so is one that is no longer on the list (moved or switched
+  // off since it was saved). Older links say "all".
+  const rootCategoryParam = filters.get('rootCategoryId') || '';
+  const chosenRoot = rootCategories.find((c) => c.id === rootCategoryParam);
+  const rootCategoryId =
+    rootCategoryParam !== 'all' && (!categoryTree || chosenRoot) ? rootCategoryParam : '';
+  const subCategoryParam = filters.get('subCategoryId') || '';
+  const subCategoryId =
+    rootCategoryId && (!categoryTree || chosenRoot?.children?.some((c) => c.id === subCategoryParam)) ? subCategoryParam : '';
+
+  const page = Number(filters.get('page')) || 1;
+  const statusFilter = filters.get('statusFilter') || '';
+  const searchText = filters.get('searchText') || '';
+  const dateFrom = filters.get('dateFrom') || '';
+  const dateTo = filters.get('dateTo') || '';
   const debouncedSearch = useDebounce(searchText, 300);
 
   const updateFilters = (updates: Record<string, string>) => {
     setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
+      const next = filtersIn(prev);
       for (const [key, value] of Object.entries(updates)) {
         if (value) {
           next.set(key, value);
@@ -90,13 +106,11 @@ export function ProductListPage() {
   };
 
   // ------ Categories ------
-  const { data: categoryTree } = useCategoryTreeQuery();
   // "All Shops" mode is read-only — we hide write actions (Sell, Transfer)
   // because they would silently use the user's primary shop, which is
   // confusing. The user must pick a specific shop first.
   const currentShopId = useShopStore((s) => s.currentShopId);
   const allShopsMode = isAllShops(currentShopId);
-  const rootCategories = categoryTree ?? [];
 
   // How many units sit in each category, counting everything under it.
   const countsQuery = useProductCategoryCountsQuery(statusFilter || undefined);
@@ -171,13 +185,13 @@ export function ProductListPage() {
     dateTo: dateTo || undefined,
   });
 
-  // Nothing in the chosen category: is it filed under another one?
-  const nothingHere = searching && !!activeCategoryId && groupedQuery.data?.pagination.totalItems === 0;
+  // Nothing in the chosen category: is there something under another one?
+  const nothingHere = !!activeCategoryId && groupedQuery.data?.pagination.totalItems === 0;
   const elsewhereQuery = useProductsGroupedQuery({
     page: 1,
     pageSize: 1,
     status: statusFilter || undefined,
-    search: debouncedSearch.trim(),
+    search: searching ? debouncedSearch.trim() : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
   }, nothingHere);
@@ -203,6 +217,7 @@ export function ProductListPage() {
   const hasFilters =
     rootCategoryId || statusFilter || searchText || dateFrom || dateTo;
   const clearFilters = () => {
+    saveCategory({});
     setSearchParams({}, { replace: true });
   };
 
@@ -225,10 +240,12 @@ export function ProductListPage() {
 
   // ------ Handlers ------
   const handleRootCategoryChange = (id: string) => {
+    saveCategory({ rootCategoryId: id });
     updateFilters({ rootCategoryId: id, subCategoryId: '', page: '1' });
   };
 
   const handleSubCategoryChange = (id: string) => {
+    saveCategory({ rootCategoryId, subCategoryId: id });
     updateFilters({ subCategoryId: id, page: '1' });
   };
 
@@ -526,11 +543,12 @@ export function ProductListPage() {
       {elsewhere > 0 && (
         <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3 text-sm">
           <span className="mr-auto">
-            Nothing in {categoryPaths.get(activeCategoryId!) ?? 'this category'} matches “{debouncedSearch.trim()}”, but{' '}
-            {elsewhere} model{elsewhere === 1 ? '' : 's'} in other categories {elsewhere === 1 ? 'does' : 'do'}.
+            Nothing in {categoryPaths.get(activeCategoryId!) ?? 'this category'}
+            {searching ? ` matches “${debouncedSearch.trim()}”` : ''}, but there {elsewhere === 1 ? 'is 1 model' : `are ${elsewhere} models`} in
+            other categories.
           </span>
           <Button size="sm" variant="outline" onClick={() => handleRootCategoryChange('')}>
-            Search all categories
+            Show all categories
           </Button>
         </div>
       )}
