@@ -88,6 +88,8 @@ As of 2026-12-27. The [feature index](features/README.md) is authoritative per f
 - **Owner to confirm** (chosen by the coordinator on 2026-12-27): a moved payment's extra goes to the
   oldest unpaid EMI; a customer who promised a later date leaves Today's Calls until then (ADR-0001
   amendment pending); the first EMI falls one month after the sale and the last absorbs rounding.
+- Merging two suppliers that each hold a bill with the same number leaves both, unflagged
+  ([distributors](features/distributors.md)).
 - **Owner to decide**: deleting the empty Information Technology Software category; a type for the LG
   microwave oven still filed on `Small Appliances`, which is on only because of it and ten saved
   import answers.
@@ -234,6 +236,8 @@ Dates are when the change landed in a commit (or the edit date for uncommitted w
 
 | Date | Decision |
 |---|---|
+| 2026-12-28 | (Owner) A list opens on the filters the person last chose there. Use `useSavedFilters(screen)` (`apps/web/src/hooks/useSavedFilters.ts`), with its own screen name; an address that carries filters wins. Products is the first; other screens follow when they are next worked on. |
+| 2026-12-28 | (Owner) The same supplier, invoice number and financial year is one bill and is refused, however it is entered. `purchases.duplicates.ts` holds the one rule. |
 | 2026-12-27 | (Owner) A collector sees and acts on only the installment accounts assigned to them. The permission `installments.view_all_accounts` decides, never the role name; a new custom role with installment access is limited until it is given. Any query on installment data must honour `accountsInView` / `assignedTo`. |
 | 2026-12-27 | (Owner) Iron, Mixer Grinder and Water Purifier are top-level product types. |
 | 2026-12-27 | A record addressed by ID is reachable only from its own shop or All Shops (`requireInView`), and adding one needs a single shop. Customers are the exception: found and opened across shops, edited only by someone who has the customer's shop. |
