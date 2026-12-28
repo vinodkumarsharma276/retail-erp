@@ -8,6 +8,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { nextSaleNumber } from '../../src/utils/id-generator';
+import { shopContactPhones } from '../../src/utils/shop-phones';
 
 const prisma = new PrismaClient();
 
@@ -20,7 +21,7 @@ async function getOrCreateShopDistributor(tx: any, shop: any, ownerShopId: strin
       shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
-      phone: shop.phone,
+      ...shopContactPhones(shop.phone),
       email: shop.email ?? null,
       gstNumber: shop.gstNumber,
       panNumber: shop.panNumber,
@@ -55,7 +56,7 @@ async function getOrCreateShopCustomer(
       tenantId: otherShop.tenantId,
       customerCode,
       name: otherShop.name,
-      phone: otherShop.phone,
+      ...shopContactPhones(otherShop.phone),
       addressLine1: otherShop.addressLine1,
       addressLine2: otherShop.addressLine2 ?? null,
       city: otherShop.city,

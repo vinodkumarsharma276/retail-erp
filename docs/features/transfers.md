@@ -38,6 +38,9 @@ truth for all current/future clients; proposed Flutter workflows below are not d
 - Receipt creates/reuses a customer representing destination (`SHOP-{source}-{destination}`)
   and creates a real source `SaleRecord`: `partial_with_promise`, full amount pending,
   bank-transfer mode, promise date 30 days later, ledger number from transfer invoice.
+- A shop's phone field may list several numbers. The supplier and customer records standing for it
+  get its first valid mobile as phone and the second as alternate
+  ([shop-phones.ts](../../apps/api/src/utils/shop-phones.ts)).
 - The source sale has no sanitized copy, like every sale that is not self-finance.
 - Cancel is allowed only while `initiated`: mark cancelled, restore source unit `in_stock`,
   append `transfer_cancelled` audit. There is no received-transfer reversal or delete API.
@@ -148,7 +151,8 @@ No existing offline writes, notification delivery or background sync is asserted
 
 2026-12-27: [shop-view.test.ts](../../apps/api/tests/integration/shop-view.test.ts) SV3-SV6 cover
 by-ID shop checks, receipt by the destination only, All Shops lists and refusal, and starting,
-receiving or cancelling the same transfer twice at once. The web
+receiving or cancelling the same transfer twice at once; SV7 covers shops listing several phone
+numbers. The web
 change was type-checked, not opened in a browser. Everything else is source inspection only.
 Acceptance needs: forbidden feature/action/price fields;
 same-shop/non-stock initiation; receipt clone plus matching source/destination accounting;
@@ -167,6 +171,9 @@ and refreshing related lists after receipt.
   invalidation is incomplete. Flutter remains unimplemented.
 
 ## Decisions and review checkpoint
+
+2026-12-28: receiving failed (500) whenever either shop listed more phone numbers than a supplier or
+customer record can hold; the numbers are now split instead of copied whole.
 
 2026-12-27: a transfer belongs to its source and destination shops, and goods are received only by
 the destination. The API now enforces what the screens already assumed.

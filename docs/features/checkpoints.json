@@ -2,8 +2,8 @@
   "version": 1,
   "features": {
     "dashboard": {
-      "reviewedAt": "2026-12-28T18:40:34.327Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:12.805Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "007b28724ed7feebf0a891c4bdc96ebc68c8c66bff59ec087e785fe8060252e9",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -75,6 +75,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -203,9 +204,9 @@
       }
     },
     "products": {
-      "reviewedAt": "2026-12-28T18:40:35.880Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
-      "docHash": "d30ebd1b9db9024eea86c0d7f90310c39a595902801bd092de5516db4be3f485",
+      "reviewedAt": "2026-12-28T18:52:13.734Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
+      "docHash": "5d1791e0bf1bedfd41c64338f56392515206340030088280e1a357608dc09320",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
         "apps/api/prisma/migrations/20260417164630_add_purchase_gst_to_sales/migration.sql": "027d9d77ebf209d786fb3075e2b5d9f87bb575a2dac632cfcea38e138733b1cf",
@@ -292,6 +293,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/category-duplicates.test.ts": "dfc118cde11d9d62cff41256ffdcd3c203c0d7f1cdd416c5890c2e798b7ed042",
         "apps/api/tests/integration/category-move.test.ts": "3425870f08ae2d41500b835379270f8847b8ba15a6d8d2e4168d0b2b393a1a2b",
@@ -367,7 +369,7 @@
         "apps/web/src/hooks/useLookup.ts": "6126f0686b0e67608c188e82f06e36ba57f0b07769a8e2077702e863d751815a",
         "apps/web/src/hooks/usePermission.ts": "90677ddf0113cc935eaf7c1b0ed313850db1eb7aa2d343b2013667f822961159",
         "apps/web/src/hooks/useProducts.ts": "67aab126e695a4a141edf391b75bf8b44dc797eaf3b977bab81c541115394a8f",
-        "apps/web/src/hooks/useSavedFilters.ts": "9e02f0c95ffb2368c69bebd861fab03c3e24552062f1b6c126cee07fd8249ee0",
+        "apps/web/src/hooks/useSavedFilters.ts": "75c19c76f39c5f4072843178164f3028767a19e7d2c349012474b6d4373104a4",
         "apps/web/src/hooks/useTablePreferences.ts": "bc4f66a227e00969ac9858157c98f38c19e7eafc6f50b1cdf6b754a3b13d705b",
         "apps/web/src/layouts/AuthLayout.tsx": "4c243406559b789f6054d8e29924a8cbad82f5834daa393a9a556a431b6decb7",
         "apps/web/src/layouts/DashboardLayout.tsx": "35d4fde077f18b0c892ae98a4f01f8ef434638eb08b41ae0235231f5349a22b3",
@@ -379,7 +381,7 @@
         "apps/web/src/lib/api-client.ts": "7f5bec60012db61d0c407c83db582a1eab838046dc8e9c5faf78cd931186df2e",
         "apps/web/src/pages/products/ProductAddPage.tsx": "09b2a7f8d3feec7641e4f2e348c8a7fa613731748375211661df1d58fb2bccf7",
         "apps/web/src/pages/products/ProductDetailPage.tsx": "3a8b7921983562ced7f3cbfbe8e77f16cc240715935cbdcf3625f922b9767d3a",
-        "apps/web/src/pages/products/ProductListPage.tsx": "41a3d6c252467ffccd0ed0bf90a31be3972c8b1b693b7b2d16d38e770a00b0db",
+        "apps/web/src/pages/products/ProductListPage.tsx": "723cb386c399010469e8f365487f50d560ce9d2db080476fa09db0797ce8da41",
         "apps/web/src/routes/PermissionGuard.tsx": "f94d6484902398184c2dd1dfc4cdf0fd589dfdf3c505cc495e9ec9eb455a8d9e",
         "apps/web/src/routes/PlatformProtectedRoute.tsx": "2712cda1516e9c1ed4b9bad9b5014eade3a85b2c44e70db8d168476cefac1b54",
         "apps/web/src/routes/ProtectedRoute.tsx": "3e09f03ced52e058a259e2db4f7dbdb93490d14e4103c6c1dea61e9bff8200a7",
@@ -426,8 +428,8 @@
       }
     },
     "purchases": {
-      "reviewedAt": "2026-12-28T18:40:37.412Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:14.710Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "84950e992b367e5e5d7245bb75b32a63f3cbcd5d518c03fc5fd48e68ab7f1f0c",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -517,6 +519,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/helpers/purchases-world.ts": "aff24462c03a2d776fb01d325ad38255a99935ea10a3b4b4923e561aaaedb0ba",
         "apps/api/tests/integration/duplicate-invoices.test.ts": "775aa8b1f02deca53738a9a08b62c95080039a936503e69beb0f78b2ba0ccf21",
@@ -669,8 +672,8 @@
       }
     },
     "distributors": {
-      "reviewedAt": "2026-12-28T18:40:38.493Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:15.650Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "4c138f89e497f3bb8f4a3992356f382966febee99294847c58c0d4a6d1ea5fba",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -721,7 +724,7 @@
         "apps/api/prisma/schema.prisma": "ca11628bb4233b271c2eb44b257fc19b8e4c7d9b90668bd851a50d1916af7072",
         "apps/api/prisma/seed/distributors.seed.ts": "e5ada17055db8808864fc0b88a80d68828cb297d8e871a36dd20d5624a3ba8e4",
         "apps/api/prisma/seed/import-creditors.ts": "bd6ca9c8b68d5c4bdf72c623b659f12ce559a5001f0323fb4753a2b92e675ef7",
-        "apps/api/prisma/seed/link-transfer-distributors.ts": "8f176b446fdde5ccda762dd36c84aed17afbc3140402edd16739c57921070bca",
+        "apps/api/prisma/seed/link-transfer-distributors.ts": "7f5cb475e822994547d24528a2119815615857cf3cffa89c5fadaaaca8905d8d",
         "apps/api/prisma/seed/star-electronics.seed.ts": "71d7acf1f494bc007193ce0f191e7f722e88c78ccf9d455c727d0ac5cd9214f3",
         "apps/api/prisma/seed/sync-permission-catalog.ts": "bcda6baff836504e0b045298665e478f6356321e12a58bb8363ed878a3a2f0a8",
         "apps/api/src/app.ts": "5805bad65fa04d8500b94e8a5431fbde1d77da472aafc3189c2fa9385e866254",
@@ -752,6 +755,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/bank-supplier-payment.test.ts": "a3594844e38d317d3efb025d60e9ce7455f0a31ca8fbd89af0b00f53b292ce57",
         "apps/api/tests/integration/distributors.test.ts": "b406edbf24dff680e6e05bc42f1b553d22caab29217dae4f58794f6988b37ccb",
@@ -885,9 +889,9 @@
       }
     },
     "transfers": {
-      "reviewedAt": "2026-12-28T18:40:40.431Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
-      "docHash": "7a6ccaaa07b0917f1bb20154f547a603f65b9499c3e98438980dcb82fd96dc75",
+      "reviewedAt": "2026-12-28T18:52:16.608Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
+      "docHash": "eaafb6bc48ea6f476d0802421ec367c26daff6b84446a96f7f5c171a34e7bf8b",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
         "apps/api/prisma/migrations/20260417164630_add_purchase_gst_to_sales/migration.sql": "027d9d77ebf209d786fb3075e2b5d9f87bb575a2dac632cfcea38e138733b1cf",
@@ -935,8 +939,8 @@
         "apps/api/prisma/migrations/20261227170000_one_collector_per_account/migration.sql": "e56be7ba92313f1810a0b3b894a31fa1b9dc3ff6e07204515bbfa3c35c420072",
         "apps/api/prisma/migrations/20261227170100_view_all_accounts_permission/migration.sql": "1c8af8546bd6ff814bf6ee721d63690af4fee6ddae9c1c3d5abcd18c83eb7989",
         "apps/api/prisma/schema.prisma": "ca11628bb4233b271c2eb44b257fc19b8e4c7d9b90668bd851a50d1916af7072",
-        "apps/api/prisma/seed/backfill-transfer-purchases.ts": "70db1ad7c00b150a3a3315c729f2da73fc04cb9c69e0f574ad2850b51d6fc9f0",
-        "apps/api/prisma/seed/backfill-transfer-sales.ts": "007c04248140723add388e50a138b2e77493850f1a2c1da36069486f2dd2d290",
+        "apps/api/prisma/seed/backfill-transfer-purchases.ts": "438d0d69b63842d0c449bfb5ec3454497e07c3a97b683cbc687478fb0290b6ee",
+        "apps/api/prisma/seed/backfill-transfer-sales.ts": "e8e5aeada1854204697a7a07fa823f6bce2906aac36b92b0e27878280499b16b",
         "apps/api/prisma/seed/sync-permission-catalog.ts": "bcda6baff836504e0b045298665e478f6356321e12a58bb8363ed878a3a2f0a8",
         "apps/api/src/app.ts": "5805bad65fa04d8500b94e8a5431fbde1d77da472aafc3189c2fa9385e866254",
         "apps/api/src/config/database.ts": "24b491a95dbc2c78e8a720ab17feda1fcb91f3b22d947472d80c76cd5c7a2082",
@@ -955,14 +959,15 @@
         "apps/api/src/middleware/validate.ts": "6360955eb9cb2565af45d52601e8cbbac23c4703a59f93183f5e6a91ff9a56de",
         "apps/api/src/modules/transfers/transfers.controller.ts": "fc1192e280ea9434159ed7f3bf6a7ece25c2e477e45450a77c53315b4b2bbd6d",
         "apps/api/src/modules/transfers/transfers.routes.ts": "022e702ca7d312333436dc07254049dd6c7824b909fd6a888e923476c91ed5de",
-        "apps/api/src/modules/transfers/transfers.service.ts": "3af2bd85972895fd589c7ba2c1306a796188915aac3c6e3bdafc11cd35fa381d",
+        "apps/api/src/modules/transfers/transfers.service.ts": "cf273097cd537f6c3212997db30b2eeafaade496c96b156faa16ca07102ec355",
         "apps/api/src/modules/transfers/transfers.validation.ts": "79db6601913ceeab6e20a3066070d092a53027e6dbafe3294a35cfabdac24e61",
         "apps/api/src/utils/business-date.ts": "c6cf8fdbd6aad3c0711fcbbd735b78a9ad1c7124f9f458b7b1a9b30e42a2db11",
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
-        "apps/api/tests/integration/shop-view.test.ts": "93d424236c7d1c3a614f162ef901f8d3674a0b1fd4528db4458649705f33b923",
+        "apps/api/tests/integration/shop-view.test.ts": "2ecb244a61a8fe3dcb9fd9ebc52ed6b9b5e109e9e7d338fe76152ca7d42740e6",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
         "apps/web/src/components/AddDistributorDialog.tsx": "29a2bd2d151d8629467ce01f53cbd193513b44e2084bf79ea1c0956af6d1b11e",
@@ -1086,8 +1091,8 @@
       }
     },
     "sales": {
-      "reviewedAt": "2026-12-28T18:40:41.676Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:17.573Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "f2fb1887df6585f45de439f63626a8c174464d3cedcedb1790b9779c4dd82095",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -1169,6 +1174,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/helpers/overlapping.ts": "06cc5a2500ec3b4603c054fd4656b64e72a6aebb1ebd5142bccd494232f6bdca",
         "apps/api/tests/integration/sales.test.ts": "168175765a09a14e139eb384c27546f4667ade17d565e98ef13a00b14cb39324",
@@ -1298,8 +1304,8 @@
       }
     },
     "installment": {
-      "reviewedAt": "2026-12-28T18:40:42.970Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:18.500Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "a7f5270a547e012d2437026b2bc2c9cc15995b39594deaa95a412040c19c6fec",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -1385,6 +1391,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/helpers/installment-account.ts": "5f23734fe742b9fb7dbdd799db6e3c460ce8c2d86ad890b05b3f854db05b3784",
         "apps/api/tests/integration/installment-accounts.test.ts": "fa60bf28d2eb375959f51320c2f7c988b16efb6759b96361a114411fd77f85c4",
@@ -1540,8 +1547,8 @@
       }
     },
     "customers": {
-      "reviewedAt": "2026-12-28T18:40:44.393Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:19.419Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "3d48f092887fa4b8f4452cb044142c29167e93a0518572dbf0de5b0f7def1a4d",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -1627,6 +1634,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/customers-privacy.test.ts": "626327c83222d25ee86d3c20d9656c370635b7f040698526f96e9e82caa84ea6",
         "apps/api/tests/integration/customers.test.ts": "08728ace1a3228baf63b0c4db777d6414327e6924510828c498e91513640f938",
@@ -1754,8 +1762,8 @@
       }
     },
     "customer-searching": {
-      "reviewedAt": "2026-12-28T18:40:46.023Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:20.308Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "f154c9352d670fc180d044f6aa788556078b50c2e3d29e0aae25bd5fc9d5be7a",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -1840,6 +1848,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/customer-search.test.ts": "0a918699f25fd8f706920090e52a3de1187aeeac063620a9f3c64e177f4399be",
         "apps/api/tests/unit/customer-search.test.ts": "e90dcc4a7d27528179bdf4ed9d7f4e443f70247c87598747eb6555c60f86f49e",
@@ -1989,8 +1998,8 @@
       }
     },
     "expenses": {
-      "reviewedAt": "2026-12-28T18:40:47.264Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:21.183Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "365a9eee126af04c9302c87576360f428537ba84ba7fe913ee51505435264519",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -2063,8 +2072,9 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
-        "apps/api/tests/integration/shop-view.test.ts": "93d424236c7d1c3a614f162ef901f8d3674a0b1fd4528db4458649705f33b923",
+        "apps/api/tests/integration/shop-view.test.ts": "2ecb244a61a8fe3dcb9fd9ebc52ed6b9b5e109e9e7d338fe76152ca7d42740e6",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
         "apps/web/src/components/AddDistributorDialog.tsx": "29a2bd2d151d8629467ce01f53cbd193513b44e2084bf79ea1c0956af6d1b11e",
@@ -2187,8 +2197,8 @@
       }
     },
     "bank-overview": {
-      "reviewedAt": "2026-12-28T18:40:48.531Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:22.202Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "02c3a909e3926708c8c521724365940512af44562a7c599af258ef066e648915",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -2288,6 +2298,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -2431,8 +2442,8 @@
       }
     },
     "bank-upload": {
-      "reviewedAt": "2026-12-28T18:40:49.863Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:23.204Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "8514f677d5937bb3f615b8581361f01be7e4484deaf49d40af50613941cf81fd",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -2528,6 +2539,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -2670,8 +2682,8 @@
       }
     },
     "bank-review": {
-      "reviewedAt": "2026-12-28T18:40:51.249Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:24.101Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "7f95060b2023d6cf06464b3e843f892c04b239964f6e9e89c17f279ee218b0b6",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -2767,6 +2779,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -2909,8 +2922,8 @@
       }
     },
     "bank-transactions": {
-      "reviewedAt": "2026-12-28T18:40:52.706Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:25.011Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "a7c66a183dfb04539f43186b4c6e0e58b9a39fecc9bfbd66d130ed2772553404",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -3006,6 +3019,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -3148,8 +3162,8 @@
       }
     },
     "bank-statements": {
-      "reviewedAt": "2026-12-28T18:40:53.872Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:25.888Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "aea06c0995ab808748e206b63489d629cbee1b2177d99de960ac6127c849d823",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -3245,6 +3259,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -3387,8 +3402,8 @@
       }
     },
     "bank-rules": {
-      "reviewedAt": "2026-12-28T18:40:56.221Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:26.768Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "4dc3db0e4911a12adc7441850e705d2aea8a0e2b094ea1dc8385672b6030a248",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -3487,6 +3502,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
         "apps/web/src/components/AddCategoryDialog.tsx": "bc9d157054be16a64be3da498846f5a78fa1ea87eebfe029ecd0152e0998a8f3",
@@ -3629,8 +3645,8 @@
       }
     },
     "employees": {
-      "reviewedAt": "2026-12-28T18:40:57.790Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:27.643Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "1b4042116825f5ab201456cb3a8682a788af60d0606b0f483b57f9d7b420faa7",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -3703,6 +3719,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/employees.test.ts": "fca7cb6ebb97b17b253d0b09dba5a0299419a5080d7e5679071d623c56b8271e",
         "apps/mobile/app/(app)/_layout.tsx": "0f7c62a1c446894e6f65104a77474684b392f65f573bea8dc7b1b08f043653a4",
@@ -3847,8 +3864,8 @@
       }
     },
     "settings": {
-      "reviewedAt": "2026-12-28T18:40:59.460Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:28.509Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "adc77f17434c46c67d1d4857773b84554f20de87b471fc2887940c9c91bfc223",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -3941,6 +3958,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/category-move.test.ts": "3425870f08ae2d41500b835379270f8847b8ba15a6d8d2e4168d0b2b393a1a2b",
         "apps/api/tests/integration/owner-protection.test.ts": "d3fa97d9e22a53f94f42364ff2edb49a1501ba5b2aa5271322824f557d166c24",
@@ -4076,8 +4094,8 @@
       }
     },
     "authentication-and-access": {
-      "reviewedAt": "2026-12-28T18:41:00.846Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:29.362Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "a6775062a0405b7d2411e6a7268d1693e787e17a1157f8bbd36265bb91b55435",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -4154,6 +4172,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/helpers/api.ts": "f5b1bb0f9abee069d260154ede60605799870fd7a7900d346512339a22ea2623",
         "apps/api/tests/integration/accounts-and-login.test.ts": "bbd76f589833af8b05868c5175bd6d918a4be087b6b4ff24a221cc533654dc58",
@@ -4323,8 +4342,8 @@
       }
     },
     "notifications": {
-      "reviewedAt": "2026-12-28T18:41:02.179Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:30.257Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "f071ce40d5385ec5220e2a7b939e5df5154ff26d10a144326c5ac0922bf46a04",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -4399,6 +4418,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/mobile/app/(app)/_layout.tsx": "0f7c62a1c446894e6f65104a77474684b392f65f573bea8dc7b1b08f043653a4",
         "apps/mobile/app/(app)/collections/[id].tsx": "ec17116d4c70cb560e6e0a15d58fe08813f26b17ab278be6b2a873eac6c81fec",
@@ -4539,8 +4559,8 @@
       }
     },
     "platform-administration": {
-      "reviewedAt": "2026-12-28T18:41:04.287Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:31.141Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "8bedf64f72f4aaa941fe97bdf149e13d8bb65098805538b614187619245d9a45",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -4613,6 +4633,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/integration/platform-onboarding.test.ts": "ea64165e8c84d0406da791ed3b353d1a13567f9bae93961eb44f5383e64f3d2e",
         "apps/web/src/App.tsx": "2f546fd771b4eda0e6bbc64953c316c06955112847ef7dc575e98703439a571c",
@@ -4743,8 +4764,8 @@
       }
     },
     "mobile-foundation": {
-      "reviewedAt": "2026-12-28T18:41:05.772Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:32.036Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "65bdc4ce2dacd2cc2ffe8063504090f4434db46a8fb842ef189bff752997d106",
       "sources": {
         "apps/api/prisma/migrations/20260416143423_init/migration.sql": "bed2228aed3a057d3b7cb983b58528ea183b7dbb75df636b1b8212590346bc85",
@@ -4813,6 +4834,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/mobile-flutter/README.md": "e83ed54404b7cf983acc1a7009ad42235925b877fe3738c731938b2cb2f7692c",
         "apps/mobile-flutter/analysis_options.yaml": "c1e9534c05acb3643e72a82ad3d92d56d2ba9b0df2add014c18f7e1d462f24e4",
@@ -5024,8 +5046,8 @@
       }
     },
     "deployment-and-release": {
-      "reviewedAt": "2026-12-28T18:41:07.192Z",
-      "head": "8b6fdc301a71cca9e185fe5587896e82c4ebe1c6",
+      "reviewedAt": "2026-12-28T18:52:32.935Z",
+      "head": "516b4ba889b3728b955fb5f3d1243e3f157d3bd2",
       "docHash": "1ab1c7a6aa7ca924b33a72078a0570bfb7893ebc9d1ef72974168887961cc666",
       "sources": {
         ".github/workflows/ci.yml": "70c6aedc21f8e42230bcf67a68963740f95b55405a220bae35321489f1710f07",
@@ -5098,6 +5120,7 @@
         "apps/api/src/utils/id-generator.ts": "6a56aac9c5e2deb9d9f88001a56707ea9f6d118284599bd754234f2d581b3bfc",
         "apps/api/src/utils/pagination.ts": "f7d3c67bc09fa9176af9995a0637b4b197fe40be25f2004124cb69c2ef32463d",
         "apps/api/src/utils/response.ts": "f658f8852e19624fa22fa937184d176d30cf5fc2c73fbd69615de10fcf6bbd10",
+        "apps/api/src/utils/shop-phones.ts": "eabb61b91bcdf06aa4326051ab7955c5d7b827d501e5c81591eacb564c1d45ad",
         "apps/api/src/utils/tenant-scope.ts": "89e3de486abfc2412e9a18bf15360ee49193cd5227817e2da02ece8fda86d60a",
         "apps/api/tests/unit/deployment-config.test.ts": "b4c8e70817cb4ab121e8367640a3917df115551653f9b25dacf83d98a77a3429",
         "apps/mobile-flutter/android/app/build.gradle.kts": "d2d6c2df50df60c783f84af4482bee7686c4c7f960d7baf1670220f37f8ad9eb",

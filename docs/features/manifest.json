@@ -139,6 +139,7 @@
       ],
       "sources": [
         "apps/api/src/modules/transfers",
+        "apps/api/src/utils/shop-phones.ts",
         "apps/web/src/pages/transfers",
         "apps/web/src/hooks/useTransfers.ts",
         "apps/api/prisma/seed/backfill-transfer-purchases.ts",

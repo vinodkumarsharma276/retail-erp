@@ -2,6 +2,7 @@ import { prisma, tenantStamped } from '../../config/database.js';
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { nextSaleNumber } from '../../utils/id-generator.js';
+import { shopContactPhones } from '../../utils/shop-phones.js';
 
 type Tx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>;
 
@@ -46,7 +47,7 @@ async function getOrCreateShopDistributor(
       shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
-      phone: shop.phone,
+      ...shopContactPhones(shop.phone),
       email: shop.email ?? null,
       gstNumber: shop.gstNumber,
       panNumber: shop.panNumber,
@@ -100,7 +101,7 @@ async function getOrCreateShopCustomer(
     data: tenantStamped<Prisma.CustomerUncheckedCreateInput>({
       customerCode,
       name: otherShop.name,
-      phone: otherShop.phone,
+      ...shopContactPhones(otherShop.phone),
       addressLine1: otherShop.addressLine1,
       addressLine2: otherShop.addressLine2 ?? null,
       city: otherShop.city,

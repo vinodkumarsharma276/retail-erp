@@ -147,4 +147,19 @@ describe('SV. Expenses and transfers stay within their shops', () => {
     expect(ok(await Promise.all([1, 2, 3].map(() => call('POST', '/transfers', here, { productId: unit.id, toShopId: there }))))).toBe(1);
     expect(await prisma.interShopTransfer.count({ where: { productId: unit.id } })).toBe(1);
   });
+
+  it('SV7 shops that list several phone numbers can still trade stock', async () => {
+    const phones = { [here]: '98765432, 09876543210, 9876543211', [there]: '9812345678 / 9812345679' };
+    for (const [id, phone] of Object.entries(phones)) await prisma.shop.update({ where: { id }, data: { phone } });
+    // Only a shop met for the first time is copied, so forget the earlier tests' copies.
+    await prisma.customer.updateMany({ where: { tenantId, customerCode: { startsWith: 'SHOP-' } }, data: { customerCode: `OLD-${slug}` } });
+    await prisma.distributor.updateMany({ where: { tenantId, shopId: there }, data: { gstNumber: null } });
+
+    const id = await addTransfer(here, there);
+    const received = await call('PUT', `/transfers/${id}/receive`, there);
+    expect(received.statusCode, received.body).toBe(200);
+    const { gstNumber } = await prisma.shop.findUniqueOrThrow({ where: { id: here } });
+    expect(await prisma.distributor.findFirstOrThrow({ where: { tenantId, shopId: there, gstNumber } })).toMatchObject({ phone: '9876543210', altPhone: '9876543211' });
+    expect(await prisma.customer.findFirstOrThrow({ where: { tenantId, customerCode: { startsWith: 'SHOP-' } } })).toMatchObject({ phone: '9812345678', altPhone: '9812345679' });
+  });
 });

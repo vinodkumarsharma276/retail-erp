@@ -12,6 +12,7 @@
  */
 import { PrismaClient, type Shop } from '@prisma/client';
 import './_guard';
+import { shopContactPhones } from '../../src/utils/shop-phones';
 
 const prisma = new PrismaClient();
 
@@ -43,7 +44,7 @@ async function getOrCreateShopDistributor(
       shopId: ownerShopId,
       companyName,
       contactPerson: fromShop.name,
-      phone: fromShop.phone || '0000000000',
+      ...shopContactPhones(fromShop.phone || '0000000000'),
       email: fromShop.email ?? null,
       gstNumber: fromShop.gstNumber || null,
       addressLine1: fromShop.addressLine1,

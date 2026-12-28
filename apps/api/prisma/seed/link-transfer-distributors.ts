@@ -7,6 +7,7 @@
  * Safe to re-run; skips products that already have a distributor set.
  */
 import { PrismaClient } from '@prisma/client';
+import { shopContactPhones } from '../../src/utils/shop-phones';
 
 const prisma = new PrismaClient();
 
@@ -21,7 +22,7 @@ async function getOrCreateShopDistributor(tx: any, shop: any, ownerShopId: strin
       shopId: ownerShopId,
       companyName: shop.name,
       contactPerson: shop.name,
-      phone: shop.phone,
+      ...shopContactPhones(shop.phone),
       email: shop.email ?? null,
       gstNumber: shop.gstNumber,
       panNumber: shop.panNumber,
